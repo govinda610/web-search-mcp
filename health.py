@@ -4,6 +4,7 @@ import time
 
 FAILS_TO_SKIP = 2
 SKIP_SECONDS = 600
+SKIP_SECONDS_FOR = {"searxng": 30}  # runs on this machine, so it comes back soon after a restart
 _fails: dict[str, int] = {}
 _skip_until: dict[str, float] = {}
 
@@ -20,7 +21,7 @@ def record(name: str, ok: bool) -> None:
         return
     _fails[name] = _fails.get(name, 0) + 1
     if _fails[name] >= FAILS_TO_SKIP:
-        _skip_until[name] = time.time() + SKIP_SECONDS
+        _skip_until[name] = time.time() + SKIP_SECONDS_FOR.get(name, SKIP_SECONDS)
 
 
 def report() -> list[str]:
