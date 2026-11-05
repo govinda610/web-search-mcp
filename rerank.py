@@ -3,11 +3,12 @@ can't be loaded (not installed, offline, disk full, ...). Used to pick the parag
 relevant to a query out of a fetched page or a batch of research passages."""
 import asyncio
 import gc
+import hashlib
 import math
 import re
 import threading
 import time
-from collections import Counter
+from collections import Counter, OrderedDict
 
 from store import STATE
 
@@ -18,6 +19,9 @@ _model_failed = False
 _IDLE_UNLOAD_SECS = 600  # drop the model after this long unused; ONNX arenas otherwise stay resident
 _PAD_MULTIPLE = 64  # input lengths are padded to a multiple of this so ONNX sees few distinct shapes
 _last_used = 0.0
+_SCORE_CACHE_SIZE = 5000  # (query, passage) pairs kept
+_scores: OrderedDict[str, float] = OrderedDict()  # LRU
+_score_lock = threading.Lock()
 _load_lock = threading.Lock()  # pages are reranked in parallel threads; load the model once
 _infer_lock = threading.Lock()  # concurrent ONNX runs each keep their own multi-hundred-MB arena; run one at a time
 
@@ -55,10 +59,24 @@ def _unload_when_idle():
 
 
 def _run(model, query: str, texts: list[str]) -> list[float]:
+    """Cross-encoder scores, remembering each (query, passage) so a repeated query costs nothing."""
     global _last_used
-    with _infer_lock:
-        _last_used = time.time()
-        return list(model.rerank(query, texts, batch_size=8))
+    keys = [hashlib.md5(f"{query}\x00{t}".encode()).hexdigest() for t in texts]
+    with _score_lock:
+        scores = {k: _scores[k] for k in keys if k in _scores}
+        for k in scores:
+            _scores.move_to_end(k)
+    missing = [i for i, k in enumerate(keys) if k not in scores]
+    if missing:
+        with _infer_lock:
+            _last_used = time.time()
+            fresh = model.rerank(query, [texts[i] for i in missing], batch_size=8)
+        with _score_lock:
+            for i, score in zip(missing, fresh):
+                scores[keys[i]] = _scores[keys[i]] = score
+            while len(_scores) > _SCORE_CACHE_SIZE:
+                _scores.popitem(last=False)
+    return [scores[k] for k in keys]
 
 
 def _tokenize(text: str) -> list[str]:
