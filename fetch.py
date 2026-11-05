@@ -538,7 +538,7 @@ CACHE_PRUNE_INTERVAL = 600  # seconds between sweeps for expired entries; not on
 _last_prune = 0.0
 
 
-def cache_put(url: str, text: str) -> None:
+def cache_put(url: str, text: str, indexed: bool = True) -> None:
     global _last_prune
     CACHE.mkdir(parents=True, exist_ok=True)
     now = time.time()
@@ -548,7 +548,8 @@ def cache_put(url: str, text: str) -> None:
                 old.unlink(missing_ok=True)
         _last_prune = now
     _cache_file(url).write_text(text)
-    index.add_page(url, text)
+    if indexed:
+        index.add_page(url, text)
 
 
 async def fetch_text(url: str, timeout: int = 15, max_age: int | None = None, interactive: bool = True,
@@ -559,7 +560,8 @@ async def fetch_text(url: str, timeout: int = 15, max_age: int | None = None, in
     if cached is not None:
         return "cache", cached
     page = await fetch(url, timeout, interactive, on_stage, deadline, method)
-    await asyncio.to_thread(cache_put, url, page.text)  # the FTS insert and prune stall the event loop
+    # API responses (JSON) are cached for repeat calls but kept out of the history index
+    await asyncio.to_thread(cache_put, url, page.text, "json" not in page.content_type)  # the FTS insert and prune stall the event loop
     return page.via, page.text
 
 
