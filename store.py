@@ -23,3 +23,9 @@ def save_json(path: Path, data: dict, private: bool = False) -> None:
     if not private:
         os.chmod(tmp, 0o644)  # mkstemp creates 600; only secrets should stay that way
     os.replace(tmp, path)
+
+
+def trim(cache: dict, size: int = 256) -> None:
+    """Drop the oldest entries of an insertion-ordered in-memory cache beyond `size`."""
+    while len(cache) > size:
+        del cache[next(iter(cache))]
