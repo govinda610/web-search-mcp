@@ -42,7 +42,7 @@ async def find_similar(url: str, search, num_results: int = 10) -> tuple[str, li
     title = _title(text) or url
     terms = _key_terms(text)
     host = urlparse(url).hostname or ""
-    queries = [title]
+    queries = [f"{title} {' '.join(terms[:4])}".strip()]  # a bare title can be ambiguous ("uv" -> Ultraviolet)
     if terms:
         queries.append(" ".join(terms[:6]))
     if len(terms) > 6:
