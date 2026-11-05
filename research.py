@@ -144,7 +144,7 @@ async def deep_research(
         for c in read_batch:
             seen_urls.add(c["url"])
             c["n"] = len(sources) + 1
-            c["passages"] = rerank.best_passages(c["text"], question)
+            c["passages"] = await asyncio.to_thread(rerank.best_passages, c["text"], question)
             sources.append(c)
 
         if not read_batch or no_llm:
