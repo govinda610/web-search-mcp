@@ -17,7 +17,7 @@ import socket
 import time
 from pathlib import Path
 from typing import NamedTuple
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
 
 import httpx
 import pymupdf
@@ -25,6 +25,7 @@ import trafilatura
 from curl_cffi import AsyncSession
 
 import index
+import store
 from store import STATE
 
 CACHE = STATE / "cache"
@@ -33,6 +34,9 @@ CACHE = STATE / "cache"
 COOKIES = STATE / "browser-cookies.json"
 HUMAN_WAIT = 120  # seconds the visible window waits for you to finish a manual check
 CACHE_TTL = 3600
+CACHE_MAX_BYTES = int(os.environ.get("CACHE_MAX_MB", "500")) * 1_000_000  # oldest entries go first beyond this
+NEGATIVE_TTL = 600  # a 404 or block page is not retried for this long (max_age=0 still tries)
+_TRACKING = re.compile(r"^(utm_\w+|fbclid|gclid|dclid|msclkid|mc_[ce]id|igshid|spm)$")
 
 # Markers that only appear on bot-challenge interstitials, never on real content pages.
 CHALLENGE_MARKERS = (
@@ -513,8 +517,15 @@ async def _escalate(url: str, timeout: int, proxy: str | None, interactive: bool
     raise FetchError("; ".join(attempts))
 
 
+def canonical_url(url: str) -> str:
+    """The URL without #fragment and tracking parameters, so spellings of one page share a cache entry."""
+    p = urlparse(url)
+    query = urlencode([(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True) if not _TRACKING.match(k.lower())])
+    return urlunparse(p._replace(query=query, fragment=""))
+
+
 def _cache_file(url: str) -> Path:
-    return CACHE / (hashlib.md5(url.encode()).hexdigest() + ".txt")
+    return CACHE / (hashlib.md5(canonical_url(url).encode()).hexdigest() + ".txt")
 
 
 def cache_get(url: str, max_age: int | None = None) -> str | None:
@@ -538,14 +549,32 @@ CACHE_PRUNE_INTERVAL = 600  # seconds between sweeps for expired entries; not on
 _last_prune = 0.0
 
 
+def _prune_cache(now: float) -> None:
+    """Drop expired entries so the cache doesn't grow forever, then the oldest until it fits CACHE_MAX_BYTES."""
+    kept = []
+    for f in CACHE.glob("*.txt"):
+        try:
+            st = f.stat()
+        except FileNotFoundError:
+            continue  # another sweep removed it
+        if now - st.st_mtime > CACHE_TTL:
+            f.unlink(missing_ok=True)
+        else:
+            kept.append((st.st_mtime, st.st_size, f))
+    total = sum(size for _, size, _ in kept)
+    for _, size, f in sorted(kept):
+        if total <= CACHE_MAX_BYTES:
+            break
+        f.unlink(missing_ok=True)
+        total -= size
+
+
 def cache_put(url: str, text: str, indexed: bool = True) -> None:
     global _last_prune
     CACHE.mkdir(parents=True, exist_ok=True)
     now = time.time()
     if now - _last_prune > CACHE_PRUNE_INTERVAL:
-        for old in CACHE.glob("*.txt"):  # drop expired entries so the cache doesn't grow forever
-            if now - old.stat().st_mtime > CACHE_TTL:
-                old.unlink(missing_ok=True)
+        _prune_cache(now)
         _last_prune = now
     _cache_file(url).write_text(text)
     if indexed:
@@ -559,7 +588,31 @@ async def fetch_text(url: str, timeout: int = 15, max_age: int | None = None, in
     cached = cache_get(url, max_age)
     if cached is not None:
         return "cache", cached
-    page = await fetch(url, timeout, interactive, on_stage, deadline, method)
+    key = (canonical_url(url), method)
+    failed = _failed.get(key)
+    if failed and max_age != 0 and time.time() - failed[0] < NEGATIVE_TTL:
+        raise FetchError(f"{failed[1]} (same failure seen {int(time.time() - failed[0])}s ago; max_age=0 retries)")
+    task = _inflight.get(key)  # the same page asked for several times at once is fetched once
+    if task is None:
+        task = _inflight[key] = asyncio.create_task(_fetch_and_cache(url, key, timeout, interactive, on_stage, deadline, method))
+        task.add_done_callback(lambda _: _inflight.pop(key, None))
+    return await asyncio.shield(task)
+
+
+_inflight: dict[tuple, asyncio.Task] = {}
+_failed: dict[tuple, tuple[float, str]] = {}
+
+
+async def _fetch_and_cache(url: str, key: tuple, timeout: int, interactive: bool, on_stage, deadline: float,
+                           method: str) -> tuple[str, str]:
+    try:
+        page = await fetch(url, timeout, interactive, on_stage, deadline, method)
+    except FetchError as e:
+        if re.search(r"HTTP 4\d\d", str(e)):  # a 404 or a block page, not a timeout or a busy browser
+            _failed[key] = (time.time(), str(e))
+            store.trim(_failed)
+        raise
+    _failed.pop(key, None)
     # API responses (JSON) are cached for repeat calls but kept out of the history index
     await asyncio.to_thread(cache_put, url, page.text, "json" not in page.content_type)  # the FTS insert and prune stall the event loop
     return page.via, page.text
