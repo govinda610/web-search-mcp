@@ -2,6 +2,7 @@
 against its own lead text. No LLM -- term frequency plus the search/rerank building blocks
 already in this repo.
 """
+import asyncio
 import re
 from urllib.parse import urlparse
 
@@ -49,8 +50,8 @@ async def find_similar(url: str, search, num_results: int = 10) -> tuple[str, li
         queries.append(" ".join(terms[6:]))
 
     seen, candidates = {url}, []
-    for q in queries:
-        for item in await search(q, num_results * 2):
+    for found in await asyncio.gather(*(search(q, num_results * 2) for q in queries)):
+        for item in found:
             u = item.get("url", "")
             if not u or u in seen or urlparse(u).hostname == host:
                 continue
