@@ -157,6 +157,7 @@ def _cap(timeout: int, deadline: float | None) -> int:
 
 # without a browser fingerprint curl_cffi sends no User-Agent at all, which archive.org answers with 400
 PLAIN_UA = "web-search-mcp/1.0 (+https://github.com/govinda610/web-search-mcp)"
+MAX_BODY_BYTES = 8_000_000  # same cap as get_checked
 
 
 async def _curl_cffi(url: str, timeout: int, proxy: str | None = None, deadline: float | None = None,
@@ -166,15 +167,21 @@ async def _curl_cffi(url: str, timeout: int, proxy: str | None = None, deadline:
     for _ in range(MAX_REDIRECTS + 1):
         await check_url(url)
         kwargs = {"impersonate": impersonate} if impersonate else {"headers": {"User-Agent": PLAIN_UA}}
-        async with AsyncSession() as s:
-            r = await s.get(url, timeout=_cap(timeout, deadline),
-                            allow_redirects=False, proxy=proxy, **kwargs)
-        _check_ip(r.primary_ip, urlparse(url).hostname or "")
-        location = r.headers.get("location")
-        if r.status_code in REDIRECT_STATUSES and location:
-            url = urljoin(url, location)
-            continue
-        return r.status_code, r.headers.get("content-type", ""), r.content
+        async with AsyncSession() as s, s.stream("GET", url, timeout=_cap(timeout, deadline),
+                                                 allow_redirects=False, proxy=proxy, **kwargs) as r:
+            _check_ip(r.primary_ip, urlparse(url).hostname or "")
+            location = r.headers.get("location")
+            if r.status_code in REDIRECT_STATUSES and location:
+                url = urljoin(url, location)
+                continue
+            body = bytearray()
+            async for chunk in r.aiter_content():
+                body += chunk
+                if len(body) > MAX_BODY_BYTES:  # a video or ISO must not be read into memory
+                    if r.quit_now:
+                        r.quit_now.set()
+                    break
+            return r.status_code, r.headers.get("content-type", ""), bytes(body[:MAX_BODY_BYTES])
     raise FetchError(f"too many redirects (>{MAX_REDIRECTS})")
 
 
