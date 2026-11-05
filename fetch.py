@@ -552,7 +552,7 @@ async def fetch_text(url: str, timeout: int = 15, max_age: int | None = None, in
     if cached is not None:
         return "cache", cached
     page = await fetch(url, timeout, interactive, on_stage, deadline, method)
-    cache_put(url, page.text)
+    await asyncio.to_thread(cache_put, url, page.text)  # the FTS insert and prune stall the event loop
     return page.via, page.text
 
 

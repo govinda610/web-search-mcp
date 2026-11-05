@@ -230,7 +230,7 @@ async def _answer(query: str, items: list[dict], ctx: Context | None) -> str:
     The token budget is generous because these are reasoning models: thinking eats it first."""
     if not (llm.llm_available() or llm.can_sample(ctx)):
         return ""
-    numbered = "\n".join(f"[{i + 1}] {r['title']} | {r['url']} | {r.get('content') or r.get('snippet', '')[:220]}"
+    numbered = "\n".join(f"[{i + 1}] {r['title']} | {r['url']} | {(r.get('content') or r.get('snippet', ''))[:600]}"
                           for i, r in enumerate(items[:12]))
     answer = await llm.ask(f"Answer using ONLY the numbered results; cite as [n]. Query: {query}\n\n{numbered}",
                            max_tokens=2000, ctx=ctx)
@@ -597,7 +597,7 @@ async def paper_fetch(
         url, note = await papers.resolve(ref, TIMEOUT)
         if save_dir:
             page = await fetch.fetch(url, TIMEOUT)
-            fetch.cache_put(url, page.text)
+            await asyncio.to_thread(fetch.cache_put, url, page.text)
             via, text = page.via, page.text
             if fetch.is_pdf(page.content_type, page.body):
                 path = _download_dir(save_dir) / (re.sub(r"[^\w.-]+", "_", ref.split("://")[-1])[:120] + ".pdf")
