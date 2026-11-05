@@ -17,6 +17,7 @@ import hashlib
 import html as htmllib
 import os
 import re
+import signal
 import time
 from email.message import Message
 from pathlib import Path
@@ -284,13 +285,16 @@ async def torlink(query: str, limit: int, category: str = "") -> list[dict]:
         return []
     proc = await asyncio.create_subprocess_exec(
         "npx", "-y", "torlnk", "search", query, "--category", tcat, "--timeout", "20s",
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True)
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout=40)
     except asyncio.TimeoutError:
-        try: proc.kill()
-        except ProcessLookupError: pass
         return []
+    finally:
+        if proc.returncode is None:  # timed out or cancelled: npx's node child dies with the process group
+            try: os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError: pass
+            await proc.wait()
     try:
         data = json.loads(out.decode("utf-8", "replace"))
     except Exception:
