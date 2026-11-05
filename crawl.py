@@ -112,6 +112,11 @@ async def _from_common_crawl(host: str, limit: int, keep) -> list[str]:
     return pages
 
 
+def _in_scope(u: str, scope: str) -> bool:
+    """Whether u is the scope page or below it: /uv keeps /uv/... but not /uvx. No scope keeps everything."""
+    return not scope or u.split("?")[0].rstrip("/") == scope or u.startswith(scope + "/")
+
+
 async def site_map(url: str, limit: int = 200, path_filter: str = "") -> str:
     if "//" not in url:
         url = "https://" + url
@@ -122,7 +127,7 @@ async def site_map(url: str, limit: int = 200, path_filter: str = "") -> str:
     scope = url.split("?")[0].rstrip("/") if parsed.path.strip("/") else ""  # a sub-path limits the map to it
 
     def keep(u: str) -> bool:
-        return u.startswith(scope) and path_filter.lower() in u.lower()
+        return _in_scope(u, scope) and path_filter.lower() in u.lower()
     pages, used = await _from_sitemaps(url, root, limit, keep)
     if pages:
         return (f"{len(pages)} pages of {root} from {len(used)} sitemap file(s)"
@@ -192,8 +197,8 @@ async def crawl(url: str, query: str = "", limit: int = 25, max_depth: int = 2, 
     def keep(u: str) -> bool:
         if urlparse(u).hostname != host or ASSETS.search(u):
             return False
-        if scope and u.split("?")[0].rstrip("/") != scope and not u.startswith(scope + "/"):
-            return False  # /uv keeps /uv/... but not /uvx
+        if not _in_scope(u, scope):
+            return False
         return path_filter.lower() in u.lower()
 
     terms = [w.lower() for w in re.findall(r"\w+", query) if len(w) > 2]
