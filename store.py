@@ -2,6 +2,7 @@
 instance can never leave a half-written file behind."""
 import json
 import os
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -29,3 +30,17 @@ def trim(cache: dict, size: int = 256) -> None:
     """Drop the oldest entries of an insertion-ordered in-memory cache beyond `size`."""
     while len(cache) > size:
         del cache[next(iter(cache))]
+
+
+def rotate_log(path: Path, max_bytes: int) -> bool:
+    """Keep path under max_bytes: past it, the log moves to path.1 (replacing the previous .1) and
+    path is emptied in place. launchd holds the file open in append mode, so it can't be renamed."""
+    try:
+        if path.stat().st_size <= max_bytes:
+            return False
+    except FileNotFoundError:
+        return False
+    shutil.copyfile(path, path.with_name(path.name + ".1"))
+    with open(path, "r+b") as f:
+        f.truncate(0)
+    return True
