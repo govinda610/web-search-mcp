@@ -7,6 +7,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+import transcribe
 from providers import ProviderError
 from store import trim
 
@@ -200,15 +201,24 @@ def _yt_id(url: str) -> str:
 async def youtube_transcript(url: str, lang: str = "en") -> str:
     """Transcript for a YouTube video (captions or auto-generated), one [mm:ss] mark about every
     30 seconds so passages can be cited. Free, no API key."""
-    from youtube_transcript_api import YouTubeTranscriptApi
+    from youtube_transcript_api import NoTranscriptFound, TranscriptsDisabled, YouTubeTranscriptApi
 
     vid = _yt_id(url)
     api = YouTubeTranscriptApi()
-    fetched = await asyncio.to_thread(api.fetch, vid, languages=[lang, "en", "hi"])
+    try:
+        fetched = await asyncio.to_thread(api.fetch, vid, languages=[lang, "en", "hi"])
+    except (NoTranscriptFound, TranscriptsDisabled):  # no captions at all: listen to the audio instead
+        segments = await transcribe.transcribe(f"https://www.youtube.com/watch?v={vid}")
+        return f"(video {vid}, no captions; transcribed locally with Whisper)\n" + _timed(segments)
+    return f"(video {vid}, language {fetched.language_code})\n" + _timed((sn.start, sn.text) for sn in fetched)
+
+
+def _timed(snippets) -> str:
+    """Text with a [m:ss] mark about every 30 seconds."""
     lines, next_mark = [], 0.0
-    for sn in fetched:
-        if sn.start >= next_mark:
-            lines.append(f"\n[{int(sn.start // 60)}:{int(sn.start % 60):02d}]")
-            next_mark = sn.start + 30
-        lines.append(sn.text)
-    return f"(video {vid}, language {fetched.language_code})\n" + " ".join(lines).strip()
+    for start, text in snippets:
+        if start >= next_mark:
+            lines.append(f"\n[{int(start // 60)}:{int(start % 60):02d}]")
+            next_mark = start + 30
+        lines.append(text)
+    return " ".join(lines).strip()
