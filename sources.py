@@ -48,8 +48,8 @@ async def _reddit_get_locked(url: str, timeout: int) -> str:
     if url in _rss_cache and now - _rss_cache[url][0] < _RSS_CACHE_TTL:
         return _rss_cache[url][1]
     wait = _RSS_MIN_INTERVAL - (now - _rss_last_hit)
-    if wait > 0:
-        await asyncio.sleep(wait)
+    if wait > 0:  # don't hold the lock (and the caller) for up to a minute
+        raise ProviderError(f"Reddit rate limit: retry in {int(wait) + 1}s")
     for attempt in range(3):
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=True,
                                      headers={"User-Agent": _REDDIT_UA}) as c:
