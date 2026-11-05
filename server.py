@@ -58,7 +58,7 @@ ENV = {k: os.environ.get(k, "") for k in [
     "SEARXNG_URL", "TAVILY_API_KEY", "EXA_API_KEY", "FIRECRAWL_API_KEY", "JINA_API_KEY"]}
 
 TOOL_GROUPS = {  # MCP_TOOLS picks from these; server_status is always on
-    "search": ["web_search", "news_search", "knowledge_search"],
+    "search": ["web_search", "similar_pages", "news_search", "knowledge_search"],
     "read": ["fetch_page", "fetch_pages", "site_map", "crawl_site", "page_history", "page_watch"],
     "papers": ["paper_search", "paper_fetch"],
     "research": ["deep_research"],
@@ -94,7 +94,8 @@ def _without_disabled(text: str) -> str:
 
 
 INSTRUCTIONS = """Local, keyless web research tools. Which to use:
-- a question or topic -> web_search (more_queries for several angles, depth="advanced" to read the top pages, similar_to=<url> for pages like one you have)
+- a question or topic -> web_search (more_queries for several angles, depth="advanced" to read the top pages)
+- pages like a URL you have -> similar_pages
 - something that happened recently -> news_search (trends=True for coverage volume over time)
 - a broad question needing many sources and a cited report -> deep_research
 - facts, code, dev Q&A, ML models/papers, packages, trials, drugs, case law -> knowledge_search (Wikipedia, HN, Stack Overflow, GitHub...; sites=["history"] searches pages already read, offline)
@@ -442,6 +443,17 @@ async def web_search(
     if errors:
         out += f"\n(note: {len(errors)} provider call(s) failed or found nothing: " + "; ".join(errors)[:400] + ")"
     return out
+
+
+@mcp.tool(title="Find similar pages", annotations=READ_ONLY, structured_output=False)
+async def similar_pages(
+    url: Annotated[str, Field(description="A page you have; the results are pages like it on other sites.")],
+    query: Annotated[str, Field(description="Narrow the topic. Empty = the page's own subject.")] = "",
+    num_results: Annotated[int, Field(description="Number of pages (1-20).", ge=1, le=20)] = 5,
+    ctx: Context | None = None,
+) -> str:
+    """Find pages similar to a URL, on other sites. Returns numbered results like web_search."""
+    return await web_search(query=query or url, num_results=num_results, similar_to=url, ctx=ctx)
 
 
 @mcp.tool(title="News search", annotations=READ_ONLY, structured_output=False)
@@ -1023,6 +1035,12 @@ def compare_options(options: str, criteria: str = "") -> str:
             "then a recommendation with the reasons and the trade-offs. Cite sources and flag anything uncertain.")
 
 
+HIDDEN_PARAMS = {  # kept working for existing callers; left out of tools/list to save tokens
+    "web_search": ["strategy", "exclude_domains", "filetype", "page", "language", "safesearch", "max_chars",
+                   "answer", "similar_to"],
+}
+
+
 def _slim(schema: dict) -> dict:
     """Pydantic adds a title to every property and wraps optionals in anyOf [..., null]: about
     10% of the tool list, telling an agent nothing. Arguments are still validated by the model."""
@@ -1049,6 +1067,8 @@ for _tool in mcp._tool_manager.list_tools():  # the SDK has no public hook for t
         mcp.remove_tool(_tool.name)
         continue
     _slim(_tool.parameters)
+    for _param in HIDDEN_PARAMS.get(_tool.name, []):  # still accepted when sent, just not advertised
+        _tool.parameters["properties"].pop(_param, None)
     _tool.description = _without_disabled(_tool.description)
 
 ui.register(mcp, ENV, fetch_page, media_download, book_download)  # the search page at http://127.0.0.1:8765/
