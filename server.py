@@ -458,19 +458,26 @@ async def news_search(
         except Exception as e:  # noqa: BLE001
             raise ToolError(f"GDELT news trends failed for {query!r}: {e}") from e
 
+    errors = []
+
     async def engines() -> list[dict]:
         available = {p["name"] for p in _available_search_providers()}
         if "searxng" in available:
             # SearXNG drops every news engine without a date filter when time_range is set (all but
             # Bing), so ask unfiltered and keep the articles dated inside the window
             since = str(date.today() - timedelta(days=_RECENCY_DAYS[recency]))
-            found = await _search_one("searxng", query, num_results * 3, {"categories": "news"})
-            return [r for r in found if r.get("published", "") >= since]
+            try:
+                found = await _search_one("searxng", query, num_results * 3, {"categories": "news"})
+                return [r for r in found if r.get("published", "") >= since]
+            except providers.ProviderError as e:
+                if "tavily" not in available:
+                    raise
+                errors.append(str(e))  # SearXNG is down: fall through to Tavily
         if "tavily" in available:
             return await _search_one("tavily", query, num_results, {"topic": "news", "time_range": recency})
         return []
     runs = await asyncio.gather(engines(), datasets.google_news(query, recency, num_results), return_exceptions=True)
-    errors = [str(r) for r in runs if isinstance(r, Exception)]
+    errors += [str(r) for r in runs if isinstance(r, Exception)]
     items, seen = [], set()
     for r in _interleave([run for run in runs if not isinstance(run, Exception)], num_results * 2):
         title = re.sub(r"\W+", "", r["title"].lower())  # Google News links are redirects, so match on title
@@ -483,8 +490,8 @@ async def news_search(
     await datasets.resolve_google_news(items)
     out = []
     for r in items:
-        date = r.get("published") or r.get("date") or ""
-        line = " | ".join(x for x in (r.get("source", ""), date, _short(r.get("snippet", ""))) if x)
+        pub = r.get("published") or r.get("date") or ""
+        line = " | ".join(x for x in (r.get("source", ""), pub, _short(r.get("snippet", ""))) if x)
         out.append(f"{r['title']}\n  {r['url']}" + (f"\n  {line}" if line else ""))
     return "\n\n".join(out)
 
