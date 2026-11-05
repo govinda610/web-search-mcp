@@ -102,19 +102,28 @@ def split_passages(text: str, size: int = 600) -> list[str]:
 def best_passages(text: str, query: str, limit: int = 1500) -> str:
     """The passages most relevant to query, in document order, joined within limit chars.
     Reranked drop-in replacement for server._best_passages' keyword-overlap heuristic."""
+    return best_passages_scored(text, query, limit)[0]
+
+
+OFF_TOPIC_SCORE = -8.0  # cross-encoder logit of the best passage: about -11 for unrelated text, -1.5 for a near miss, +9 for a match
+
+
+def best_passages_scored(text: str, query: str, limit: int = 1500) -> tuple[str, float | None]:
+    """best_passages plus the cross-encoder score of the best passage (None when only BM25 is available)."""
     chunks = split_passages(text, size=min(600, limit))  # a chunk bigger than limit would get cut off
     chunks = list(dict.fromkeys(chunks))  # a repeated paragraph (nav, code sample) would be picked twice
     if not chunks:
-        return ""
+        return "", None
     order = {p: i for i, p in enumerate(chunks)}
+    ranked = rerank(query, chunks, top_k=len(chunks))
     picked, total = [], 0
-    for _, p in rerank(query, chunks, top_k=len(chunks)):
+    for _, p in ranked:
         if total + len(p) > limit and picked:
             break
         picked.append(p)
         total += len(p)
     picked.sort(key=lambda p: order[p])
-    return "\n\n".join(picked)[:limit]
+    return "\n\n".join(picked)[:limit], (ranked[0][0] if _model is not None else None)
 
 
 def rank_results(query: str, results: list[dict], top: int = 25) -> list[dict]:

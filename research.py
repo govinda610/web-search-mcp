@@ -144,11 +144,14 @@ async def deep_research(
         read_batch = await _read_sources(candidates, read, budget)
         for c in read_batch:
             seen_urls.add(c["url"])
+            c["passages"], score = await asyncio.to_thread(rerank.best_passages_scored, c["text"], question)
+            if score is not None and score < rerank.OFF_TOPIC_SCORE:
+                continue  # nothing on this page is about the question (an off-topic search hit)
             c["n"] = len(sources) + 1
-            c["passages"] = await asyncio.to_thread(rerank.best_passages, c["text"], question)
             sources.append(c)
+        read_all, read_batch = read_batch, [c for c in read_batch if "n" in c]
 
-        if not read_batch or no_llm:
+        if not read_all or not read_batch or no_llm:  # nothing read, or everything read was off-topic
             break
 
         batch_text = "\n\n".join(f"[{c['n']}] {c['title']} ({c['url']})\n{c['passages'][:1200]}" for c in read_batch)
