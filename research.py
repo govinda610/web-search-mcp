@@ -8,6 +8,7 @@ import json
 import re
 from collections.abc import Awaitable, Callable
 
+import llm
 import rerank
 
 SearchFn = Callable[[str, int], Awaitable[list[dict]]]
@@ -186,7 +187,8 @@ async def deep_research(
         "below; cite claims inline as [n] matching the source number. End with a '## Sources' "
         "section listing each source as '[n] Title — URL'.\n\n" + numbered_notes, 3000)
     if not written:
-        return _sources_report(question, used_queries, sources, notes, "The LLM wrote no report")
+        why = f" ({llm.last_error})" if llm.last_error else ""
+        return _sources_report(question, used_queries, sources, notes, f"The LLM wrote no report{why}")
     if "## Sources" not in written:
         written += "\n\n## Sources\n" + _format_sources(sources)
     return written

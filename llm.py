@@ -4,6 +4,7 @@ coding-plan models (pi's models.json). Graceful: returns None on failure.
 Provider chain: zai glm-5.3-flash -> qwen qwen3.8-flash -> minimax MiniMax-M2.7.
 All anthropic-messages compatible. Quota-tracked as llm:<name>."""
 import json
+import logging
 import os
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from mcp.types import SamplingMessage, TextContent
 import quota
 
 _MODELS_FILE = Path(os.path.expanduser("~/.pi/agent/models.json"))
+last_error = ""  # why the most recent ask() came back empty, for callers that report it
 _CHAIN = [("zai", "glm-5.3-flash"), ("qwen", "qwen3.8-flash"), ("minimax", "MiniMax-M2.7")]
 
 
@@ -59,8 +61,11 @@ async def _ask_client(ctx: Context, prompt: str, max_tokens: int, system: str) -
     return result.content.text.strip() or None
 
 
-async def ask(prompt: str, max_tokens: int = 600, system: str = "", ctx: Context | None = None) -> str | None:
+async def ask(prompt: str, max_tokens: int = 600, system: str = "", ctx: Context | None = None,
+              timeout: int = 45) -> str | None:
     """Try MCP sampling via ctx first, then each coding-plan model in order. Returns text or None (never raises)."""
+    global last_error
+    last_error = ""
     if not prompt:
         return None
     if can_sample(ctx):
@@ -70,7 +75,7 @@ async def ask(prompt: str, max_tokens: int = 600, system: str = "", ctx: Context
             return text
     for name, model, base, key in _providers():
         try:
-            async with httpx.AsyncClient(timeout=45) as c:
+            async with httpx.AsyncClient(timeout=timeout) as c:
                 r = await c.post(
                     f"{base}/v1/messages",
                     headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
@@ -83,6 +88,7 @@ async def ask(prompt: str, max_tokens: int = 600, system: str = "", ctx: Context
             if text:
                 quota.record(f"llm:{name}")
                 return text
-        except Exception:
-            continue
+        except Exception as e:  # noqa: BLE001 - try the next model
+            last_error = f"{name}: {e!r}"
+            logging.getLogger(__name__).warning("LLM call failed: %s", last_error)
     return None
