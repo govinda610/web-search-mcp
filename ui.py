@@ -23,6 +23,7 @@ import media
 import movies
 import papers
 import torrent
+from store import trim
 
 PAGE = Path(__file__).with_name("ui.html")
 HEADER = ("x-requested-with", "web-search-ui")
@@ -208,6 +209,7 @@ def _start_download(body: dict, media_download, book_download) -> dict:
            "folder": "~/Downloads/books" if body.get("md5") else "~/Downloads/media",  # the tools' defaults
            "status": "running", "progress": "", "result": ""}
     _jobs[job["id"]] = job
+    trim(_jobs, 50)
 
     class Progress:  # stands in for the MCP Context: the tools report progress through it
         async def report_progress(self, done, total, message):

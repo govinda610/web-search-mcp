@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 import httpx
 
 from providers import ProviderError
+from store import trim
 
 # Reddit anti-ban: RSS ~1 req/min unauthenticated. Descriptive UA, throttle, cache, backoff.
 _REDDIT_UA = "macos:web-search-mcp:0.1.0 (by /u/govinda610)"
@@ -67,6 +68,7 @@ async def _reddit_get_locked(url: str, timeout: int) -> str:
             continue
         r.raise_for_status()
         _rss_cache[url] = (time.time(), r.text)
+        trim(_rss_cache)
         return r.text
 
 

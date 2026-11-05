@@ -11,6 +11,7 @@ from googlenewsdecoder import GoogleDecoderAsync
 
 from media import http
 from providers import ProviderError
+from store import trim
 
 GDELT = "https://api.gdeltproject.org/api/v2/doc/doc"
 _gdelt_lock = asyncio.Lock()
@@ -182,6 +183,7 @@ async def _geocode(place: str) -> tuple[float, float, str] | None:
     if results:
         top = results[0]
         _geocode_cache[place] = (float(top["lat"]), float(top["lon"]), top.get("display_name", place))
+        trim(_geocode_cache)
         return _geocode_cache[place]
     try:
         feats = (await http(f"https://photon.komoot.io/api/?q={quote(place)}&limit=1")).json().get("features", [])
@@ -192,6 +194,7 @@ async def _geocode(place: str) -> tuple[float, float, str] | None:
     lon, lat = feats[0]["geometry"]["coordinates"]
     name = feats[0]["properties"].get("name", place)
     _geocode_cache[place] = (lat, lon, name)
+    trim(_geocode_cache)
     return _geocode_cache[place]
 
 
