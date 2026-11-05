@@ -382,6 +382,19 @@ async def indiankanoon(query: str, limit: int) -> list[dict]:
 
 
 
+async def suggest(query: str, limit: int) -> list[dict]:
+    """Search-box completions for a partial query: DuckDuckGo autocomplete, SearXNG's as fallback."""
+    try:
+        words = (await http(f"https://ac.duckduckgo.com/ac/?q={quote(query)}&type=list")).json()[1]
+    except Exception as e:  # noqa: BLE001 - fall back to the local SearXNG autocompleter
+        base = os.environ.get("SEARXNG_URL", "").rstrip("/")
+        if not base:
+            raise RuntimeError(f"DuckDuckGo autocomplete failed ({e}) and SEARXNG_URL is not set") from e
+        words = (await http(f"{base}/autocompleter?q={quote(query)}")).json()[1]
+    return [{"source": "suggest", "title": w, "url": f"https://duckduckgo.com/?q={quote(w)}", "snippet": "",
+             "date": "", "info": ""} for w in words[:limit]]
+
+
 async def code(query: str, limit: int) -> list[dict]:
     """Source code search across public GitHub repos, via grep.app."""
     r = await http(f"https://grep.app/api/search?q={quote(query)}")
@@ -429,7 +442,7 @@ async def history(query: str, limit: int) -> list[dict]:
 
 SOURCES = {f.__name__: f for f in (wikipedia, hackernews, stackoverflow, github, openreview, huggingface_papers,
                                    huggingface_models, lemmy, packages, wikidata, clinicaltrials, openfda,
-                                   courtlistener, patents, datagovin, rbi, indiankanoon, code, wiktionary,
+                                   courtlistener, patents, datagovin, rbi, indiankanoon, suggest, code, wiktionary,
                                    history)}
 DEFAULT = ["wikipedia", "hackernews", "stackoverflow", "github", "openreview", "huggingface_papers"]
 
