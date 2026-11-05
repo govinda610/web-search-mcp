@@ -21,7 +21,7 @@ from dotenv import load_dotenv
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 import crawl
 import datasets
@@ -1070,6 +1070,33 @@ for _tool in mcp._tool_manager.list_tools():  # the SDK has no public hook for t
     for _param in HIDDEN_PARAMS.get(_tool.name, []):  # still accepted when sent, just not advertised
         _tool.parameters["properties"].pop(_param, None)
     _tool.description = _without_disabled(_tool.description)
+
+
+
+def _teaching_error(name: str, error: ToolError) -> str:
+    """Say what was wrong and what is allowed, instead of pydantic's dump with a docs link."""
+    tool = mcp._tool_manager.get_tool(name)
+    if tool is None:
+        return f"Unknown tool {name!r}. Available: {', '.join(sorted(ENABLED))}."
+    if not isinstance(error.__cause__, ValidationError):
+        return str(error)
+    problems = "; ".join(f"{'.'.join(str(p) for p in e['loc'])}: {e['msg'].rstrip('.')} (got {e['input']!r})"[:200]
+                         if e["type"] != "missing" else f"{'.'.join(str(p) for p in e['loc'])}: required"
+                         for e in error.__cause__.errors())
+    return f"Bad arguments for {name}. {problems}. Parameters: {', '.join(tool.parameters.get('properties', {}))}."
+
+
+_call_tool = mcp.call_tool
+
+
+async def _call_tool_with_teaching_errors(name, arguments, context=None):
+    try:
+        return await _call_tool(name, arguments, context)
+    except ToolError as e:  # the SDK turns these into isError results
+        raise ToolError(_teaching_error(name, e)) from e.__cause__
+
+
+mcp.call_tool = _call_tool_with_teaching_errors
 
 ui.register(mcp, ENV, fetch_page, media_download, book_download)  # the search page at http://127.0.0.1:8765/
 
