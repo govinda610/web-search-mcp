@@ -164,7 +164,8 @@ def _available_search_providers() -> list[dict]:
         if quota.remaining(p["name"], p["monthly_limit"]) == 0:
             continue
         out.append(p)
-    return out
+    healthy = [p for p in out if not health.skipped(p["name"])]  # a dead provider is skipped for a while
+    return healthy or out  # every one failing: still try them, rather than report nothing available
 
 
 async def _search_one(name: str, query: str, n: int, opts=None) -> list[dict]:
@@ -173,7 +174,9 @@ async def _search_one(name: str, query: str, n: int, opts=None) -> list[dict]:
     try:
         results = await fn(query, n, ENV, TIMEOUT, opts=opts)
     except Exception as e:  # noqa: BLE001 - any provider failure falls through
-        raise providers.ProviderError(f"{name}: {e}") from e
+        health.record(name, False)
+        raise providers.ProviderError(f"{name}: {str(e) or repr(e)}") from e  # timeouts have an empty str()
+    health.record(name, True)
     quota.record(name)
     return results
 
