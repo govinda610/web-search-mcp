@@ -642,7 +642,7 @@ async def paper_search(
     year_to: Annotated[int, Field(description="Only papers up to this year; 0 = any year.", ge=0)] = 0,
 ) -> str:
     """Search research papers across arXiv, Semantic Scholar, Google Scholar, PubMed, EuropePMC,
-    OpenAIRE, Crossref and bioRxiv/medRxiv (plus CORE with CORE_API_KEY). Returns title,
+    OpenAIRE, OpenAlex, Crossref and bioRxiv/medRxiv (plus CORE with CORE_API_KEY); arXiv, Semantic Scholar and OpenAlex are also queried directly, so SearXNG being down is survivable. Returns title,
     year, authors, venue, DOI and PDF link.
     Read one with paper_fetch.
     For ML conference papers with reviews, also try knowledge_search with sites=["openreview"]."""

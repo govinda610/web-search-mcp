@@ -13,6 +13,7 @@ import asyncio
 import html as htmllib
 import os
 import re
+from xml.etree import ElementTree
 from urllib.parse import quote, urlencode, urljoin
 
 import httpx
@@ -26,6 +27,9 @@ from media import http
 OPENALEX = "https://api.openalex.org/works/https://doi.org/"
 UNPAYWALL = "https://api.unpaywall.org/v2/"
 CROSSREF = "https://api.crossref.org/works"
+ARXIV_API = "https://export.arxiv.org/api/query"
+S2_SEARCH = "https://api.semanticscholar.org/graph/v1/paper/search"
+OPENALEX_SEARCH = "https://api.openalex.org/works"
 CORE_SEARCH = "https://api.core.ac.uk/v3/search/works"
 UA = "web-search-mcp/1.0 (+https://github.com/govinda610/web-search-mcp)"
 ANNAS_MIRRORS = ["https://annas-archive.gl", "https://annas-archive.pk", "https://annas-archive.gd"]
@@ -106,7 +110,76 @@ async def core(query: str, n: int, timeout: int, year_from: int = 0, year_to: in
     return out
 
 
-EXTRA_SOURCES = [crossref, biorxiv_medrxiv, core]
+async def arxiv(query: str, n: int, timeout: int, year_from: int = 0, year_to: int = 0) -> list[dict]:
+    """arXiv's own API: SearXNG's arXiv engine misses recent papers whose title words are rare."""
+    words = re.findall(r"[\w-]+", query)[:8]
+    terms = " AND ".join(f"all:{w}" for w in words)
+    if year_from or year_to:  # submittedDate takes YYYYMMDDHHMM bounds
+        terms += f" AND submittedDate:[{year_from or 1991}01010000 TO {year_to or 9999}12312359]"
+    r = await http(f"{ARXIV_API}?{urlencode({'search_query': terms, 'max_results': n * 3})}", timeout=timeout,
+                   headers={"User-Agent": UA})
+    ns = {"a": "http://www.w3.org/2005/Atom"}
+    out = []
+    for e in ElementTree.fromstring(r.text).findall("a:entry", ns):
+        url = e.findtext("a:id", "", ns)
+        out.append({"title": _clean(e.findtext("a:title", "", ns)), "year": int((e.findtext("a:published", "", ns))[:4] or 0),
+                    "url": url, "authors": [a.findtext("a:name", "", ns) for a in e.findall("a:author", ns)],
+                    "venue": "arXiv", "doi": "", "pdf": url.replace("/abs/", "/pdf/"), "note": "",
+                    "abstract": _clean(e.findtext("a:summary", "", ns)), "engines": {"arxiv"}})
+    return out
+
+
+async def semantic_scholar(query: str, n: int, timeout: int, year_from: int = 0, year_to: int = 0) -> list[dict]:
+    params = {"query": query, "limit": n,
+              "fields": "title,year,authors,venue,externalIds,openAccessPdf,abstract"}
+    if year_from or year_to:
+        params["year"] = f"{year_from or ''}-{year_to or ''}"
+    headers = {"User-Agent": UA}
+    if os.environ.get("SEMANTIC_SCHOLAR_API_KEY"):  # optional: lifts the shared anonymous rate limit
+        headers["x-api-key"] = os.environ["SEMANTIC_SCHOLAR_API_KEY"]
+    r = await http(f"{S2_SEARCH}?{urlencode(params)}", timeout=timeout, headers=headers)
+    out = []
+    for it in r.json().get("data", []):
+        ids = it.get("externalIds") or {}
+        doi = ids.get("DOI", "")
+        url = f"https://arxiv.org/abs/{ids['ArXiv']}" if ids.get("ArXiv") else f"https://doi.org/{doi}" if doi else ""
+        out.append({"title": it.get("title") or "", "year": it.get("year") or 0, "url": url,
+                    "authors": [a.get("name", "") for a in it.get("authors") or []],
+                    "venue": it.get("venue") or "", "doi": doi,
+                    "pdf": (it.get("openAccessPdf") or {}).get("url", ""), "note": "",
+                    "abstract": _clean(it.get("abstract")), "engines": {"semantic scholar"}})
+    return out
+
+
+def _openalex_abstract(inverted: dict | None) -> str:
+    words = {i: w for w, idxs in (inverted or {}).items() for i in idxs}
+    return " ".join(words[i] for i in sorted(words))
+
+
+async def openalex(query: str, n: int, timeout: int, year_from: int = 0, year_to: int = 0) -> list[dict]:
+    params = {"search": query, "per-page": n,
+              "select": "title,publication_year,doi,authorships,primary_location,open_access,abstract_inverted_index"}
+    if year_from or year_to:
+        params["filter"] = f"publication_year:{year_from or ''}-{year_to or ''}"
+    if os.environ.get("OPENALEX_API_KEY"):  # optional: anonymous search is sometimes paused under load
+        params["api_key"] = os.environ["OPENALEX_API_KEY"]
+    elif os.environ.get("UNPAYWALL_EMAIL"):
+        params["mailto"] = os.environ["UNPAYWALL_EMAIL"]
+    r = await http(f"{OPENALEX_SEARCH}?{urlencode(params)}", timeout=timeout, headers={"User-Agent": UA})
+    out = []
+    for it in r.json().get("results", []):
+        doi = (it.get("doi") or "").replace("https://doi.org/", "")
+        loc = it.get("primary_location") or {}
+        out.append({"title": it.get("title") or "", "year": it.get("publication_year") or 0,
+                    "url": f"https://doi.org/{doi}" if doi else loc.get("landing_page_url") or "",
+                    "authors": [(a.get("author") or {}).get("display_name", "") for a in it.get("authorships") or []],
+                    "venue": ((loc.get("source") or {}).get("display_name")) or "", "doi": doi,
+                    "pdf": (it.get("open_access") or {}).get("oa_url") or "", "note": "",
+                    "abstract": _openalex_abstract(it.get("abstract_inverted_index")), "engines": {"openalex"}})
+    return out
+
+
+EXTRA_SOURCES = [crossref, biorxiv_medrxiv, core, arxiv, semantic_scholar, openalex]
 
 
 async def _guarded(fn, query: str, n: int, timeout: int, year_from: int, year_to: int) -> list[dict]:
