@@ -10,10 +10,11 @@ from collections import Counter
 from store import STATE
 
 _MODEL_NAME = "Xenova/ms-marco-MiniLM-L-6-v2"
-_CANDIDATE_CAP = 200  # a cross-encoder call above this many passages is slow; BM25 shortlists first
+_CANDIDATE_CAP = 64  # a cross-encoder call above this many passages is slow; BM25 shortlists first
 _model = None
 _model_failed = False
 _load_lock = threading.Lock()  # pages are reranked in parallel threads; load the model once
+_infer_lock = threading.Lock()  # concurrent ONNX runs each keep their own multi-hundred-MB arena; run one at a time
 
 
 def _load_model():
@@ -65,7 +66,8 @@ def rerank(query: str, passages: list[str], top_k: int = 8) -> list[tuple[float,
     candidates = passages
     if len(candidates) > _CANDIDATE_CAP:  # BM25 shortlist keeps the cross-encoder call fast
         candidates = [p for _, p in _bm25(query, candidates, _CANDIDATE_CAP)]
-    scores = list(model.rerank(query, candidates))
+    with _infer_lock:
+        scores = list(model.rerank(query, candidates, batch_size=8))
     return sorted(zip(scores, candidates), key=lambda x: x[0], reverse=True)[:top_k]
 
 
