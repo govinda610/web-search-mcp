@@ -1084,7 +1084,7 @@ SOURCES = {
     "audiobooks": [itunes, archive_org, audiobookbay],
     "music": [itunes, archive_org, knaben, limetorrents, torrentgalaxy, torlock],
     "podcasts": [itunes],
-    "games": [fitgirl, archive_org, torlink, torrentgalaxy, torlock, xatab, onlinefix],
+    "games": [fitgirl, archive_org, torlink, xatab, onlinefix],
     "software": [archive_org],
     "torrents": [knaben, piratebay, torrents_csv, nyaa, limetorrents, x1337, prowlarr, jackett, torrentgalaxy, torlock],
     "hentai": [knaben, sukebei],

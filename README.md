@@ -12,7 +12,7 @@ are optional fallbacks, used only when local search fails, and every one is quot
 | `web_search(query, num_results, strategy, include_domains, exclude_domains, recency, depth, more_queries, filetype, page, language, safesearch, max_chars, answer, similar_to)` | `fallback` (local first) / `merge` / `exhaustive` (all providers parallel, interleaved, deduped by URL and by title + snippet). Domain lists, recency, file type, result page, language or region (`en-IN`) and safe-search filters. `more_queries`: up to 9 extra phrasings run in parallel. `depth="advanced"`: reads the top 5 pages and adds their most relevant passages. `max_chars`: output budget; results past it are counted, not shown. `answer`: LLM synthesis with [n] citations. `similar_to`: pages like a given URL, from other sites (its title and key terms searched, reranked against its opening text). Results are numbered, with publish dates when known |
 | `news_search(query, num_results, recency, trends)` | Recent news from SearXNG's news engines and Google News in parallel (Google's redirect links resolved to the publisher's URL), Tavily as fallback. `trends`: daily coverage volume plus articles from GDELT |
 | `image_search(query, num_results)` | Image results via SearXNG image vertical |
-| `knowledge_search(query, sites, num_results)` | Straight from the sources' own APIs, in parallel: Wikipedia, Hacker News, Stack Overflow, GitHub repos, OpenReview, Hugging Face papers and models, Lemmy, Wikidata (structured facts), packages (npm, crates.io, PyPI), code (grep.app, across ~1M GitHub repos), Wiktionary, ClinicalTrials.gov, openFDA drug labels, CourtListener (US case law), US patents (needs `USPTO_ODP_API_KEY`), and `history`: every page this server has fetched, from a local SQLite full-text index |
+| `knowledge_search(query, sites, num_results)` | Straight from the sources' own APIs, in parallel: Wikipedia, Hacker News, Stack Overflow, GitHub repos, OpenReview, Hugging Face papers and models, Lemmy, Wikidata (structured facts), packages (npm, crates.io, PyPI), code (grep.app, across ~1M GitHub repos), Wiktionary, ClinicalTrials.gov, openFDA drug labels, CourtListener (US case law), Federal Register, YouTube video search, US patents (needs `USPTO_ODP_API_KEY`), and `history`: every page this server has fetched, from a local SQLite full-text index |
 | `live_data(kind, query)` | Stock quotes incl. NSE/BSE (Yahoo Finance), exchange rates (ECB via Frankfurter), crypto (CoinGecko), weather + 4-day forecast (Open-Meteo), economic indicators (`India GDP growth`, `US inflation`; World Bank, plus `mospi India CPI`, `IMF`, `OECD`, `Eurostat`, `fred` series ids; `FRED_API_KEY` adds FRED search by name), places (`cafe near Koramangala, Bangalore`, OpenStreetMap), SEC filings (`AAPL 10-K`, EDGAR, needs `SEC_USER_AGENT`) |
 | `paper_search(query, num_results, year_from, year_to)` | Papers from arXiv, Semantic Scholar, Google Scholar, PubMed, EuropePMC, OpenAIRE (via SearXNG), plus direct arXiv, Semantic Scholar (`SEMANTIC_SCHOLAR_API_KEY` optional) and OpenAlex (`OPENALEX_API_KEY` optional) APIs, Crossref, bioRxiv/medRxiv and CORE (with `CORE_API_KEY`) in parallel, merged by title: authors, venue, citations, DOI, PDF link |
 | `paper_fetch(ref, save_dir, max_chars, start)` | arXiv id / DOI / URL → full text. DOIs resolve to open-access copies via OpenAlex, then Unpaywall, then Anna's Archive SciDB and LibGen. Optionally saves the PDF |
@@ -22,7 +22,7 @@ are optional fallbacks, used only when local search fails, and every one is quot
 | `crawl_site(url, query, num_pages, max_depth, path_filter, max_chars_each)` | Reads up to 100 pages of one site (sitemap first, then links, breadth-first, staying under the start path) and returns each page's passages most relevant to `query` |
 | `page_history(url, num_results, year_from, year_to)` | A page's Wayback Machine snapshots, newest first, one per distinct version |
 | `page_watch(action, url, query)` | `check` a page: the first call saves it, later calls show a diff of what changed. `list` and `forget` |
-| `youtube_transcript(url, lang, max_chars, start)` | Captions/auto-generated transcripts with [m:ss] marks, paged |
+| `youtube_transcript(url, lang, max_chars, start)` | Captions/auto-generated transcripts with [m:ss] marks, paged; with no captions, the audio is transcribed locally with whisper.cpp (needs `brew install whisper-cpp` and a ggml model, see `WHISPER_MODEL`) |
 | `social_fetch(target, num_results, sort)` | Public posts and profiles without login. Reddit posts + comments via the Arctic Shift archive and subreddit feeds (`r/name`) via throttled RSS, ban-safe; X/Twitter (fxtwitter, X embed API), Bluesky, Telegram channels, Instagram |
 | `media_search(query, category, num_results, sites)` | Books, comics, manga/manhwa, anime, movies, TV/K-drama, games, audiobooks, music, podcasts, software, subtitles. Parallel across sources; returns what the title is and where to get it (magnets with seeders, md5s, direct downloads) |
 | `book_download(md5, save_dir)` | Downloads a book/comic/paper by md5: LibGen, then Z-Library with a free account |
@@ -45,13 +45,16 @@ are optional fallbacks, used only when local search fails, and every one is quot
      --remote-debugging-port=9333 --user-data-dir="$HOME/.web-search-chrome"
    # .env: CHROME_CDP_URL=http://127.0.0.1:9333
    ```
+   Optional extras, each only when its env var is set: **Crawl4AI** (`CRAWL4AI_URL`, a local
+   container that renders JS pages; also used by `crawl_site`) and **Byparr** (`BYPARR_URL`, a
+   local container that waits out Cloudflare's automatic "checking your browser" page).
 4. **Camoufox in a visible window**, only when everything before it was blocked.
    DataDome (e.g. G2) detects headless browsers but lets a real window through. If the site
    shows a check that needs a person (DDoS-Guard's captcha on Anna's Archive, an "I'm not a
    robot" box), the window waits up to 2 minutes for you to solve it. The cookies it earns are
    saved to `state/browser-cookies.json` and reused by every later browser fetch, so each
    site's check is solved once. Set `FETCH_VISIBLE_BROWSER=0` to turn this stage off.
-5. **Jina reader**, only if `JINA_API_KEY` is set.
+5. **Firecrawl scrape** (paid, 1 credit a page) if `FIRECRAWL_API_KEY` is set, then the **Jina reader** if `JINA_API_KEY` is set.
 6. **archive.today, then the Wayback Machine**, when every live stage fails or the page is a
    paywall teaser (a short page with "subscribe to continue reading" or similar).
 
@@ -74,16 +77,16 @@ FTS5, newest 20,000 pages), which `knowledge_search(sites=["history"])` searches
 | books | LibGen, Anna's Archive, Z-Library, Open Library, Project Gutenberg, Knaben (ebook torrents) |
 | comics | LibGen comics, GetComics, Anna's Archive, Z-Library |
 | manga | AniList, MangaUpdates, MangaDex, WeebCentral, Nyaa, LibGen |
-| anime | AniList, SubsPlease, AnimeTosho, Nyaa, Knaben |
-| movies | IMDb (what the title is, runtime, where it's streaming), YTS, Knaben, The Pirate Bay, Torrents-CSV, LimeTorrents, 1337x, Torrentio, your Prowlarr/Jackett |
-| tv | IMDb, TVmaze, MyDramaList (Kuryana), EZTV (episodes: "show s01e02"), Kisskh, Knaben, The Pirate Bay, Torrents-CSV, LimeTorrents, 1337x, Torrentio, your Prowlarr/Jackett |
+| anime | AniList, SubsPlease, AnimeTosho, Nyaa, Knaben, TorrentGalaxy, Torlock, AniLibria |
+| movies | IMDb (what the title is, runtime, where it's streaming), YTS, Knaben, The Pirate Bay, Torrents-CSV, LimeTorrents, 1337x, TorrentGalaxy, Torlock, Torrentio, your Prowlarr/Jackett |
+| tv | IMDb, TVmaze, MyDramaList (Kuryana), EZTV (episodes: "show s01e02"), Kisskh, Knaben, The Pirate Bay, Torrents-CSV, LimeTorrents, 1337x, TorrentGalaxy, Torlock, Torrentio, your Prowlarr/Jackett |
 | subtitles | OpenSubtitles |
 | audiobooks | iTunes, Internet Archive (incl. every LibriVox recording), AudioBookBay |
-| music | iTunes, Internet Archive, Knaben, LimeTorrents |
+| music | iTunes, Internet Archive, Knaben, LimeTorrents, TorrentGalaxy, Torlock |
 | podcasts | iTunes |
-| games | FitGirl and Internet Archive only: games run code on your machine, so no random uploaders |
+| games | FitGirl, Xatab, Online-Fix (repackers; Xatab and Online-Fix give a .torrent link, no magnet) and Internet Archive only: games run code on your machine, so no random uploaders |
 | software | Internet Archive |
-| torrents | Knaben, The Pirate Bay, Torrents-CSV, Nyaa, LimeTorrents, 1337x, your Prowlarr/Jackett |
+| torrents | Knaben, The Pirate Bay, Torrents-CSV, Nyaa, LimeTorrents, 1337x, TorrentGalaxy, Torlock, your Prowlarr/Jackett |
 
 Each source uses the site's lightest endpoint (JSON API, RSS, or its search page): one
 request per search, at most one request per second per host, results cached for an hour.
