@@ -54,8 +54,8 @@ async def _polite(host: str) -> None:
 
 
 async def http(url: str, json_body: dict | None = None, timeout: int = 12, form: dict | None = None,
-               cookies: dict | None = None, headers: dict | None = None):
-    """GET (or POST json_body) with a Chrome fingerprint. Falls back to Tor when the
+               cookies: dict | None = None, headers: dict | None = None, impersonate: str = "chrome"):
+    """GET (or POST json_body) with a Chrome fingerprint (or `impersonate`). Falls back to Tor when the
     connection itself fails, which is what an ISP block looks like; a slow site is not retried."""
     host = urlparse(url).hostname or ""
     await _polite(host)
@@ -65,7 +65,7 @@ async def http(url: str, json_body: dict | None = None, timeout: int = 12, form:
         try:
             async with AsyncSession() as s:
                 r = await s.request("POST" if json_body or form else "GET", url, json=json_body, data=form,
-                                    cookies=cookies, headers=headers, impersonate="chrome", proxy=proxy,
+                                    cookies=cookies, headers=headers, impersonate=impersonate, proxy=proxy,
                                     timeout=timeout * 2 if proxy else timeout)
         except Exception as e:
             if not fetch.is_unreachable(e):
