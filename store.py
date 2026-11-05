@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 from pathlib import Path
 
 STATE = Path(os.environ.get("WEB_MCP_STATE_DIR") or Path(__file__).parent / "state")  # tests point this elsewhere
@@ -44,3 +45,29 @@ def rotate_log(path: Path, max_bytes: int) -> bool:
     with open(path, "r+b") as f:
         f.truncate(0)
     return True
+
+
+def archive_old(folder: Path, days: float) -> list[Path]:
+    """Move top-level files in folder not modified for `days` days into folder/_old/. Moves, never
+    deletes; an existing name there gets a number appended."""
+    if days <= 0 or not folder.is_dir():
+        return []
+    cutoff = time.time() - days * 86400
+    moved = []
+    for f in folder.iterdir():
+        if not f.is_file() or f.name.startswith(".") or f.stat().st_mtime > cutoff:
+            continue
+        target = folder / "_old" / f.name
+        n = 1
+        while target.exists():
+            target = folder / "_old" / f"{f.stem}.{n}{f.suffix}"
+            n += 1
+        target.parent.mkdir(exist_ok=True)
+        shutil.move(f, target)
+        moved.append(target)
+    return moved
+
+
+def folder_size(folder: Path) -> int:
+    """Bytes in all files under folder (0 if it doesn't exist)."""
+    return sum(f.stat().st_size for f in folder.rglob("*") if f.is_file()) if folder.is_dir() else 0
