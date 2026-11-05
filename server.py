@@ -361,7 +361,7 @@ async def _add_page_content(query: str, items: list[dict], top: int = 5) -> None
 @mcp.tool(title="Web search", annotations=READ_ONLY, structured_output=False)
 async def web_search(
     query: Annotated[str, Field(description="What to search for, as you'd type it into a search engine.")],
-    num_results: Annotated[int, Field(description="Results per query (1-20).", ge=1, le=20)] = 8,
+    num_results: Annotated[int, Field(description="Results per query (1-20).", ge=1, le=20)] = 5,
     strategy: Annotated[Literal["fallback", "merge", "exhaustive"], Field(description=(
         "fallback: first provider that answers, local SearXNG first (fast, free). "
         "merge: a few providers in parallel. exhaustive: every provider in parallel, deduped."))] = "fallback",
@@ -383,7 +383,7 @@ async def web_search(
     safesearch: Annotated[Literal["off", "moderate", "strict"], Field(description=(
         "Adult-content filter (local SearXNG only)."))] = "off",
     max_chars: Annotated[int, Field(description="Output budget; results past it are counted, not shown.",
-                                    ge=1000)] = 20000,
+                                    ge=1000)] = 8000,
     answer: Annotated[bool, Field(description="Prepend an LLM-written answer citing results as [n].")] = False,
     similar_to: Annotated[str, Field(description=(
         "Find pages like this URL on other sites instead; query then narrows the topic (or repeat the URL)."))] = "",
@@ -431,7 +431,7 @@ async def web_search(
         date = f"{r['published']} | " if r.get("published") else ""
         block = f"{n}. {r['title']}{tags}\n  {r['url']}\n  {date}{_short(r.get('snippet', ''))}\n"
         if r.get("content"):
-            block += "  --- page passages ---\n  " + r["content"].replace("\n", "\n  ") + "\n"
+            block += "  --- page passages ---\n  " + r["content"][:600].replace("\n", "\n  ") + "\n"
         elif r.get("fetch_error"):
             block += f"  (page not read: {r['fetch_error']})\n"
         if n > 1 and len(out) + len(block) > max_chars:
@@ -527,7 +527,7 @@ async def knowledge_search(
         "case law), patents (US, needs USPTO_ODP_API_KEY), history (pages already read through this "
         "server, searched offline). Empty = wikipedia, hackernews, stackoverflow, "
         "github, openreview, huggingface_papers."))] = None,
-    num_results: Annotated[int, Field(description="Results per source (1-20).", ge=1, le=20)] = 5,
+    num_results: Annotated[int, Field(description="Results per source (1-20).", ge=1, le=20)] = 3,
 ) -> str:
     """Search sources the web search engines index poorly, straight from their own APIs, in
     parallel. Each result has its URL, date and signals (stars, score, downloads, answers)."""
@@ -629,7 +629,7 @@ async def _extract(text: str, what: str, ctx: Context | None) -> str | None:
 @mcp.tool(title="Read a web page", annotations=READ_ONLY, structured_output=False)
 async def fetch_page(
     url: Annotated[str, Field(description="Full URL of a web page or PDF.")],
-    max_chars: Annotated[int, Field(description="Characters of text to return per call.", ge=500)] = 20000,
+    max_chars: Annotated[int, Field(description="Characters of text to return per call.", ge=500)] = 6000,
     start: Annotated[int, Field(description="Character offset to continue reading a long page from.", ge=0)] = 0,
     query: Annotated[str, Field(description=(
         "Return only the passages most relevant to this question (up to max_chars) instead of the "
@@ -681,7 +681,7 @@ async def fetch_page(
 @mcp.tool(title="Read several web pages", annotations=READ_ONLY, structured_output=False)
 async def fetch_pages(
     urls: Annotated[list[str], Field(description="Up to 20 page URLs.", min_length=1, max_length=20)],
-    max_chars: Annotated[int, Field(description="Characters of text to return per page.", ge=500)] = 6000,
+    max_chars: Annotated[int, Field(description="Characters of text to return per page.", ge=500)] = 3000,
     query: Annotated[str, Field(description="Return each page's passages most relevant to this instead of its start.")] = "",
     extract: Annotated[str, Field(description=(
         'Have an LLM pull the same fields out of every page as JSON, e.g. "name, price, rating".'))] = "",
@@ -718,23 +718,31 @@ async def fetch_pages(
 @mcp.tool(title="List a site's pages", annotations=READ_ONLY, structured_output=False)
 async def site_map(
     url: Annotated[str, Field(description='A site or section, e.g. "docs.astral.sh/uv". A path limits the map to it.')],
-    num_results: Annotated[int, Field(description="Most URLs to return.", ge=1, le=5000)] = 200,
+    num_results: Annotated[int, Field(description="Most URLs to return.", ge=1, le=5000)] = 50,
     path_filter: Annotated[str, Field(description='Only URLs containing this text, e.g. "/blog/" or "guides".')] = "",
+    start: Annotated[int, Field(description="Skip this many URLs; the output says what to pass to see more.", ge=0)] = 0,
 ) -> str:
     """List the pages of a website from its published sitemaps (robots.txt, sitemap.xml,
     nested indexes), or the links on its front page (plus Common Crawl's index) when it has
     none. Use it to find the right pages, then read them with fetch_pages."""
     try:
-        return await crawl.site_map(url, num_results, path_filter)
+        found = await crawl.site_map(url, start + num_results + 1, path_filter)
     except Exception as e:  # noqa: BLE001
         raise ToolError(f"Could not map {url}: {e}") from e
+    header, _, body = found.partition("\n")
+    urls = body.split("\n") if body else []
+    shown = urls[start:start + num_results]
+    out = f"{header}\n" + "\n".join(shown)
+    if len(urls) > start + num_results:
+        out += f"\n\n[showing {start}-{start + len(shown)}; call again with start={start + len(shown)}]"
+    return out
 
 
 @mcp.tool(title="YouTube transcript", annotations=READ_ONLY, structured_output=False)
 async def youtube_transcript(
     url: Annotated[str, Field(description="YouTube video URL (watch, youtu.be, shorts or live).")],
     lang: Annotated[str, Field(description='Preferred caption language code, e.g. "en", "hi", "de".')] = "en",
-    max_chars: Annotated[int, Field(description="Characters of transcript to return per call.", ge=1000)] = 30000,
+    max_chars: Annotated[int, Field(description="Characters of transcript to return per call.", ge=1000)] = 8000,
     start: Annotated[int, Field(description="Character offset to continue a long transcript from.", ge=0)] = 0,
 ) -> str:
     """Get a YouTube video's transcript (captions, or auto-generated), with a [m:ss] mark about

@@ -89,7 +89,7 @@ def _sources_report(question: str, queries: list[str], sources: list[dict], note
         lines.append(f"## [{s['n']}] {s['title']}")
         if s["n"] in notes:
             lines.append(notes[s["n"]])
-        lines.append(s["passages"])
+        lines.append(s["passages"][:300])
         lines.append("")
     lines.append("## Sources")
     lines.append(_format_sources(sources))
