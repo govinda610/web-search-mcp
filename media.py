@@ -1116,8 +1116,6 @@ def format_results(catalog: list[dict], found: list[dict], notes: list[str], lim
 
     # A magnet-bearing row is a downloadable torrent; a catalog page without one is not.
     # Rank magnet rows first, then quality/health — agents read the top of this list.
-    torrents = [r for r in found if "tier" in r]
-    other = [r for r in found if "tier" not in r]
     found = sorted(found, key=lambda r: (0 if r.get("magnet") else 1,))
     torrents = [r for r in found if "tier" in r]
     other = [r for r in found if "tier" not in r]
