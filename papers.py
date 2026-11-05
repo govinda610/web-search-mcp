@@ -20,6 +20,7 @@ import httpx
 import fetch
 import health
 import mirrors
+import rerank
 from media import http
 
 OPENALEX = "https://api.openalex.org/works/https://doi.org/"
@@ -73,7 +74,8 @@ async def crossref(query: str, n: int, timeout: int, year_from: int = 0, year_to
     if email:
         params["mailto"] = email  # Crossref's "polite pool": faster, more reliable responses
     r = await http(f"{CROSSREF}?{urlencode(params)}", timeout=timeout, headers={"User-Agent": UA})
-    return [_crossref_entry(it) for it in r.json().get("message", {}).get("items", [])]
+    return [_crossref_entry(it) for it in r.json().get("message", {}).get("items", [])
+            if it.get("type") != "peer-review"]  # referee reports share the paper's title
 
 
 async def biorxiv_medrxiv(query: str, n: int, timeout: int, year_from: int = 0, year_to: int = 0) -> list[dict]:
@@ -128,8 +130,8 @@ async def search(query: str, n: int, searxng_url: str, timeout: int, year_from: 
     def merge(entries: list[dict]) -> None:
         for e in entries:
             key = _norm_title(e["title"])
-            if not key or not _year_ok(e["year"], year_from, year_to):
-                continue
+            if not key or not _year_ok(e["year"], year_from, year_to) or ((year_from or year_to) and not e["year"]):
+                continue  # asked for a year range: an undated paper can't be shown to be in it
             if key in papers:  # same paper from another engine: fill gaps, record the source
                 seen = papers[key]
                 seen["pdf"] = seen["pdf"] or e["pdf"]
@@ -169,7 +171,21 @@ async def search(query: str, n: int, searxng_url: str, timeout: int, year_from: 
         if not isinstance(entries, Exception):
             merge(entries)
 
-    return list(papers.values())[:n]
+    return _rank(query, list(papers.values()))[:n]
+
+
+def _rank(query: str, found: list[dict]) -> list[dict]:
+    """Reciprocal-rank fusion of the source order with BM25 over title+abstract, so a paper that
+    never mentions the query falls below one that does. Zero-score papers are dropped when
+    enough on-topic ones remain."""
+    texts = [f"{p['title']}. {p['abstract']}" for p in found]
+    bm25 = {text: score for score, text in rerank._bm25(query, texts, len(texts))}
+    order = sorted(range(len(found)), key=lambda i: -bm25[texts[i]])
+    bm25_rank = {i: r for r, i in enumerate(order)}
+    fused = sorted(range(len(found)), key=lambda i: -(1 / (60 + i) + 1 / (60 + bm25_rank[i])))
+    ranked = [found[i] for i in fused]
+    on_topic = [p for i, p in zip(fused, ranked) if bm25[texts[i]] > 0]
+    return on_topic if len(on_topic) >= 3 else ranked
 
 
 def format_results(papers: list[dict]) -> str:
@@ -180,8 +196,8 @@ def format_results(papers: list[dict]) -> str:
         meta = " | ".join(s for s in (authors, p["venue"], p["note"]) if s)
         links = " | ".join(s for s in (p["url"], p["pdf"] and f"pdf: {p['pdf']}",
                                         p["doi"] and f"doi: {p['doi']}") if s)
-        lines.append(f"{head}\n   {meta}\n   {links}\n   [{', '.join(sorted(p['engines']))}] "
-                     f"{p['abstract'][:250]}")
+        abstract = f"\n   [{', '.join(sorted(p['engines']))}] {p['abstract'][:250]}" if p["abstract"] else ""
+        lines.append(f"{head}\n   {meta}\n   {links}{abstract}")
     return "\n\n".join(lines)
 
 

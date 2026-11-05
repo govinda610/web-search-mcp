@@ -612,7 +612,7 @@ async def paper_search(
 ) -> str:
     """Search research papers across arXiv, Semantic Scholar, Google Scholar, PubMed, EuropePMC,
     OpenAIRE, Crossref and bioRxiv/medRxiv (plus CORE with CORE_API_KEY). Returns title,
-    year, authors, venue, citations, DOI and PDF link.
+    year, authors, venue, DOI and PDF link.
     Read one with paper_fetch.
     For ML conference papers with reviews, also try knowledge_search with sites=["openreview"]."""
     try:
