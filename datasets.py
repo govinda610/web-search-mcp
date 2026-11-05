@@ -166,6 +166,7 @@ async def sec_filings(company: str, form: str = "", limit: int = 10) -> str:
 _geocode_cache: dict[str, tuple[float, float, str]] = {}
 _OSM_UA = "web-search-mcp/1.0 (+https://github.com/govinda610/web-search-mcp)"
 _OVERPASS_TAGS = ("amenity", "shop", "tourism", "leisure")
+_PLACE_SYNONYMS = {"coffee shop": "cafe", "coffee": "cafe", "chemist": "pharmacy", "petrol station": "fuel"}  # OSM's names
 # the main instance is often overloaded (504); mail.ru runs a public mirror
 _OVERPASS = ("https://overpass-api.de/api/interpreter", "https://maps.mail.ru/osm/tools/overpass/api/interpreter")
 
@@ -204,7 +205,8 @@ async def places(query: str, near: str = "", limit: int = 10) -> str:
     lat, lon, name = geo
     if not near:
         return f"{name}\nlat/lon: {lat}, {lon}\nhttps://www.openstreetmap.org/?mlat={lat}&mlon={lon}"
-    word = (query.strip().split() or [""])[0].lower()
+    phrase = query.strip().lower()
+    word = _PLACE_SYNONYMS.get(phrase, phrase.replace(" ", "_"))  # OSM values are like "fast_food"
     filters = "".join(f'node["{tag}"="{word}"](around:2000,{lat},{lon});' for tag in _OVERPASS_TAGS)
     ql = f"[out:json][timeout:20];({filters});out center {limit * 2};"
     for endpoint in _OVERPASS:
