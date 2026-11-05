@@ -220,8 +220,17 @@ async def get_checked(url: str, timeout: int = 15, max_bytes: int = 8_000_000,
     raise FetchError(f"too many redirects (>{MAX_REDIRECTS})")
 
 
+def _camoufox_installed() -> bool:
+    """Whether `python -m camoufox fetch` has been run. Importing camoufox costs ~100 MB of RSS even
+    when the browser binary is missing, so look for its version.json without importing it."""
+    from platformdirs import user_cache_dir
+    return any(Path(user_cache_dir("camoufox")).rglob("version.json"))
+
+
 async def _camoufox(url: str, timeout: int, proxy: str | None = None, headless: bool = True,
                     deadline: float | None = None):
+    if not _camoufox_installed():
+        raise FetchError("camoufox browser is not installed (run `python -m camoufox fetch`)")
     from camoufox.async_api import AsyncCamoufox
 
     # The visible window uses the settings verified against DataDome (G2): real-location
