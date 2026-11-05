@@ -16,6 +16,7 @@ from urllib.parse import quote
 from xml.etree import ElementTree
 
 import httpx
+import yt_dlp
 
 import health
 import index
@@ -435,6 +436,33 @@ async def wiktionary(query: str, limit: int) -> list[dict]:
     return out[:limit]
 
 
+async def federalregister(query: str, limit: int) -> list[dict]:
+    """US Federal Register: rules, proposed rules, notices and executive orders."""
+    r = await http(f"https://www.federalregister.gov/api/v1/documents.json?per_page={limit}&order=relevance"
+                   f"&conditions[term]={quote(query)}")
+    return [{"source": "federalregister", "title": d.get("title", ""), "url": d.get("html_url", ""),
+             "snippet": _clean(d.get("abstract") or ""), "date": d.get("publication_date", ""),
+             "info": " · ".join(x for x in (d.get("type"), ", ".join(a.get("name", "") for a in d.get("agencies", [])[:2]))
+                                if x)}
+            for d in r.json().get("results", [])[:limit]]
+
+
+async def youtube(query: str, limit: int) -> list[dict]:
+    """YouTube video search through yt-dlp (no API key)."""
+    def run():
+        with yt_dlp.YoutubeDL({"quiet": True, "extract_flat": True, "skip_download": True}) as ydl:
+            return ydl.extract_info(f"ytsearch{limit}:{query}", download=False).get("entries", [])
+    out = []
+    for v in await asyncio.to_thread(run):
+        mins, secs = divmod(int(v.get("duration") or 0), 60)
+        views = v.get("view_count")
+        out.append({"source": "youtube", "title": v.get("title", ""), "url": v.get("url", ""),
+                    "snippet": (v.get("description") or "")[:200], "date": "",
+                    "info": " · ".join(x for x in (v.get("channel"), f"{mins}:{secs:02d}" if mins or secs else "",
+                                                   f"{views:,} views" if views else "") if x)})
+    return out
+
+
 async def history(query: str, limit: int) -> list[dict]:
     """Pages any agent has already read through this server (the local full-text index)."""
     return await asyncio.to_thread(index.search, query, limit)
@@ -443,7 +471,7 @@ async def history(query: str, limit: int) -> list[dict]:
 SOURCES = {f.__name__: f for f in (wikipedia, hackernews, stackoverflow, github, openreview, huggingface_papers,
                                    huggingface_models, lemmy, packages, wikidata, clinicaltrials, openfda,
                                    courtlistener, patents, datagovin, rbi, indiankanoon, suggest, code, wiktionary,
-                                   history)}
+                                   federalregister, youtube, history)}
 DEFAULT = ["wikipedia", "hackernews", "stackoverflow", "github", "openreview", "huggingface_papers"]
 
 

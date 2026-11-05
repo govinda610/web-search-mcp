@@ -593,7 +593,7 @@ async def knowledge_search(
     sites: Annotated[list[KnowledgeSource] | None, Field(description=(
         "Which to ask. packages = npm/crates.io/Maven/Docker Hub/Go/PyPI exact name; code = source via grep.app; "
         "datagovin = India open datasets; rbi = RBI press releases; indiankanoon = Indian case law; suggest = search-box completions; "
-        "openfda = drug labels; courtlistener = US case law; patents needs USPTO_ODP_API_KEY; "
+        "openfda = drug labels; courtlistener = US case law; federalregister = US rules/notices; youtube = video search; patents needs USPTO_ODP_API_KEY; "
         "history = pages already read here, offline. Empty = wikipedia, hackernews, stackoverflow, "
         "github, openreview, huggingface_papers."))] = None,
     num_results: Annotated[int, Field(description="Results per source (1-20).", ge=1, le=20)] = 3,
