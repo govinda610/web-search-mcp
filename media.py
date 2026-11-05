@@ -54,10 +54,33 @@ async def _polite(host: str) -> None:
         _last_hit[host] = time.time()
 
 
+class Download:
+    """A file streamed to disk: the parts of a response save_download reads, without the body in memory."""
+    def __init__(self, status_code: int, headers, path: Path, size: int = 0, md5: str = ""):
+        self.status_code, self.headers, self.path, self.size, self.md5 = status_code, headers, path, size, md5
+
+
+async def _stream_to_file(s, url: str, path: Path, **kwargs) -> Download:
+    digest, size = hashlib.md5(), 0  # noqa: S324 - matching the md5 id of the file, not a security hash
+    async with s.stream("GET", url, **kwargs) as r:
+        if r.status_code >= 400 or "text/html" in r.headers.get("content-type", "").lower():
+            return Download(r.status_code, r.headers, path)  # an error or login page: nothing to save
+        with path.open("wb") as f:
+            async for chunk in r.aiter_content():
+                size += len(chunk)
+                if size > MAX_DOWNLOAD_BYTES:
+                    raise RuntimeError(f"download exceeds the {MAX_DOWNLOAD_BYTES:,} byte cap")
+                digest.update(chunk)
+                f.write(chunk)
+        return Download(r.status_code, r.headers, path, size, digest.hexdigest())
+
+
 async def http(url: str, json_body: dict | None = None, timeout: int = 12, form: dict | None = None,
-               cookies: dict | None = None, headers: dict | None = None, impersonate: str = "chrome"):
+               cookies: dict | None = None, headers: dict | None = None, impersonate: str = "chrome",
+               save_to: Path | None = None):
     """GET (or POST json_body) with a Chrome fingerprint (or `impersonate`). Falls back to Tor when the
-    connection itself fails, which is what an ISP block looks like; a slow site is not retried."""
+    connection itself fails, which is what an ISP block looks like; a slow site is not retried.
+    save_to streams the body into that file and returns a Download instead of a response."""
     host = urlparse(url).hostname or ""
     await _polite(host)
     routes = [TOR] if host in _via_tor else [None, TOR]
@@ -65,9 +88,13 @@ async def http(url: str, json_body: dict | None = None, timeout: int = 12, form:
     for proxy in routes:
         try:
             async with AsyncSession() as s:
-                r = await s.request("POST" if json_body or form else "GET", url, json=json_body, data=form,
-                                    cookies=cookies, headers=headers, impersonate=impersonate, proxy=proxy,
-                                    timeout=timeout * 2 if proxy else timeout)
+                if save_to:
+                    r = await _stream_to_file(s, url, save_to, cookies=cookies, headers=headers, impersonate=impersonate,
+                                              proxy=proxy, timeout=timeout * 2 if proxy else timeout)
+                else:
+                    r = await s.request("POST" if json_body or form else "GET", url, json=json_body, data=form,
+                                        cookies=cookies, headers=headers, impersonate=impersonate, proxy=proxy,
+                                        timeout=timeout * 2 if proxy else timeout)
         except Exception as e:
             if not fetch.is_unreachable(e):
                 raise
@@ -1135,23 +1162,29 @@ def format_results(catalog: list[dict], found: list[dict], notes: list[str], lim
 
 async def book_download(md5: str, save_dir: str) -> str:
     """Download a book/comic/paper by md5: LibGen first, then Z-Library (free account)."""
+    folder = Path(save_dir).expanduser()
+    folder.mkdir(parents=True, exist_ok=True)
+    part = folder / f".{md5}.part"  # the download streams here, then save_download moves it into place
     try:
-        r = await _libgen_file(md5)
-    except Exception as libgen_error:
-        if not os.environ.get("ZLIB_EMAIL"):
-            raise RuntimeError(f"LibGen: {libgen_error}. Set ZLIB_EMAIL/ZLIB_PASSWORD in .env "
-                               "to also try Z-Library") from libgen_error
         try:
-            r = await _zlibrary_file(md5)
-        except Exception as zlib_error:
-            raise RuntimeError(f"LibGen: {libgen_error}; Z-Library: {zlib_error}") from zlib_error
-    return save_download(r, md5, save_dir)
+            r = await _libgen_file(md5, part)
+        except Exception as libgen_error:
+            if not os.environ.get("ZLIB_EMAIL"):
+                raise RuntimeError(f"LibGen: {libgen_error}. Set ZLIB_EMAIL/ZLIB_PASSWORD in .env "
+                                   "to also try Z-Library") from libgen_error
+            try:
+                r = await _zlibrary_file(md5, part)
+            except Exception as zlib_error:
+                raise RuntimeError(f"LibGen: {libgen_error}; Z-Library: {zlib_error}") from zlib_error
+        return save_download(r, md5, save_dir)
+    finally:
+        part.unlink(missing_ok=True)  # our own partial file, left only if something failed
 
 
 ZLIB_LOGIN = STATE / "zlibrary-login.json"
 
 
-async def _zlibrary_file(md5: str):
+async def _zlibrary_file(md5: str, save_to: Path):
     """Find the book by md5, then ask for its file link with the account's cookies. The login
     is cached, because Z-Library rate-limits logins."""
     async def attempt(base):
@@ -1173,18 +1206,17 @@ async def _zlibrary_file(md5: str):
             if "auth" in str(link).lower():
                 ZLIB_LOGIN.unlink(missing_ok=True)  # stale login: log in again next time
             raise RuntimeError(f"no download link: {link.get('error') or link}"[:160])
-        return await http(url, cookies=login, timeout=300)
+        return await http(url, cookies=login, timeout=300, save_to=save_to)
     return await mirrors.call("zlibrary", ZLIB_SEEDS, {"slum": "z-lib"}, attempt)
 
 
-async def _libgen_file(md5: str):
+async def _libgen_file(md5: str, save_to: Path):
     async def attempt(base):
         page = await http(f"{base}/ads.php?md5={md5}")
         link = re.search(r'href="(get\.php\?md5=[0-9a-f]{32}&(?:amp;)?key=\w+)"', page.text)
         if not link:
             raise RuntimeError("no download link on the page")
-        r = await http(f"{base}/{htmllib.unescape(link.group(1))}", timeout=300)
-        return r
+        return await http(f"{base}/{htmllib.unescape(link.group(1))}", timeout=300, save_to=save_to)
     return await mirrors.call("libgen", ["https://libgen.li", "https://libgen.bz", "https://libgen.vg"],
                               {"slum": "libgen"}, attempt)
 
@@ -1195,12 +1227,15 @@ MAX_DOWNLOAD_BYTES = 1024**3  # 1 GB; book/comic/paper files are never legitimat
 def save_download(r, md5: str, save_dir: str) -> str:
     """Save a download under its Content-Disposition name, never outside save_dir and never
     over an existing file. Rejects an HTML response (a login/error page, not the file), a size
-    over MAX_DOWNLOAD_BYTES, and content whose md5 doesn't match the one that was requested."""
+    over MAX_DOWNLOAD_BYTES, and content whose md5 doesn't match the one that was requested.
+    r is a Download (already on disk, hashed while streaming) or a response with the body in memory."""
+    streamed = isinstance(r, Download)
     if "text/html" in r.headers.get("content-type", "").lower():
         raise RuntimeError("got an HTML page instead of the file (login wall or dead link)")
-    if len(r.content) > MAX_DOWNLOAD_BYTES:
-        raise RuntimeError(f"{len(r.content):,} bytes exceeds the {MAX_DOWNLOAD_BYTES:,} byte cap")
-    digest = hashlib.md5(r.content).hexdigest()
+    size = r.size if streamed else len(r.content)
+    if size > MAX_DOWNLOAD_BYTES:
+        raise RuntimeError(f"{size:,} bytes exceeds the {MAX_DOWNLOAD_BYTES:,} byte cap")
+    digest = r.md5 if streamed else hashlib.md5(r.content).hexdigest()
     if digest != md5:
         raise RuntimeError(f"md5 mismatch: expected {md5}, got {digest}")
     header = Message()
@@ -1213,5 +1248,8 @@ def save_download(r, md5: str, save_dir: str) -> str:
     path, n = folder / name, 1
     while path.exists():
         path, n = folder / f"{Path(name).stem} ({n}){Path(name).suffix}", n + 1
-    path.write_bytes(r.content)
-    return f"saved {len(r.content):,} bytes to {path}"
+    if streamed:
+        r.path.replace(path)
+    else:
+        path.write_bytes(r.content)
+    return f"saved {size:,} bytes to {path}"
