@@ -1,6 +1,7 @@
 """Local full-text index (SQLite FTS5) of every page fetch.py successfully fetches, so a past
 read can be found again without refetching it. Populated from fetch.cache_put; queried by search().
 """
+import os
 import re
 import sqlite3
 import threading
@@ -9,8 +10,9 @@ import time
 from store import STATE
 
 DB = STATE / "index.db"
-MAX_TEXT = 200_000  # chars kept per page; plenty for a snippet, not a full mirror of the page
+MAX_TEXT = 50_000  # chars kept per page; plenty for a snippet, not a full mirror of the page
 MAX_PAGES = 20_000  # oldest pages beyond this are pruned on write
+MAX_BYTES = int(float(os.environ.get("INDEX_MAX_MB", "500")) * 1_000_000)  # of page text; the oldest go first beyond this
 _lock = threading.Lock()  # one writer at a time; sqlite3 connections aren't shared across threads
 
 _TITLE_RE = re.compile(r"(?m)^(?:title:|#)\s+(.+)")  # front matter first, else the first heading
@@ -44,6 +46,15 @@ def _add_page(url: str, text: str) -> None:
                 if n > MAX_PAGES:
                     stale = con.execute("SELECT url FROM pages ORDER BY fetched_at ASC LIMIT ?",
                                        (n - MAX_PAGES,)).fetchall()
+                    con.executemany("DELETE FROM pages WHERE url = ?", stale)
+                excess = con.execute("SELECT COALESCE(SUM(LENGTH(text)), 0) FROM pages").fetchone()[0] - MAX_BYTES
+                if excess > 0:
+                    stale = []
+                    for url, size in con.execute("SELECT url, LENGTH(text) FROM pages ORDER BY fetched_at ASC"):
+                        stale.append((url,))
+                        excess -= size
+                        if excess <= 0:
+                            break
                     con.executemany("DELETE FROM pages WHERE url = ?", stale)
         finally:
             con.close()
