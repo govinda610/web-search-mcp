@@ -10,6 +10,8 @@ and results are cached for an hour. Sites your ISP blocks are retried through To
 (TOR_PROXY, default socks5h://127.0.0.1:9050) and remembered as Tor-only for the session.
 """
 import asyncio
+import json
+import sys
 import base64
 import hashlib
 import html as htmllib
@@ -127,7 +129,7 @@ async def knaben(query: str, limit: int, category: str = "") -> list[dict]:
     """Knaben: a meta-index over The Pirate Bay, 1337x, Nyaa, RuTracker and others."""
     r = await http("https://api.knaben.org/v1", {
         "query": query, "size": limit * 3, "order_by": "seeders", "order_direction": "desc",
-        "hide_unsafe": True, "hide_xxx": True})
+        "hide_unsafe": True})
     hits = r.json()["hits"]
     prefix = {"movies": "Movies", "tv": "TV", "anime": "Anime", "games": "PC Games",
               "books": "Books", "comics": "Books", "manga": "Anime", "music": "Audio"}.get(category)
@@ -140,6 +142,7 @@ async def knaben(query: str, limit: int, category: str = "") -> list[dict]:
             continue
         out.append({"source": f"knaben/{h.get('cachedOrigin') or '?'}", "title": h["title"],
                     "size": _size(h.get("bytes")), "seeders": h.get("seeders") or 0,
+                    "leechers": h.get("leechers") or 0,
                     "year": (h.get("date") or "")[:4], "info": h.get("category") or "",
                     "magnet": _magnet(hexhash, h["title"]), "hash": hexhash, "url": h.get("details") or ""})
         if len(out) >= limit:
@@ -268,6 +271,59 @@ async def nyaa(query: str, limit: int, category: str = "") -> list[dict]:
         if not hexhash:
             continue
         out.append({"source": "nyaa", "title": title, "size": _rss_tag(item, "nyaa:size"),
+                    "seeders": int(_rss_tag(item, "nyaa:seeders") or 0),
+                    "year": _rss_tag(item, "pubDate")[12:16], "info": _rss_tag(item, "nyaa:category"),
+                    "magnet": _magnet(hexhash, title), "hash": hexhash, "url": _rss_tag(item, "guid")})
+    return out
+
+async def torlink(query: str, limit: int, category: str = "") -> list[dict]:
+    """torlink (baairon/torlink via npx): merged multi-source search (TPB/1337x/EZTV/YTS/BitTorrented)
+    with leecher counts and tracker-merged magnets. Only serves movies/tv/anime/games."""
+    tcat = {"movies": "movies", "tv": "tv", "anime": "anime", "games": "games"}.get(category)
+    if not tcat:
+        return []
+    proc = await asyncio.create_subprocess_exec(
+        "npx", "-y", "torlnk", "search", query, "--category", tcat, "--timeout", "20s",
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=40)
+    except asyncio.TimeoutError:
+        try: proc.kill()
+        except ProcessLookupError: pass
+        return []
+    try:
+        data = json.loads(out.decode("utf-8", "replace"))
+    except Exception:
+        if os.environ.get("FC_DEBUG"):
+            print("torlink stderr:", err.decode("utf-8", "replace")[:400], file=sys.stderr)
+        return []
+    out_rows = []
+    for t in (data.get("results") or [])[:limit]:
+        ih = t.get("infoHash", "")
+        if not ih:
+            continue
+        out_rows.append({"source": f"torlink/{t.get('source','?')}", "title": t.get("name", ""),
+                         "size": _size(t.get("sizeBytes")), "seeders": t.get("seeders") or 0,
+                         "leechers": t.get("leechers") or 0,
+                         "year": "", "info": f"files: {t.get('numFiles', '?')}",
+                         "magnet": t.get("magnet", ""), "hash": ih, "url": ""})
+    return out_rows
+
+async def sukebei(query: str, limit: int, category: str = "") -> list[dict]:
+    """Sukebei Nyaa: Nyaa's adult segment (hentai anime/manga/games torrents)."""
+    async def attempt(base):
+        r = await http(f"{base}/?page=rss&q={quote(query)}&c=0_0&f=0")
+        if "<rss" not in r.text:
+            raise RuntimeError("not a Nyaa RSS feed")
+        return r.text
+    xml = await mirrors.call("sukebei", ["https://sukebei.nyaa.si"], {}, attempt)
+    out = []
+    for item in xml.split("<item>")[1:limit + 1]:
+        infohash, title = _rss_tag(item, "nyaa:infoHash"), _rss_tag(item, "title")
+        hexhash = _try_hex_hash(infohash)
+        if not hexhash:
+            continue
+        out.append({"source": "sukebei", "title": title, "size": _rss_tag(item, "nyaa:size"),
                     "seeders": int(_rss_tag(item, "nyaa:seeders") or 0),
                     "year": _rss_tag(item, "pubDate")[12:16], "info": _rss_tag(item, "nyaa:category"),
                     "magnet": _magnet(hexhash, title), "hash": hexhash, "url": _rss_tag(item, "guid")})
@@ -847,22 +903,25 @@ SOURCES = {
     "books": [libgen, annas_archive, zlibrary, openlibrary, gutenberg, knaben],
     "comics": [libgen, getcomics, annas_archive, zlibrary],
     "manga": [anilist, mangaupdates, mangadex, weebcentral, nyaa, libgen],
-    "anime": [anilist, subsplease, animetosho, nyaa, knaben],
-    "movies": [imdb, yts, knaben, piratebay, torrents_csv, limetorrents, x1337, torrentio, prowlarr, jackett],
+    "anime": [anilist, subsplease, animetosho, nyaa, knaben, torlink],
+    "movies": [imdb, yts, knaben, piratebay, torrents_csv, limetorrents, x1337, torrentio, prowlarr, jackett, torlink],
     "tv": [imdb, tvmaze, kuryana, eztv, kisskh, knaben, piratebay, torrents_csv, limetorrents, x1337, torrentio,
-          prowlarr, jackett],
+          prowlarr, jackett, torlink],
     "subtitles": [opensubtitles],
     "audiobooks": [itunes, archive_org, audiobookbay],
     "music": [itunes, archive_org, knaben, limetorrents],
     "podcasts": [itunes],
-    "games": [fitgirl, archive_org],
+    "games": [fitgirl, archive_org, torlink],
     "software": [archive_org],
     "torrents": [knaben, piratebay, torrents_csv, nyaa, limetorrents, x1337, prowlarr, jackett],
+    "hentai": [knaben, sukebei],
 }
 SOURCES["all"] = list(dict.fromkeys(f for fns in SOURCES.values() for f in fns))
 
 
-SEARCH_DEADLINE = 30  # seconds; a still-running source is left running for the cache, not cancelled
+EPISODE_RE = re.compile(r"[\s\-_.]*(s\d{1,2}\s?e\d{1,3}|\d{1,2}x\d{1,3}|season\s*\d+\s*episode\s*\d+|episode\s*\d+)\b", re.I)
+
+SEARCH_DEADLINE = 45  # seconds; a still-running source is left running for the cache, not cancelled
 _pending: set[asyncio.Task] = set()  # keeps background tasks alive past search()'s return
 
 
@@ -949,6 +1008,10 @@ async def _retry_queries(query: str, category: str) -> list[tuple[str, str]]:
     """Retry candidates for a zero-result movies/tv search, tried in order until one hits:
     the query with its year dropped, then a cheap alternate title (movies.alt_titles)."""
     out = []
+    if category in ("torrents", "anime", "music"):
+        stripped_ep = EPISODE_RE.sub("", query).strip(" -.")
+        if stripped_ep and stripped_ep.lower() != query.lower():
+            out.append(("episode stripped", stripped_ep))
     stripped = YEAR_RE.sub("", query).strip()
     if stripped and stripped != query:
         out.append(("year dropped", stripped))
@@ -1005,7 +1068,7 @@ async def search(query: str, category: str = "all", limit: int = 10,
     runtime = await movies.runtime_min(query, category) if category in ("movies", "tv") else None
     catalog, found, seen = _merge(lists, runtime)
 
-    if category in ("movies", "tv") and not found:
+    if category in ("movies", "tv", "torrents", "anime", "music") and not found:
         retry_fns = [f for f in fns if f.__name__ not in CATALOGS]
         for why, retry_query in await _retry_queries(query, category):
             retry_lists, _ = await _fan_out(retry_fns, retry_query, limit, category)
@@ -1015,6 +1078,12 @@ async def search(query: str, category: str = "all", limit: int = 10,
                 found = retry_found
                 break
 
+    # Dead rows (catalog hits with no magnet/url/md5 and zero seeders) are noise for agents —
+    # they crowd out real downloads at the top of the result list. Keep them in the catalog
+    # section, drop them from the downloadable set.
+    found = [r for r in found
+             if r.get("magnet") or r.get("download") or r.get("md5")
+             or (r.get("seeders") or 0) > 0]
     return catalog, dedupe_similar(found), notes
 
 
@@ -1022,7 +1091,7 @@ def format_results(catalog: list[dict], found: list[dict], notes: list[str], lim
     def line(r):
         head = f"[{r['source']}] {r['title']}"
         meta = " | ".join(x for x in (r.get("year"), r.get("size"), r.get("quality_label"),
-                                      f"{r['seeders']} seeders" if r.get("seeders") else "", r.get("info")) if x)
+                                      (f"{r['seeders']}S/{r['leechers']}L" if r.get("leechers") is not None and r.get("seeders") is not None else (f"{r['seeders']} seeders" if r.get("seeders") else "")), r.get("info")) if x)
         out = f"{head}\n  {meta}" if meta else head
         for k in ("url", "magnet"):
             if r.get(k):
@@ -1041,6 +1110,11 @@ def format_results(catalog: list[dict], found: list[dict], notes: list[str], lim
         res = (r.get("resolution") or "").rstrip("p")
         return (bool(r.get("warnings")), -r.get("tier", 3), -int(res) if res.isdigit() else 0, -r.get("seeders", 0))
 
+    # A magnet-bearing row is a downloadable torrent; a catalog page without one is not.
+    # Rank magnet rows first, then quality/health — agents read the top of this list.
+    torrents = [r for r in found if "tier" in r]
+    other = [r for r in found if "tier" not in r]
+    found = sorted(found, key=lambda r: (0 if r.get("magnet") else 1,))
     torrents = [r for r in found if "tier" in r]
     other = [r for r in found if "tier" not in r]
     where = sorted((r for r in torrents if not r["is_cam"]), key=quality_sort) + other
