@@ -59,7 +59,8 @@ async def google_news(query: str, recency: str, limit: int) -> list[dict]:
     needs a follow-up request per article (it's a JS redirect, not an HTTP one), so it's left as-is."""
     op = {"day": "1d", "week": "7d", "month": "30d", "year": "1y"}.get(recency, "")
     q = f"{query} when:{op}" if op else query
-    r = await http(f"https://news.google.com/rss/search?q={quote(q)}&hl=en-US&gl=US&ceid=US:en")
+    r = await http(f"https://news.google.com/rss/search?q={quote(q)}&hl=en-US&gl=US&ceid=US:en",
+                 impersonate="safari")  # Google News answers 503 to the Chrome fingerprint
     out = []
     for item in r.text.split("<item>")[1:limit + 1]:
         title, source = _rss_field(item, "title"), _rss_field(item, "source")
