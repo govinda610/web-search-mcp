@@ -829,7 +829,8 @@ async def deep_research(
         return (await _read_url(url, interactive=False))[1]
 
     async def ask(prompt: str, max_tokens: int) -> str | None:
-        return await llm.ask(prompt, max_tokens, ctx=ctx)
+        # the report call (3000 tokens) is the slow one; a timeout there loses the whole report
+        return await llm.ask(prompt, max_tokens, ctx=ctx, timeout=120 if max_tokens >= 3000 else 45)
 
     async def progress(done: float, total: float, message: str) -> None:
         await _progress(ctx, done, total, message)
