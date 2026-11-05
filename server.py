@@ -453,10 +453,12 @@ async def web_search(
             raise ToolError(f"Couldn't read {similar_to}\n{e}") from e
     else:
         await _progress(ctx, 0, None, f"searching {len(queries)} quer{'y' if len(queries) == 1 else 'ies'}")
-        runs = await asyncio.gather(*(_search(q, num_results, strategy, include_domains, exclude_domains,
+        pool = min(max(num_results * 3, 15), 25)  # a wider candidate set for the ranker to choose from
+        runs = await asyncio.gather(*(_search(q, pool, strategy, include_domains, exclude_domains,
                                               recency, extra) for q in queries))
         tagged = [[{**r, "query": q} for r in found] for q, (found, _) in zip(queries, runs)]
-        items = _interleave(tagged, num_results * min(len(queries), 3))
+        items = _interleave(tagged, pool * min(len(queries), 3))
+        items = (await asyncio.to_thread(rerank.rank_results, query, items))[:num_results * min(len(queries), 3)]
         errors = [f"{q}: {e}" if len(queries) > 1 else e for q, (_, errs) in zip(queries, runs) for e in errs]
     if not items:
         raise ToolError(f"No results for {query!r}.\n" + "\n".join(errors))
