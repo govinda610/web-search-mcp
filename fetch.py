@@ -2,7 +2,7 @@
 
 Chain: curl_cffi (Chrome TLS fingerprint) -> Camoufox headless (stealth Firefox, solves
 JS/Cloudflare challenges) -> your own Chrome over the DevTools protocol (only if CHROME_CDP_URL
-is set; logged-in sites) -> Byparr (only if BYPARR_URL is set; Cloudflare browser checks)
+is set; logged-in sites) -> Crawl4AI (only if CRAWL4AI_URL is set; its Chromium renders JS pages) -> Byparr (only if BYPARR_URL is set; Cloudflare browser checks)
 -> Camoufox in a visible window (passes DataDome) -> Jina reader
 (only if JINA_API_KEY is set). A site your ISP blocks (the connection itself fails) is retried
 through Tor with the same chain, and remembered as Tor-only. HTML -> markdown via trafilatura,
@@ -295,6 +295,26 @@ async def _jina(url: str, timeout: int, proxy: str | None = None,
     return r.status_code, "text/markdown", r.content
 
 
+async def _crawl4ai(url: str, timeout: int, proxy: str | None = None, deadline: float | None = None):
+    """Local Crawl4AI container: renders the page in its own Chromium and returns the HTML, so JS
+    sites work for fetch_page and crawl_site. Opt-in: CRAWL4AI_URL (and CRAWL4AI_TOKEN)."""
+    endpoint = os.environ.get("CRAWL4AI_URL")
+    if not endpoint:
+        raise FetchError("CRAWL4AI_URL not set")
+    if proxy:
+        raise FetchError("skipped: Crawl4AI can't be routed through Tor")
+    await check_url(url)
+    headers = {"Authorization": f"Bearer {os.environ.get('CRAWL4AI_TOKEN', '')}"}
+    async with httpx.AsyncClient(timeout=max(_cap(timeout, deadline), 30)) as c:
+        r = await c.post(f"{endpoint.rstrip('/')}/crawl", headers=headers, json={"urls": [url]})
+    r.raise_for_status()
+    result = r.json()["results"][0]
+    if not result["success"]:
+        raise FetchError(f"crawl4ai: {str(result['error_message'])[:150]}")
+    await check_url(result.get("redirected_url") or url)  # a redirect it followed could land on a private address
+    return result["status_code"] or 200, "text/html", result["html"].encode()
+
+
 async def _byparr(url: str, timeout: int, proxy: str | None = None, deadline: float | None = None):
     """Local Byparr container (FlareSolverr-compatible API) for Cloudflare "checking your browser"
     pages only: it waits out the automatic check, it does not fill in logins or CAPTCHAs.
@@ -353,12 +373,12 @@ async def _chrome_cdp(url: str, timeout: int, proxy: str | None = None, deadline
 
 
 STAGES = [("curl_cffi", _curl_cffi), ("camoufox", _camoufox), ("chrome_cdp", _chrome_cdp),
-          ("byparr", _byparr), ("camoufox_visible", _camoufox_visible), ("jina", _jina)]
+          ("crawl4ai", _crawl4ai), ("byparr", _byparr), ("camoufox_visible", _camoufox_visible), ("jina", _jina)]
 # method= forces a single stage (or pair) instead of the full escalation chain.
 METHOD_STAGES = {
     "plain": [("curl_cffi", _curl_cffi)],
     "tor": [("curl_cffi", _curl_cffi)],
-    "browser": [("camoufox", _camoufox), ("camoufox_visible", _camoufox_visible)],
+    "browser": [("camoufox", _camoufox), ("crawl4ai", _crawl4ai), ("camoufox_visible", _camoufox_visible)],
     "chrome": [("chrome_cdp", _chrome_cdp)],
 }
 METHODS = ("auto", "plain", "browser", "chrome", "tor", "archive")
@@ -538,7 +558,7 @@ async def _escalate(url: str, timeout: int, proxy: str | None, interactive: bool
             raise FetchError(f"{name}: not a readable page ({content_type or 'binary data'}, {len(body):,} bytes)")
         text = await asyncio.to_thread(to_text, url, content_type, body)  # pymupdf/trafilatura are CPU-bound
         # A JS app shell: lots of HTML, almost no text. The browser stage renders it.
-        if name == "curl_cffi" and len(text) < 300 and len(body) > 20000:
+        if name == "curl_cffi" and len(text) < 300 and (len(body) > 20000 or (len(body) > 2000 and b"<script" in body)):
             attempts.append(f"{name}: JS shell ({len(body)}B html -> {len(text)} chars text)")
             continue
         if not text.strip():
