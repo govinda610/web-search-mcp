@@ -11,11 +11,17 @@ import os
 import re
 import textwrap
 import time
+from email.utils import parsedate
 from urllib.parse import quote
+from xml.etree import ElementTree
+
+import httpx
 
 import health
 import index
 from media import http
+
+_UA = "web-search-mcp/1.0 (+https://github.com/govinda610/web-search-mcp)"
 
 
 def _clean(text: str, limit: int = 300) -> str:
@@ -102,7 +108,7 @@ async def lemmy(query: str, limit: int) -> list[dict]:
 
 
 async def packages(query: str, limit: int) -> list[dict]:
-    """npm and crates.io search, plus PyPI when the query is an exact package name."""
+    """npm, crates.io, Maven Central, Docker Hub and Go search, plus PyPI when the query is an exact package name."""
     async def pypi():
         try:
             info = (await http(f"https://pypi.org/pypi/{quote(query.strip())}/json")).json()["info"]
@@ -127,7 +133,38 @@ async def packages(query: str, limit: int) -> list[dict]:
                  "url": f"https://crates.io/crates/{c['name']}", "snippet": _clean(c.get("description")),
                  "date": (c.get("updated_at") or "")[:10], "info": f"{c.get('downloads', 0):,} downloads"}
                 for c in r.json().get("crates", [])]
-    runs = await asyncio.gather(pypi(), npm(), crates(), return_exceptions=True)
+    async def maven():
+        r = await http(f"https://search.maven.org/solrsearch/select?q={quote(query)}&rows={limit}&wt=json")
+        return [{"source": "maven", "title": f"{d['id']} {d.get('latestVersion', '')}",
+                 "url": f"https://central.sonatype.com/artifact/{d['g']}/{d['a']}", "snippet": "",
+                 "date": time.strftime("%Y-%m-%d", time.gmtime(d["timestamp"] / 1000)) if d.get("timestamp") else "",
+                 "info": f"{d.get('versionCount', '?')} versions"}
+                for d in r.json()["response"]["docs"]]
+
+    async def docker():
+        r = await http(f"https://hub.docker.com/v2/search/repositories/?query={quote(query)}&page_size={limit}")
+        return [{"source": "dockerhub", "title": x["repo_name"] + (" (official)" if x.get("is_official") else ""),
+                 "url": "https://hub.docker.com/" + (f"_/{x['repo_name']}" if "/" not in x["repo_name"]
+                                                     else f"r/{x['repo_name']}"),
+                 "snippet": _clean(x.get("short_description")), "date": "",
+                 "info": f"{x.get('pull_count', 0):,} pulls, {x.get('star_count', 0)} stars"}
+                for x in r.json().get("results", [])]
+
+    async def golang():
+        html = (await http(f"https://pkg.go.dev/search?q={quote(query)}&m=package")).text
+        out = []
+        for block in html.split('<div class="SearchSnippet"')[1:limit + 1]:
+            path = re.search(r'data-clicked-package="([^"]+)"', block)
+            if not path:
+                continue
+            synopsis = re.search(r'data-test-id="snippet-synopsis">\s*(.*?)\s*</p>', block, re.S)
+            version = re.search(r"<strong>(v[^<]+)</strong> published on", block)
+            imported = re.search(r"Imported by </span><strong>([^<]+)</strong>", block)
+            out.append({"source": "go", "title": f"{path[1]} {version[1] if version else ''}".strip(),
+                        "url": f"https://pkg.go.dev/{path[1]}", "snippet": _clean(synopsis[1]) if synopsis else "",
+                        "date": "", "info": f"imported by {imported[1]}" if imported else ""})
+        return out
+    runs = await asyncio.gather(pypi(), npm(), crates(), maven(), docker(), golang(), return_exceptions=True)
     return [r for run in runs if isinstance(run, list) for r in run]
 
 
@@ -269,6 +306,82 @@ async def patents(query: str, limit: int) -> list[dict]:
     return out
 
 
+# ---------------------------------------------------------------- India
+
+async def datagovin(query: str, limit: int) -> list[dict]:
+    """Datasets in India's open data catalogue (data.gov.in): title, ministry, sector, format. The
+    site's own public search; fetching the rows themselves needs a free key from data.gov.in."""
+    r = await http(f"https://www.data.gov.in/backend/dmspublic/v1/search?limit={limit}&offset=0"
+                   f"&filters%5Btitle%5D={quote(query)}", timeout=25)
+    out = []
+    for row in r.json().get("data", {}).get("rows", [])[:limit]:
+        field = {k: (v[0] if isinstance(v, list) and v else v) for k, v in row.items()}  # fields are one-item lists
+        end = field.get("data_time_period_to")
+        out.append({"source": "datagovin", "title": _clean(str(field.get("title", ""))),
+                    "url": f"https://www.data.gov.in{field.get('node_alias', '')}", "snippet": "",
+                    "date": time.strftime("%Y-%m-%d", time.gmtime(end)) if isinstance(end, int) else "",
+                    "info": " · ".join(x for x in (", ".join(row.get("catalog_resource_ministry") or [])[:80],
+                                                   ", ".join(row.get("sector") or [])[:60],
+                                                   str(field.get("file_format") or "")) if x)})
+    return out
+
+
+async def rbi(query: str, limit: int) -> list[dict]:
+    """Reserve Bank of India press releases (this month's, from its listing page) and its ten
+    latest notifications, kept when the title shares a word with the query."""
+    def words(text: str) -> set[str]:
+        return {w for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) > 2}
+
+    async def press_releases() -> list[dict]:
+        page = (await http("https://www.rbi.org.in/Scripts/BS_PressReleaseDisplay.aspx", timeout=25)).text
+        rows = []
+        for day_block in page.split('<table class="tablebg"')[1:]:
+            day = re.search(r"tableheader[^>]*><b>([A-Z][a-z]{2} \d{2}, \d{4})", day_block)
+            date = time.strftime("%Y-%m-%d", time.strptime(day.group(1), "%b %d, %Y")) if day else ""
+            for prid, title in re.findall(r"href=BS_PressReleaseDisplay\.aspx\?prid=(\d+)>(.*?)</a>", day_block):
+                rows.append({"title": _clean(title), "date": date, "info": "RBI press release",
+                             "url": f"https://www.rbi.org.in/scripts/BS_PressReleaseDisplay.aspx?prid={prid}"})
+        return rows
+
+    async def notifications() -> list[dict]:
+        feed = ElementTree.fromstring((await http("https://www.rbi.org.in/notifications_rss.xml")).content.lstrip(b"\xef\xbb\xbf"))
+        return [{"title": _clean(item.findtext("title") or ""), "url": (item.findtext("link") or "").strip(),
+                 "date": time.strftime("%Y-%m-%d", parsedate(item.findtext("pubDate") or "") or ()) if item.findtext("pubDate") else "",
+                 "info": "RBI notification"} for item in feed.iter("item")]
+
+    runs = await asyncio.gather(press_releases(), notifications(), return_exceptions=True)
+    rows = [row for run in runs if isinstance(run, list) for row in run]
+    if not rows and isinstance(runs[0], Exception):
+        raise runs[0]
+    want = words(query)
+    hits = sorted((r for r in rows if want & words(r["title"])), key=lambda r: -len(want & words(r["title"])))
+    return [{"source": "rbi", "snippet": "", **r} for r in hits[:limit]]
+
+
+async def indiankanoon(query: str, limit: int) -> list[dict]:
+    """Indian case law and statutes (Supreme Court, High Courts, tribunals, Acts), scraped from
+    Indian Kanoon's search page. Each result shows the matched text and how often it is cited."""
+    async with httpx.AsyncClient(timeout=25, headers={"User-Agent": _UA}) as client:  # it 403s the browser fingerprint
+        resp = await client.get(f"https://indiankanoon.org/search/?formInput={quote(query)}")
+    resp.raise_for_status()
+    h = resp.text
+    out = []
+    for block in h.split('<article class="result"')[1:limit + 1]:
+        link = re.search(r'result_title">\s*<a href="/(?:doc|docfragment)/(\d+)/[^"]*">(.*?)</a>', block, re.DOTALL)
+        if not link:
+            continue
+        headline = re.search(r'<div class="headline">(.*?)</div>', block, re.DOTALL)
+        source = re.search(r'class="docsource">(.*?)</span>', block, re.DOTALL)
+        cited = re.search(r"Cited by (\d+)", block)
+        out.append({"source": "indiankanoon", "title": _clean(link.group(2)),
+                    "url": f"https://indiankanoon.org/doc/{link.group(1)}/", "date": "",
+                    "snippet": _clean(headline.group(1) if headline else "", 260),
+                    "info": " · ".join(x for x in (_clean(source.group(1)) if source else "",
+                                                   f"cited by {cited.group(1)}" if cited else "") if x)})
+    return out
+
+
+
 async def code(query: str, limit: int) -> list[dict]:
     """Source code search across public GitHub repos, via grep.app."""
     r = await http(f"https://grep.app/api/search?q={quote(query)}")
@@ -316,7 +429,8 @@ async def history(query: str, limit: int) -> list[dict]:
 
 SOURCES = {f.__name__: f for f in (wikipedia, hackernews, stackoverflow, github, openreview, huggingface_papers,
                                    huggingface_models, lemmy, packages, wikidata, clinicaltrials, openfda,
-                                   courtlistener, patents, code, wiktionary, history)}
+                                   courtlistener, patents, datagovin, rbi, indiankanoon, code, wiktionary,
+                                   history)}
 DEFAULT = ["wikipedia", "hackernews", "stackoverflow", "github", "openreview", "huggingface_papers"]
 
 

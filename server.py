@@ -591,7 +591,8 @@ async def image_search(
 async def knowledge_search(
     query: Annotated[str, Field(description="Topic, error message, library, model or concept.")],
     sites: Annotated[list[KnowledgeSource] | None, Field(description=(
-        "Which to ask. packages = npm/crates.io/PyPI exact name; code = source code via grep.app; "
+        "Which to ask. packages = npm/crates.io/Maven/Docker Hub/Go/PyPI exact name; code = source via grep.app; "
+        "datagovin = India open datasets; rbi = RBI press releases; indiankanoon = Indian case law; "
         "openfda = drug labels; courtlistener = US case law; patents needs USPTO_ODP_API_KEY; "
         "history = pages already read here, offline. Empty = wikipedia, hackernews, stackoverflow, "
         "github, openreview, huggingface_papers."))] = None,
