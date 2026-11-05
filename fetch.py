@@ -336,6 +336,25 @@ async def _byparr(url: str, timeout: int, proxy: str | None = None, deadline: fl
     return solution["status"], "text/html", solution["response"].encode()
 
 
+async def _firecrawl(url: str, timeout: int, proxy: str | None = None, deadline: float | None = None):
+    """Firecrawl scrape (paid, 1 credit per page): last resort before Jina, only reached when every
+    free stage failed. Opt-in: FIRECRAWL_API_KEY."""
+    key = os.environ.get("FIRECRAWL_API_KEY")
+    if not key:
+        raise FetchError("FIRECRAWL_API_KEY not set")
+    if proxy:
+        raise FetchError("skipped: Firecrawl can't be routed through Tor")
+    await check_url(url)
+    async with httpx.AsyncClient(timeout=max(_cap(timeout, deadline), 30)) as c:
+        r = await c.post("https://api.firecrawl.dev/v2/scrape", headers={"Authorization": f"Bearer {key}"},
+                         json={"url": url, "formats": ["html"]})
+    r.raise_for_status()
+    data = r.json()["data"]
+    if not data.get("html"):
+        raise FetchError("firecrawl: empty page")
+    return data.get("metadata", {}).get("statusCode") or 200, "text/html", data["html"].encode()
+
+
 async def _camoufox_visible(url: str, timeout: int, proxy: str | None = None, deadline: float | None = None):
     """DataDome catches headless browsers but not a real window, so a Firefox window opens
     briefly. Only reached when the headless browser was blocked. FETCH_VISIBLE_BROWSER=0 disables."""
@@ -373,7 +392,8 @@ async def _chrome_cdp(url: str, timeout: int, proxy: str | None = None, deadline
 
 
 STAGES = [("curl_cffi", _curl_cffi), ("camoufox", _camoufox), ("chrome_cdp", _chrome_cdp),
-          ("crawl4ai", _crawl4ai), ("byparr", _byparr), ("camoufox_visible", _camoufox_visible), ("jina", _jina)]
+          ("crawl4ai", _crawl4ai), ("byparr", _byparr), ("camoufox_visible", _camoufox_visible),
+          ("firecrawl", _firecrawl), ("jina", _jina)]
 # method= forces a single stage (or pair) instead of the full escalation chain.
 METHOD_STAGES = {
     "plain": [("curl_cffi", _curl_cffi)],
