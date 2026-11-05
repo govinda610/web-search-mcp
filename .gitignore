@@ -8,3 +8,4 @@ deploy/searxng/settings.yml
 FIX_PROMPT.md
 *_PROMPT.md
 *.bak
+downloads/

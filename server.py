@@ -835,7 +835,12 @@ async def media_search(
     query: Annotated[str, Field(description='Title, optionally with author/year, e.g. "dune frank herbert".')],
     category: Annotated[MediaCategory, Field(description=(
         "What kind of thing. manga includes manhwa/manhua; tv includes K-drama and episodes (\"show s01e02\"); "
-        "subtitles finds subtitle files; torrents searches the general torrent indexes; all = every source."))] = "all",
+        "subtitles finds subtitle files; torrents = general torrent indexes (knaben/piratebay/nyaa/limetorrents/x1337); "
+        "hentai = adult anime/manga torrent indexes; all = every source. "
+        "For episodes, query SHOW TITLE + SEASON (e.g. 'the last of us season 2') — episode-number queries return nothing "
+        "and the search auto-retries stripped queries. Results include seeders/leechers and quality tokens in names "
+        "(2160p>1080p, BluRay>WEB-DL>WEBRip, uncensored flag, release group). If zero results: try category all, drop the year, "
+        "or use the alternate title — never invent results."))] = "all",
     num_results: Annotated[int, Field(description="Results per source.", ge=1, le=30)] = 10,
     sites: Annotated[list[MediaSite] | None, Field(description="Only ask these sources. Empty = all sources for the category.")] = None,
 ) -> str:
