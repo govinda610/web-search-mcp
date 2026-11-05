@@ -136,7 +136,7 @@ def _fenced(text: str) -> str:
     return f"--- page text ---\n{text}\n--- end page text ---"
 
 
-READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=True)
+READ_ONLY = ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=True)
 WRITES_FILES = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True)
 MediaSite = Literal[tuple(f.__name__ for f in media.SOURCES["all"])]
 MediaCategory = Literal[tuple(media.SOURCES)]
