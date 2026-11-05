@@ -250,16 +250,49 @@ def _short(text: str, limit: int = 220) -> str:
     return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + "…"
 
 
+_ARXIV_ID = re.compile(r"arxiv\.org/(?:abs|html|pdf)/(\d{4}\.\d{4,5})|^\[(\d{4}\.\d{4,5})\]", re.IGNORECASE)
+_DOI = re.compile(r"\b(10\.\d{4,9}/[^\s?#]+)", re.IGNORECASE)
+
+
+def _title_key(title: str) -> tuple[str, bool]:
+    """Alphanumeric start of a title without a leading [arXiv id] or a trailing " | Site", and
+    whether the engine cut it short with an ellipsis."""
+    cut = bool(re.search(r"(\.\.\.|…)\s*$", title))
+    title = re.sub(r"^\[[^\]]*\]\s*|\s*(\.\.\.|…)$", "", title.strip())
+    title = re.split(r" [|\\—–] ", title)[0]
+    return re.sub(r"[^a-z0-9]", "", title.lower())[:60], cut
+
+
+class _Seen:
+    """Remembers results so the same page, paper or article under another URL is dropped."""
+
+    def __init__(self):
+        self.keys: set[str] = set()
+        self.titles: list[tuple[str, bool]] = []
+
+    def is_new(self, r: dict) -> bool:
+        arxiv = _ARXIV_ID.search(r["url"]) or _ARXIV_ID.search(r["title"])
+        doi = _DOI.search(r["url"])
+        keys = {_url_key(r["url"]), _text_key(r),
+                arxiv and "arxiv:" + (arxiv.group(1) or arxiv.group(2)), doi and "doi:" + doi.group(1).lower()} - {None, ""}
+        title, cut = _title_key(r["title"])
+        # 20+ characters keep "Home" and "Overview" apart; a title cut short matches the start of the full one
+        same_title = len(title) >= 20 and any(
+            title == t or (cut and t.startswith(title)) or (t_cut and title.startswith(t)) for t, t_cut in self.titles)
+        if keys & self.keys or same_title:
+            return False
+        self.keys |= keys
+        if len(title) >= 20:
+            self.titles.append((title, cut))
+        return True
+
+
 def _interleave(runs: list[list[dict]], limit: int) -> list[dict]:
     """Each run's best, then each one's second best, ... deduped, so every run is represented."""
-    out, seen = [], set()
+    out, seen = [], _Seen()
     for rank in range(max((len(r) for r in runs), default=0)):
         for run in runs:
-            if rank >= len(run):
-                continue
-            keys = {_url_key(run[rank]["url"]), _text_key(run[rank])} - {None}
-            if not keys & seen:
-                seen |= keys
+            if rank < len(run) and seen.is_new(run[rank]):
                 out.append(run[rank])
     return out[:limit]
 
@@ -491,16 +524,16 @@ async def news_search(
         return []
     runs = await asyncio.gather(engines(), datasets.google_news(query, recency, num_results), return_exceptions=True)
     errors += [str(r) for r in runs if isinstance(r, Exception)]
-    items, seen = [], set()
-    for r in _interleave([run for run in runs if not isinstance(run, Exception)], num_results * 2):
-        title = re.sub(r"\W+", "", r["title"].lower())  # Google News links are redirects, so match on title
-        if title not in seen:
-            seen.add(title)
-            items.append(r)
+    items = _interleave([run for run in runs if not isinstance(run, Exception)], num_results * 2)
     if not items:
         raise ToolError(f"No news found for {query!r} in the last {recency}.\n" + "\n".join(errors))
     items = items[:num_results]
-    await datasets.resolve_google_news(items)
+    await datasets.resolve_google_news(items)  # Google News links are redirects: only now do they show the real URL
+    seen, unique = _Seen(), []
+    for r in items:
+        if seen.is_new(r):
+            unique.append(r)
+    items = unique
     out = []
     for r in items:
         pub = r.get("published") or r.get("date") or ""
