@@ -2,9 +2,11 @@
 can't be loaded (not installed, offline, disk full, ...). Used to pick the paragraphs most
 relevant to a query out of a fetched page or a batch of research passages."""
 import asyncio
+import gc
 import math
 import re
 import threading
+import time
 from collections import Counter
 
 from store import STATE
@@ -13,6 +15,9 @@ _MODEL_NAME = "Xenova/ms-marco-MiniLM-L-6-v2"
 _CANDIDATE_CAP = 64  # a cross-encoder call above this many passages is slow; BM25 shortlists first
 _model = None
 _model_failed = False
+_IDLE_UNLOAD_SECS = 600  # drop the model after this long unused; ONNX arenas otherwise stay resident
+_PAD_MULTIPLE = 64  # input lengths are padded to a multiple of this so ONNX sees few distinct shapes
+_last_used = 0.0
 _load_lock = threading.Lock()  # pages are reranked in parallel threads; load the model once
 _infer_lock = threading.Lock()  # concurrent ONNX runs each keep their own multi-hundred-MB arena; run one at a time
 
@@ -25,10 +30,35 @@ def _load_model():
             return _model
         try:
             from fastembed.rerank.cross_encoder import TextCrossEncoder
-            _model = TextCrossEncoder(model_name=_MODEL_NAME, cache_dir=str(STATE / "models"))
+            _model = TextCrossEncoder(model_name=_MODEL_NAME, cache_dir=str(STATE / "models"), threads=3)
+            _model.model.tokenizer.enable_padding(pad_to_multiple_of=_PAD_MULTIPLE)
+            _start_idle_unloader()
         except Exception:  # noqa: BLE001 - any load failure falls back to BM25
             _model_failed = True
         return _model
+
+
+def _start_idle_unloader():
+    threading.Thread(target=_unload_when_idle, daemon=True).start()
+
+
+def _unload_when_idle():
+    """Release the model (and its ONNX memory) once it has sat unused; the next call reloads it."""
+    global _model
+    while True:
+        time.sleep(30)
+        with _load_lock, _infer_lock:
+            if _model is not None and time.time() - _last_used > _IDLE_UNLOAD_SECS:
+                _model = None
+                gc.collect()
+                return
+
+
+def _run(model, query: str, texts: list[str]) -> list[float]:
+    global _last_used
+    with _infer_lock:
+        _last_used = time.time()
+        return list(model.rerank(query, texts, batch_size=8))
 
 
 def _tokenize(text: str) -> list[str]:
@@ -66,8 +96,7 @@ def rerank(query: str, passages: list[str], top_k: int = 8) -> list[tuple[float,
     candidates = passages
     if len(candidates) > _CANDIDATE_CAP:  # BM25 shortlist keeps the cross-encoder call fast
         candidates = [p for _, p in _bm25(query, candidates, _CANDIDATE_CAP)]
-    with _infer_lock:
-        scores = list(model.rerank(query, candidates, batch_size=8))
+    scores = _run(model, query, candidates)
     return sorted(zip(scores, candidates), key=lambda x: x[0], reverse=True)[:top_k]
 
 
@@ -140,7 +169,6 @@ def rank_results(query: str, results: list[dict], top: int = 25) -> list[dict]:
     model = _load_model()
     if model is None:
         return [results[i] for i in shortlist]
-    with _infer_lock:
-        scores = list(model.rerank(query, [texts[i] for i in shortlist], batch_size=8))
+    scores = _run(model, query, [texts[i] for i in shortlist])
     by_ce = {i: rank for rank, (_, i) in enumerate(sorted(zip(scores, shortlist), key=lambda x: -x[0]))}
     return [results[i] for i in sorted(shortlist, key=lambda i: -(1 / (60 + i) + 1 / (60 + by_ce[i])))]
