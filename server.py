@@ -246,7 +246,14 @@ def _text_key(r: dict) -> str | None:
     return re.sub(r"\W+", "", f"{r['title']} {r['snippet'][:120]}".lower())
 
 
+_TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
+_BOILERPLATE = re.compile(r"press enter to search|skip to (main )?content|accept (all )?cookies|we use cookies|sign in to", re.IGNORECASE)
+
+
 def _short(text: str, limit: int = 220) -> str:
+    """One line of snippet: markdown table rows and boilerplate lines dropped, whitespace collapsed."""
+    lines = (l for l in text.splitlines() if not _TABLE_ROW.match(l) and not (len(l) < 100 and _BOILERPLATE.search(l)))
+    text = re.sub(r"\s+", " ", " ".join(lines)).strip()
     return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + "…"
 
 
