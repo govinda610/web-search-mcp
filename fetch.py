@@ -174,7 +174,8 @@ async def _curl_cffi(url: str, timeout: int, proxy: str | None = None, deadline:
         kwargs = {"impersonate": impersonate} if impersonate else {"headers": {"User-Agent": PLAIN_UA}}
         async with AsyncSession() as s, s.stream("GET", url, timeout=_cap(timeout, deadline),
                                                  allow_redirects=False, proxy=proxy, **kwargs) as r:
-            _check_ip(r.primary_ip, urlparse(url).hostname or "")
+            if not proxy:  # via a proxy primary_ip is the proxy itself (Tor: 127.0.0.1); the exit resolves the host
+                _check_ip(r.primary_ip, urlparse(url).hostname or "")
             location = r.headers.get("location")
             if r.status_code in REDIRECT_STATUSES and location:
                 url = urljoin(url, location)
