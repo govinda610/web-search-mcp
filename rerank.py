@@ -103,6 +103,7 @@ def best_passages(text: str, query: str, limit: int = 1500) -> str:
     """The passages most relevant to query, in document order, joined within limit chars.
     Reranked drop-in replacement for server._best_passages' keyword-overlap heuristic."""
     chunks = split_passages(text, size=min(600, limit))  # a chunk bigger than limit would get cut off
+    chunks = list(dict.fromkeys(chunks))  # a repeated paragraph (nav, code sample) would be picked twice
     if not chunks:
         return ""
     order = {p: i for i, p in enumerate(chunks)}
