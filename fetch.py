@@ -568,5 +568,5 @@ def window(text: str, start: int, max_chars: int) -> str:
     chunk = text[start:start + max_chars]
     end = start + len(chunk)
     if end < len(text):
-        chunk += f"\n\n[showing chars {start}-{end} of {len(text)}; call again with start={end} for more]"
+        chunk += f"\n\n[showing {start}-{end} of {len(text)}; call again with start={end}]"
     return chunk
