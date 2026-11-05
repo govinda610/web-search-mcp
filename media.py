@@ -530,6 +530,147 @@ async def x1337(query: str, limit: int, category: str = "") -> list[dict]:
     return out[:limit]
 
 
+TGX_CATEGORY = {"movies": "Movies", "tv": "TV", "anime": "Anime", "games": "Games", "books": "Books", "music": "Music"}
+
+
+async def torrentgalaxy(query: str, limit: int, category: str = "") -> list[dict]:
+    """TorrentGalaxy: a general torrent index with the magnet in each listing row. Its domains
+    change often and some sit behind Cloudflare; only one that serves real results is kept."""
+    cat = TGX_CATEGORY.get(category)
+    path = f"keywords:{quote(query)}" + (f":category:{cat}" if cat else "")
+
+    async def attempt(base):
+        r = await http(f"{base}/get-posts/{path}/")
+        if "tgxtablerow" not in r.text:
+            raise RuntimeError("not a TorrentGalaxy results page")
+        return base, r.text
+    base, page = await mirrors.call("torrentgalaxy", ["https://torrentgalaxy.info", "https://torrentgalaxy.space",
+                                                "https://torrentgalaxy.hair"], {}, attempt)
+    out = []
+    for row in page.split('<div class="tgxtablerow')[1:]:
+        link = re.search(r'<a class="txlight"\s+title="([^"]+)"\s+href="(/post-detail/[^"]+)"', row)
+        magnet = re.search(r'href="magnet:\?xt=urn:btih:([0-9A-Za-z]+)', row)
+        hexhash = _try_hex_hash(magnet.group(1)) if magnet else None
+        if not link or not hexhash:
+            continue
+        title = htmllib.unescape(link.group(1))
+        size = re.search(r'border-radius:4px;">([^<]+)</span>', row)
+        peers = re.search(r'Seeders/Leechers">\[<font color="green"><b>(\d+)</b></font>/<font color="#ff0000"><b>(\d+)', row)
+        out.append({"source": "torrentgalaxy", "title": title, "size": _text(size.group(1)) if size else "",
+                    "seeders": int(peers.group(1)) if peers else 0, "leechers": int(peers.group(2)) if peers else 0,
+                    "year": "", "magnet": _magnet(hexhash, title), "hash": hexhash,
+                    "url": base + link.group(2)})
+    return sorted(out, key=lambda x: -x["seeders"])[:limit]
+
+
+TORLOCK_CATEGORY = {"movies": "2000", "tv": "5000", "anime": "5070", "games": "4050", "software": "4000",
+                    "music": "3000", "audiobooks": "3030", "books": "7020"}
+
+
+async def torlock(query: str, limit: int, category: str = "") -> list[dict]:
+    """Torlock: a verified-torrents index, read through the Torznab API the site publishes
+    (www.torlock.com/apis.html). Its web pages need a browser check; the API does not."""
+    cat = TORLOCK_CATEGORY.get(category)
+
+    async def attempt(base):
+        r = await http(f"{base}/torznab/api?t=search&q={quote(query)}&limit={limit * 2}" + (f"&cat={cat}" if cat else ""))
+        if "<rss" not in r.text:
+            raise RuntimeError("not a Torznab feed")
+        return r.text
+    xml = await mirrors.call("torlock", ["https://www.torlock.com"], {}, attempt)
+    out = []
+    for item in xml.split("<item>")[1:]:
+        attrs = dict(re.findall(r'<torznab:attr name="(\w+)" value="([^"]*)"', item))
+        hexhash = _try_hex_hash(attrs.get("infohash", ""))
+        if not hexhash:
+            continue
+        title = _rss_tag(item, "title")
+        out.append({"source": "torlock", "title": title, "size": _size(_rss_tag(item, "size")),
+                    "seeders": int(attrs.get("seeders") or 0), "year": _rss_tag(item, "pubDate")[12:16],
+                    "magnet": _magnet(hexhash, title), "hash": hexhash, "url": _rss_tag(item, "guid")})
+    return sorted(out, key=lambda x: -x["seeders"])[:limit]
+
+
+XATAB_DETAILS = 4  # open the page of at most this many rows to find the .torrent link
+
+
+async def _xatab_torrent(url: str) -> str:
+    try:
+        page = await http(url)
+    except Exception:  # noqa: BLE001 - best-effort; that one row just won't have the link
+        return ""
+    m = re.search(r'href="(https://byxatab\.com/index\.php\?do=download&(?:amp;)?id=\d+)"', page.text)
+    return htmllib.unescape(m.group(1)) if m else ""
+
+
+async def xatab(query: str, limit: int, category: str = "") -> list[dict]:
+    """Xatab: Russian PC game repacks. The site gives a .torrent file, not a magnet, so a row
+    carries the repack page and the .torrent link (found on the page, for the first few rows)."""
+    r = await http(f"https://byxatab.com/search/?q={quote(query)}")
+    words = query.lower().split()
+    rows = []
+    for url, block in re.findall(r'<a href="(https://byxatab\.com/[^"]+)" class="release [^>]*>(.*?)</a>', r.text, re.DOTALL):
+        title = _text(re.search(r'release__title[^>]*>(.*?)</div>', block, re.DOTALL).group(1))
+        if not all(w in title.lower() for w in words):
+            continue  # the site's search also returns loosely related games
+        meta = re.findall(r"<span>([^<]+)</span>", block)
+        rows.append({"url": url, "title": title, "year": meta[0] if meta else "",
+                     "size": (meta[1] if len(meta) > 1 else "").replace("Гб", "GB").replace("Мб", "MB").replace(",", ".")})
+    rows = rows[:limit]
+    links = await asyncio.gather(*(_xatab_torrent(r["url"]) for r in rows[:XATAB_DETAILS]))
+    return [{"source": "xatab", "seeders": 0, "magnet": "", "download": link, **row}
+            for row, link in zip(rows, list(links) + [""] * len(rows))]
+
+
+async def onlinefix(query: str, limit: int, category: str = "") -> list[dict]:
+    """Online-Fix: PC games patched for online play (Steam-less LAN/online). A release page links
+    a public folder holding the .torrent file, so rows carry the page and that folder, no magnet."""
+    r = await http(f"https://online-fix.me/index.php?do=search&subaction=search&story={quote(query)}")
+    words = query.lower().split()
+    rows = []
+    for url, title in re.findall(r'<a href="(https://online-fix\.me/games/[^"#]+)"><h2 class="title">\s*([^<]+?)\s*</h2>', r.text):
+        if all(w in title.lower() for w in words):
+            rows.append({"source": "onlinefix", "title": htmllib.unescape(title), "size": "", "seeders": 0,
+                         "year": "", "url": url, "magnet": ""})
+    rows = rows[:limit]
+
+    async def folder(url: str) -> str:
+        try:
+            page = await http(url)
+        except Exception:  # noqa: BLE001 - best-effort
+            return ""
+        m = re.search(r'href="(https://uploads\.online-fix\.me:\d+/torrents/[^"]+)"', page.content.decode("cp1251", "replace"))
+        return m.group(1) if m else ""
+    folders = await asyncio.gather(*(folder(r["url"]) for r in rows[:XATAB_DETAILS]))
+    for row, link in zip(rows, folders):
+        row["download"] = link
+    return rows
+
+
+async def anilibria(query: str, limit: int, category: str = "") -> list[dict]:
+    """AniLibria (AniLiberty): Russian-dub anime releases, with the torrent list of each through
+    its public API (anilibria.top/api/docs/v1)."""
+    releases = (await http(f"https://anilibria.top/api/v1/app/search/releases?query={quote(query)}")).json()[:3]
+
+    async def torrents(release: dict) -> list[dict]:
+        try:
+            data = (await http(f"https://anilibria.top/api/v1/anime/torrents/release/{release['id']}")).json()
+        except Exception:  # noqa: BLE001 - one release without torrents doesn't sink the others
+            return []
+        out = []
+        for t in data:
+            hexhash = _try_hex_hash(t.get("hash", ""))
+            if hexhash:
+                out.append({"source": "anilibria", "title": t["label"], "size": _size(t.get("size")),
+                            "seeders": t.get("seeders") or 0, "leechers": t.get("leechers") or 0,
+                            "year": str(release.get("year") or ""), "info": t.get("description") or "",
+                            "magnet": _magnet(hexhash, t["label"]), "hash": hexhash,
+                            "url": f"https://anilibria.top/anime/releases/release/{release['alias']}"})
+        return out
+    found = [row for rows in await asyncio.gather(*(torrents(r) for r in releases)) for row in rows]
+    return sorted(found, key=lambda x: -x["seeders"])[:limit]
+
+
 async def torrentio(query: str, limit: int, category: str = "") -> list[dict]:
     """Torrentio: a keyless aggregator over public trackers, keyed by IMDb id (movies.imdb_id).
     For TV it needs one specific episode, so it only runs when the query has "s01e02"."""
@@ -934,17 +1075,18 @@ SOURCES = {
     "books": [libgen, annas_archive, zlibrary, openlibrary, gutenberg, knaben],
     "comics": [libgen, getcomics, annas_archive, zlibrary],
     "manga": [anilist, mangaupdates, mangadex, weebcentral, nyaa, libgen],
-    "anime": [anilist, subsplease, animetosho, nyaa, knaben, torlink],
-    "movies": [imdb, yts, knaben, piratebay, torrents_csv, limetorrents, x1337, torrentio, prowlarr, jackett, torlink],
+    "anime": [anilist, subsplease, animetosho, nyaa, knaben, torlink, torrentgalaxy, torlock, anilibria],
+    "movies": [imdb, yts, knaben, piratebay, torrents_csv, limetorrents, x1337, torrentio, prowlarr, jackett, torlink,
+               torrentgalaxy, torlock],
     "tv": [imdb, tvmaze, kuryana, eztv, kisskh, knaben, piratebay, torrents_csv, limetorrents, x1337, torrentio,
-          prowlarr, jackett, torlink],
+          prowlarr, jackett, torlink, torrentgalaxy, torlock],
     "subtitles": [opensubtitles],
     "audiobooks": [itunes, archive_org, audiobookbay],
-    "music": [itunes, archive_org, knaben, limetorrents],
+    "music": [itunes, archive_org, knaben, limetorrents, torrentgalaxy, torlock],
     "podcasts": [itunes],
-    "games": [fitgirl, archive_org, torlink],
+    "games": [fitgirl, archive_org, torlink, torrentgalaxy, torlock, xatab, onlinefix],
     "software": [archive_org],
-    "torrents": [knaben, piratebay, torrents_csv, nyaa, limetorrents, x1337, prowlarr, jackett],
+    "torrents": [knaben, piratebay, torrents_csv, nyaa, limetorrents, x1337, prowlarr, jackett, torrentgalaxy, torlock],
     "hentai": [knaben, sukebei],
 }
 SOURCES["all"] = list(dict.fromkeys(f for fns in SOURCES.values() for f in fns))
