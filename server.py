@@ -608,16 +608,18 @@ async def live_data(
     kind: Annotated[Literal["stock", "currency", "crypto", "weather", "economy", "places", "sec_filings"],
                     Field(description="What to look up.")],
     query: Annotated[str, Field(description=(
-        'stock: ticker or company ("RELIANCE.NS", "AAPL", "nvidia"; .NS = NSE, .BO = BSE). '
+        'stock: ticker or company ("RELIANCE.NS", "AAPL", "nvidia", "reliance NSE", "nifty 50"; .NS = NSE, .BO = BSE). '
         'currency: "USD INR" or "100 EUR to USD". crypto: coin name or symbol. weather: a place name. '
         'economy: country + indicator ("India GDP growth", "US inflation", "world population"; gdp, gdp growth, '
-        'inflation/cpi, unemployment, population, debt), or any US series name with FRED_API_KEY set. '
+        'inflation/cpi, unemployment, population, debt). Add a source word for others: "mospi India CPI/IIP/WPI" '
+        '(monthly), "IMF Brazil gdp growth" (with forecasts), "OECD Japan inflation", "Eurostat Germany unemployment", '
+        '"fred fed funds rate" or a FRED series id ("UNRATE"). '
         'places: a place ("Kreuzberg, Berlin") or "<what> near <place>" ("cafe near Koramangala, Bangalore"). '
         'sec_filings: US ticker or company, optionally with a form: "AAPL 10-K", "tesla 8-K".'))],
 ) -> str:
     """Current numbers from keyless public APIs: stock quote, exchange rate, crypto price,
-    weather and 4-day forecast, yearly economic indicators, places, and a US company's recent
-    SEC filings with headline financials."""
+    weather and 4-day forecast, economic indicators (World Bank, MoSPI, IMF, OECD, Eurostat, FRED), places,
+    and a US company's recent SEC filings with headline financials."""
     try:
         if kind == "places":
             what, _, near = query.partition(" near ")
