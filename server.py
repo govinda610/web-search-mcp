@@ -66,6 +66,7 @@ TOOL_GROUPS = {  # MCP_TOOLS picks from these; server_status is always on
     "live": ["live_data"],
     "images": ["image_search"],
     "media": ["media_search", "book_download", "media_download", "release_watch"],
+    "lite": ["web_search", "news_search", "fetch_page", "knowledge_search", "live_data", "paper_search"],  # no side effects
 }
 ALL_TOOLS = {name for group in TOOL_GROUPS.values() for name in group} | {"server_status"}
 
