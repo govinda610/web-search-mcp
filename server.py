@@ -71,6 +71,11 @@ TOOL_GROUPS = {  # MCP_TOOLS picks from these; server_status is always on
 }
 ALL_TOOLS = {name for group in TOOL_GROUPS.values() for name in group} | {"server_status"}
 
+# Output cap for small-context clients (the student agent). Unset or 0 = outputs exactly as before.
+MAX_OUTPUT_CHARS = int(os.environ.get("MCP_MAX_OUTPUT_CHARS", "0"))
+OUTPUT_DIR = Path(os.environ.get("MCP_OUTPUT_DIR", "/tmp/ws"))  # same default as the ws CLI
+WINDOWED_TOOLS = {"web_search", "fetch_page", "paper_fetch"}  # they have a max_chars argument
+
 
 def _enabled_tools(spec: str) -> set[str]:
     """MCP_TOOLS: comma-separated groups and/or tool names. Empty or "all" = every tool."""
@@ -709,8 +714,10 @@ async def fetch_page(
     max_age: Annotated[int | None, Field(description=(
         "Oldest cached copy to accept, in seconds; 0 = fetch live. Omit = up to 1 hour."), ge=0)] = None,
     method: Annotated[Literal[fetch.METHODS], Field(description=(
-        "Force one way of fetching: plain (fast HTTP), browser (stealth browser), chrome (your Chrome), "
-        "tor, archive (archive.today, then Wayback). auto tries them in turn."))] = "auto",
+        "Force one way of fetching, cheapest first: plain (fast HTTP, a second or two), browser (stealth "
+        "browser, about 5-15 s and more memory), chrome (your logged-in Chrome: use it for pages behind a "
+        "login), tor (only if the site is blocked from here), archive (archive.today, then Wayback: "
+        "paywalled or dead pages). auto tries them in turn and is the safe default."))] = "auto",
     as_of: Annotated[str, Field(description=(
         'Read the Wayback Machine copy closest to this date instead of the live page, e.g. "2019-06-01" '
         'or "2019". Empty = live page.'), pattern=r"^(\d{4}(-\d{2}(-\d{2})?)?)?$")] = "",
@@ -1149,11 +1156,37 @@ def _teaching_error(name: str, error: ToolError) -> str:
 _call_tool = mcp.call_tool
 
 
+def _save_overflow(text: str) -> str:
+    """Write the full text to a new numbered file; return the head plus one notice line (same as the ws CLI)."""
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    number = len(list(OUTPUT_DIR.glob("*.txt"))) + 1
+    while True:  # mode "x" fails if the file exists, so parallel calls never share a name
+        path = OUTPUT_DIR / f"{number:04d}.txt"
+        try:
+            with open(path, "x") as out:
+                out.write(text)
+            break
+        except FileExistsError:
+            number += 1
+    return (text[:MAX_OUTPUT_CHARS] + f"\n[full output: {len(text)} chars saved to {path} "
+            "\u2014 explore with grep -n, sed -n 'A,Bp', head/tail]")
+
+
 async def _call_tool_with_teaching_errors(name, arguments, context=None):
+    if MAX_OUTPUT_CHARS and name in WINDOWED_TOOLS:
+        # Ask for a window that leaves room for the header, fences and "call again with start=" line,
+        # so normal pages page through start= instead of overflowing to a file.
+        arguments = {**arguments, "max_chars": min(arguments.get("max_chars") or MAX_OUTPUT_CHARS,
+                                                   max(1000, MAX_OUTPUT_CHARS - 250))}
     try:
-        return await _call_tool(name, arguments, context)
+        result = await _call_tool(name, arguments, context)
     except ToolError as e:  # the SDK turns these into isError results
         raise ToolError(_teaching_error(name, e)) from e.__cause__
+    if MAX_OUTPUT_CHARS and hasattr(result, "content"):  # backstop for every tool, including unbounded ones
+        for block in result.content:
+            if block.type == "text" and len(block.text) > MAX_OUTPUT_CHARS:
+                block.text = _save_overflow(block.text)
+    return result
 
 
 mcp.call_tool = _call_tool_with_teaching_errors
