@@ -46,8 +46,7 @@ are optional fallbacks, used only when local search fails, and every one is quot
    # .env: CHROME_CDP_URL=http://127.0.0.1:9333
    ```
    Optional extras, each only when its env var is set: **Crawl4AI** (`CRAWL4AI_URL`, a local
-   container that renders JS pages; also used by `crawl_site`) and **Byparr** (`BYPARR_URL`, a
-   local container that waits out Cloudflare's automatic "checking your browser" page).
+   container that renders JS pages; also used by `crawl_site`).
 4. **Camoufox in a visible window**, only when everything before it was blocked.
    DataDome (e.g. G2) detects headless browsers but lets a real window through. If the site
    shows a check that needs a person (DDoS-Guard's captcha on Anna's Archive, an "I'm not a

@@ -2,7 +2,7 @@
 
 Chain: curl_cffi (Chrome TLS fingerprint) -> Camoufox headless (stealth Firefox, solves
 JS/Cloudflare challenges) -> your own Chrome over the DevTools protocol (only if CHROME_CDP_URL
-is set; logged-in sites) -> Crawl4AI (only if CRAWL4AI_URL is set; its Chromium renders JS pages) -> Byparr (only if BYPARR_URL is set; Cloudflare browser checks)
+is set; logged-in sites) -> Crawl4AI (only if CRAWL4AI_URL is set; its Chromium renders JS pages)
 -> Camoufox in a visible window (passes DataDome) -> Jina reader
 (only if JINA_API_KEY is set). A site your ISP blocks (the connection itself fails) is retried
 through Tor with the same chain, and remembered as Tor-only. HTML -> markdown via trafilatura,
@@ -316,27 +316,6 @@ async def _crawl4ai(url: str, timeout: int, proxy: str | None = None, deadline: 
     return result["status_code"] or 200, "text/html", result["html"].encode()
 
 
-async def _byparr(url: str, timeout: int, proxy: str | None = None, deadline: float | None = None):
-    """Local Byparr container (FlareSolverr-compatible API) for Cloudflare "checking your browser"
-    pages only: it waits out the automatic check, it does not fill in logins or CAPTCHAs.
-    Opt-in: BYPARR_URL=http://127.0.0.1:8191."""
-    endpoint = os.environ.get("BYPARR_URL")
-    if not endpoint:
-        raise FetchError("BYPARR_URL not set")
-    if proxy:
-        raise FetchError("skipped: Byparr can't be routed through Tor")
-    await check_url(url)
-    t = max(timeout, 60) if deadline is None else _cap(timeout, deadline)
-    async with httpx.AsyncClient(timeout=t + 5) as c:
-        r = await c.post(f"{endpoint.rstrip('/')}/v1", json={"cmd": "request.get", "url": url, "maxTimeout": t * 1000})
-    data = r.json()
-    if data.get("status") != "ok":
-        raise FetchError(f"byparr: {str(data.get('message'))[:150]}")
-    solution = data["solution"]
-    await check_url(solution["url"])  # a redirect it followed could land on a private address
-    return solution["status"], "text/html", solution["response"].encode()
-
-
 async def _firecrawl(url: str, timeout: int, proxy: str | None = None, deadline: float | None = None):
     """Firecrawl scrape (paid, 1 credit per page): last resort before Jina, only reached when every
     free stage failed. Opt-in: FIRECRAWL_API_KEY."""
@@ -393,7 +372,7 @@ async def _chrome_cdp(url: str, timeout: int, proxy: str | None = None, deadline
 
 
 STAGES = [("curl_cffi", _curl_cffi), ("camoufox", _camoufox), ("chrome_cdp", _chrome_cdp),
-          ("crawl4ai", _crawl4ai), ("byparr", _byparr), ("camoufox_visible", _camoufox_visible),
+          ("crawl4ai", _crawl4ai), ("camoufox_visible", _camoufox_visible),
           ("firecrawl", _firecrawl), ("jina", _jina)]
 # method= forces a single stage (or pair) instead of the full escalation chain.
 METHOD_STAGES = {
