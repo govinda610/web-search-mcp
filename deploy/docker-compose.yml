@@ -10,14 +10,6 @@ services:
       - SEARXNG_BASE_URL=http://localhost:8888/
     restart: unless-stopped
 
-  # Solves Cloudflare "checking your browser" pages for fetch_page (BYPARR_URL). Local only.
-  byparr:
-    image: ghcr.io/thephaseless/byparr:latest
-    container_name: byparr
-    ports:
-      - "127.0.0.1:8191:8191"
-    restart: unless-stopped
-
   # Self-hosted renderer/crawler (CRAWL4AI_URL): JavaScript pages to markdown for fetch_page and crawl_site.
   crawl4ai:
     image: unclecode/crawl4ai:latest
