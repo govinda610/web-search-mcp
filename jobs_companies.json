@@ -1,0 +1,374 @@
+{
+ "Affirm": {
+  "ats": "greenhouse",
+  "slug": "affirm"
+ },
+ "Airbyte": {
+  "ats": "ashby",
+  "slug": "airbyte"
+ },
+ "Airtable": {
+  "ats": "greenhouse",
+  "slug": "airtable"
+ },
+ "Aleph Alpha": {
+  "ats": "ashby",
+  "slug": "alephalpha"
+ },
+ "Anthropic": {
+  "ats": "greenhouse",
+  "slug": "Anthropic"
+ },
+ "Anyscale": {
+  "ats": "ashby",
+  "slug": "anyscale"
+ },
+ "Asana": {
+  "ats": "greenhouse",
+  "slug": "asana"
+ },
+ "Brex": {
+  "ats": "greenhouse",
+  "slug": "brex"
+ },
+ "BrowserStack": {
+  "ats": "workday",
+  "slug": "browserstack/wd3/External"
+ },
+ "Cerebras": {
+  "ats": "ashby",
+  "slug": "cerebras"
+ },
+ "Cloudflare": {
+  "ats": "greenhouse",
+  "slug": "cloudflare"
+ },
+ "CockroachDB": {
+  "ats": "greenhouse",
+  "slug": "cockroachlabs"
+ },
+ "Cohere": {
+  "ats": "ashby",
+  "slug": "cohere"
+ },
+ "Coinbase": {
+  "ats": "greenhouse",
+  "slug": "coinbase"
+ },
+ "CoreWeave": {
+  "ats": "greenhouse",
+  "slug": "coreweave"
+ },
+ "Coursera": {
+  "ats": "greenhouse",
+  "slug": "coursera"
+ },
+ "CRED": {
+  "ats": "lever",
+  "slug": "cred"
+ },
+ "Databricks": {
+  "ats": "greenhouse",
+  "slug": "databricks"
+ },
+ "Datadog": {
+  "ats": "greenhouse",
+  "slug": "datadog"
+ },
+ "Dataiku": {
+  "ats": "greenhouse",
+  "slug": "dataiku"
+ },
+ "Descript": {
+  "ats": "greenhouse",
+  "slug": "descript"
+ },
+ "Discord": {
+  "ats": "greenhouse",
+  "slug": "discord"
+ },
+ "Dremio": {
+  "ats": "greenhouse",
+  "slug": "dremio"
+ },
+ "Druva": {
+  "ats": "greenhouse",
+  "slug": "druva"
+ },
+ "Duolingo": {
+  "ats": "greenhouse",
+  "slug": "duolingo"
+ },
+ "Elastic": {
+  "ats": "greenhouse",
+  "slug": "elastic"
+ },
+ "ElevenLabs": {
+  "ats": "ashby",
+  "slug": "elevenlabs"
+ },
+ "Encord": {
+  "ats": "ashby",
+  "slug": "encord"
+ },
+ "Fastly": {
+  "ats": "greenhouse",
+  "slug": "fastly"
+ },
+ "Figma": {
+  "ats": "greenhouse",
+  "slug": "figma"
+ },
+ "Fivetran": {
+  "ats": "greenhouse",
+  "slug": "fivetran"
+ },
+ "Freshworks": {
+  "ats": "smartrecruiters",
+  "slug": "Freshworks"
+ },
+ "GitLab": {
+  "ats": "greenhouse",
+  "slug": "gitlab"
+ },
+ "Groww": {
+  "ats": "greenhouse",
+  "slug": "groww"
+ },
+ "Harvey": {
+  "ats": "ashby",
+  "slug": "harvey"
+ },
+ "Hightouch": {
+  "ats": "ashby",
+  "slug": "hightouch"
+ },
+ "Hugging Face": {
+  "ats": "workable",
+  "slug": "huggingface"
+ },
+ "Ideogram": {
+  "ats": "ashby",
+  "slug": "ideogram"
+ },
+ "Labelbox": {
+  "ats": "greenhouse",
+  "slug": "labelbox"
+ },
+ "Lambda": {
+  "ats": "ashby",
+  "slug": "lambda"
+ },
+ "LangChain": {
+  "ats": "ashby",
+  "slug": "langchain"
+ },
+ "LaunchDarkly": {
+  "ats": "greenhouse",
+  "slug": "launchdarkly"
+ },
+ "Linear": {
+  "ats": "ashby",
+  "slug": "linear"
+ },
+ "Meesho": {
+  "ats": "lever",
+  "slug": "meesho"
+ },
+ "Mindtickle": {
+  "ats": "lever",
+  "slug": "mindtickle"
+ },
+ "Mistral AI": {
+  "ats": "ashby",
+  "slug": "mistral.ai"
+ },
+ "Mixpanel": {
+  "ats": "greenhouse",
+  "slug": "mixpanel"
+ },
+ "Modal": {
+  "ats": "ashby",
+  "slug": "modal"
+ },
+ "MongoDB": {
+  "ats": "greenhouse",
+  "slug": "mongodb"
+ },
+ "Mozilla": {
+  "ats": "greenhouse",
+  "slug": "mozilla"
+ },
+ "Navi": {
+  "ats": "ashby",
+  "slug": "navi"
+ },
+ "Neon": {
+  "ats": "ashby",
+  "slug": "neon"
+ },
+ "Netlify": {
+  "ats": "greenhouse",
+  "slug": "netlify"
+ },
+ "Notion": {
+  "ats": "ashby",
+  "slug": "notion"
+ },
+ "Nuro": {
+  "ats": "greenhouse",
+  "slug": "nuro"
+ },
+ "Nvidia": {
+  "ats": "workday",
+  "slug": "nvidia/wd5/NVIDIAExternalCareerSite"
+ },
+ "Observe.AI": {
+  "ats": "greenhouse",
+  "slug": "observeai"
+ },
+ "OpenAI": {
+  "ats": "ashby",
+  "slug": "openai"
+ },
+ "Perplexity": {
+  "ats": "ashby",
+  "slug": "perplexity"
+ },
+ "Photoroom": {
+  "ats": "ashby",
+  "slug": "photoroom"
+ },
+ "Pinecone": {
+  "ats": "ashby",
+  "slug": "pinecone"
+ },
+ "Plaid": {
+  "ats": "ashby",
+  "slug": "plaid"
+ },
+ "PlanetScale": {
+  "ats": "greenhouse",
+  "slug": "planetscale"
+ },
+ "PostHog": {
+  "ats": "ashby",
+  "slug": "posthog"
+ },
+ "Prefect": {
+  "ats": "ashby",
+  "slug": "prefect"
+ },
+ "Quantiphi": {
+  "ats": "workday",
+  "slug": "quantiphi/wd1/Careers_at_Quantiphi"
+ },
+ "Ramp": {
+  "ats": "ashby",
+  "slug": "ramp"
+ },
+ "Razorpay": {
+  "ats": "greenhouse",
+  "slug": "razorpaysoftwareprivatelimited"
+ },
+ "Robinhood": {
+  "ats": "greenhouse",
+  "slug": "robinhood"
+ },
+ "Roboflow": {
+  "ats": "ashby",
+  "slug": "roboflow"
+ },
+ "Runway": {
+  "ats": "ashby",
+  "slug": "runway-ml"
+ },
+ "SambaNova": {
+  "ats": "greenhouse",
+  "slug": "sambanovasystems"
+ },
+ "Sarvam AI": {
+  "ats": "ashby",
+  "slug": "sarvam"
+ },
+ "Scale AI": {
+  "ats": "greenhouse",
+  "slug": "scaleai"
+ },
+ "Sigmoid": {
+  "ats": "greenhouse",
+  "slug": "sigmoid"
+ },
+ "SingleStore": {
+  "ats": "greenhouse",
+  "slug": "singlestore"
+ },
+ "Slice": {
+  "ats": "greenhouse",
+  "slug": "slice"
+ },
+ "Speak": {
+  "ats": "ashby",
+  "slug": "speak"
+ },
+ "Stability AI": {
+  "ats": "greenhouse",
+  "slug": "stabilityai"
+ },
+ "Starburst": {
+  "ats": "greenhouse",
+  "slug": "starburst"
+ },
+ "Stripe": {
+  "ats": "greenhouse",
+  "slug": "stripe"
+ },
+ "Supabase": {
+  "ats": "ashby",
+  "slug": "supabase"
+ },
+ "Synthesia": {
+  "ats": "ashby",
+  "slug": "synthesia"
+ },
+ "Twilio": {
+  "ats": "greenhouse",
+  "slug": "twilio"
+ },
+ "Ultralytics": {
+  "ats": "ashby",
+  "slug": "ultralytics"
+ },
+ "Uniphore": {
+  "ats": "workday",
+  "slug": "uniphore/wd503/Uniphore"
+ },
+ "Vercel": {
+  "ats": "greenhouse",
+  "slug": "vercel"
+ },
+ "Waymo": {
+  "ats": "greenhouse",
+  "slug": "waymo"
+ },
+ "Wayve": {
+  "ats": "ashby",
+  "slug": "wayve"
+ },
+ "Weaviate": {
+  "ats": "ashby",
+  "slug": "weaviate"
+ },
+ "Writer": {
+  "ats": "ashby",
+  "slug": "writer"
+ },
+ "Yugabyte": {
+  "ats": "greenhouse",
+  "slug": "yugabyte"
+ },
+ "Zeta": {
+  "ats": "lever",
+  "slug": "zeta"
+ }
+}
