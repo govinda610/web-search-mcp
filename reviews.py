@@ -1,0 +1,698 @@
+"""Ratings and review excerpts for products, places, media, apps and employers."""
+import asyncio
+import html as htmllib
+import json
+import os
+import re
+from urllib.parse import parse_qs, quote, urljoin, urlparse
+
+from rapidfuzz import fuzz
+
+import chrome
+import datasets
+import media
+import providers
+from media import http
+
+_UA = "web-search-mcp/1.0 (+https://github.com/govinda610/web-search-mcp)"
+_chrome_lock = asyncio.Lock()
+
+
+def _clean(value: str, limit: int = 320) -> str:
+    value = re.sub(r"(?s)<(script|style)\b.*?</\1>", " ", value or "")
+    value = re.sub(r"<br\s*/?>", " ", value, flags=re.IGNORECASE)
+    value = re.sub(r"\s+", " ", htmllib.unescape(re.sub(r"<[^>]+>", " ", value))).strip()
+    if value.endswith("...") and " " in value:  # a site's own mid-word truncation
+        value = value[:-3].rsplit(" ", 1)[0].rstrip(" ,;:.-—") + "…"
+    return _cut(value, limit)
+
+
+def _cut(value: str, limit: int) -> str:
+    """Shorten at a word boundary, marking the cut with an ellipsis."""
+    if len(value) <= limit:
+        return value
+    head = value[:limit]
+    if value[limit] != " " and " " in head:
+        head = head.rsplit(" ", 1)[0]
+    return head.rstrip(" ,;:.-—") + "…"
+
+
+def _n(value, unit: str) -> str:
+    """A count with thousands separators and its unit, e.g. '3,865,593 ratings'."""
+    digits = re.sub(r"[^\d]", "", str(value or ""))
+    return f"{int(digits):,} {unit}" if digits else ""
+
+
+def _tokens(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", text.lower())
+
+
+def _matches(query: str, title: str) -> bool:
+    """Does a result's title name what was asked for? Model numbers must appear; at least half of the
+    other query words must fuzzy-match a title word (a trailing city name may be missing)."""
+    words, compact = _tokens(title), "".join(_tokens(title))
+    wanted = _tokens(query)
+    for token in wanted:
+        if any(c.isdigit() for c in token) and not re.fullmatch(r"(19|20)\d\d", token) and token not in compact:
+            return False
+    named = [t for t in wanted if not any(c.isdigit() for c in t)]
+    hits = [t for t in named if any(fuzz.ratio(t, w) >= 85 for w in words)]
+    return not named or (bool(hits) and len(hits) * 2 >= len(named))
+
+
+def _review(text: str, stars=None, label: str = "", scale: int = 5) -> dict:
+    if not label:
+        label = _sentiment(stars, scale)
+    return {"label": label, "text": _clean(text)}
+
+
+def _result(source: str, title: str, url: str, rating="", count="", info="", reviews=None) -> dict:
+    return {"source": source, "title": _clean(title, 180), "url": url, "rating": str(rating or ""),
+            "count": str(count or ""), "info": _clean(info, 500), "reviews": (reviews or [])[:4]}
+
+
+async def _render(url: str, js: str = "", scrolls: int = 0):
+    async with _chrome_lock:  # simultaneous CDP targets can abort one another's navigation
+        return await chrome.render(url, timeout=50, retry_hint="call reviews again", settle=4,
+                                   js=js, scrolls=scrolls)
+
+
+async def _page(url: str):
+    try:
+        r = await http(url, timeout=25, headers={"User-Agent": _UA})
+        final, page, text = str(r.url), r.text, _clean(r.text, 100000)
+    except Exception:  # noqa: BLE001 - anonymous HTTP blocked: Chrome is the fallback
+        return await _render(url)
+    if any(x in page for x in ("awsWafCookieDomainList", "challenge-container", "Robot Check",
+                               "Enter the characters you see below")):
+        return await _render(url)
+    return final, page, text
+
+
+def _json_scripts(page: str, script_id: str = "", ld: bool = False) -> list:
+    if script_id:
+        found = re.findall(rf"<script[^>]*id=[\"']{re.escape(script_id)}[\"'][^>]*>(.*?)</script>", page, re.DOTALL)
+    elif ld:
+        found = re.findall(r"<script[^>]+type=[\"']application/ld\+json[\"'][^>]*>(.*?)</script>", page, re.DOTALL)
+    else:
+        found = []
+    out = []
+    for raw in found:
+        try:
+            raw = raw.replace("/* <![CDATA[ */", "").replace("/* ]]> */", "")
+            out.append(json.loads(raw))
+        except (ValueError, json.JSONDecodeError):
+            pass
+    return out
+
+
+def _first(value, default=""):
+    return value[0] if isinstance(value, list) and value else value if not isinstance(value, list) else default
+
+
+def _walk(value):
+    if isinstance(value, dict):
+        yield value
+        for child in value.values():
+            yield from _walk(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _walk(child)
+
+
+def _schema(page: str, wanted: str = "") -> dict:
+    for script in _json_scripts(page, ld=True):
+        for node in _walk(script):
+            kind = node.get("@type", "")
+            kinds = kind if isinstance(kind, list) else [kind]
+            if wanted in kinds:
+                return node
+    return {}
+
+
+def _schema_reviews(node: dict, limit: int = 4) -> list[dict]:
+    out = []
+    for r in node.get("review", []) if isinstance(node.get("review"), list) else []:
+        rating = (r.get("reviewRating") or {}).get("ratingValue")
+        body = r.get("reviewBody") or r.get("description") or ""
+        if body:
+            out.append(_review(body, rating))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _sentiment(stars, scale: int = 5) -> str:
+    """positive/mixed/negative from the reviewer's own star rating, e.g. 'positive (4/5)'; 'review' without one."""
+    try:
+        value = float(stars)
+    except (TypeError, ValueError):
+        return "review"
+    mood = "positive" if value >= 0.8 * scale else "negative" if value <= 0.4 * scale else "mixed"
+    return f"{mood} ({value:g}/{scale})"
+
+
+def _amazon_reviews(page: str, wanted: str, limit: int) -> list[dict]:
+    out = []
+    for card in page.split('data-hook="review"')[1:]:
+        body = (re.search(r'data-hook="review-body"[^>]*>(.*?)</div>', card, re.DOTALL)
+                or re.search(r'data-hook="reviewRichContentContainer"[^>]*>(.*?)</div></div>', card, re.DOTALL)
+                or re.search(r'data-hook="reviewText"[^>]*>(.*?)</div>', card, re.DOTALL))
+        title = (re.search(r'data-hook="review-title"[^>]*>(.*?)</a>', card, re.DOTALL)
+                 or re.search(r'data-hook="reviewTitle"[^>]*>(.*?)</h5>', card, re.DOTALL))
+        stars = re.search(r'([\d.]+) out of 5 stars', card)
+        if body:
+            label = wanted or _sentiment(stars.group(1) if stars else None)
+            text = (_clean(title.group(1)) + " — " if title else "") + _clean(body.group(1), 250)
+            out.append({"label": label, "text": _cut(text, 320)})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _amazon_price(page: str, domain: str) -> str:
+    """The main price as '₹47,897.20' / '$165.99', from the symbol, whole and fraction spans."""
+    # only the buy box counts: carousels further down carry other products' prices
+    starts = [page.find(x) for x in ('id="corePrice_feature_div"', 'id="corePriceDisplay_desktop_feature_div"',
+                                     'id="apex_desktop"', 'id="corePrice_desktop"')]
+    start = min((x for x in starts if x >= 0), default=-1)
+    block = page[start:start + 1500] if start >= 0 else ""
+    symbol = re.search(r'a-price-symbol">([^<]*)<', block)
+    whole = re.search(r'a-price-whole">([^<]*)<', block)
+    fraction = re.search(r'a-price-fraction">([^<]*)<', block)
+    if not (symbol and whole):
+        offscreen = re.search(r'class="a-offscreen">([^<]+)</span>', block)
+        return _clean(offscreen.group(1)) if offscreen else ""
+    sign = {"INR": "₹", "Rs.": "₹"}.get(symbol.group(1).strip(), symbol.group(1).strip())
+    amount = re.sub(r"[^\d,]", "", whole.group(1)) + ("." + re.sub(r"\D", "", fraction.group(1)) if fraction else "")
+    note = " (amazon.com is pricing in INR for our India location)" if sign == "₹" and domain == "amazon.com" else ""
+    return f"{sign}{amount}{note}"
+
+
+async def _amazon(query: str, limit: int, domain: str) -> list[dict]:
+    base = f"https://www.{domain}"
+    _, search, _ = await _page(f"{base}/s?k={quote(query)}")
+    cards = search.split('data-component-type="s-search-result"')[1:]
+    words = set(re.findall(r"[a-z0-9]+", query.lower()))
+    ranked = []
+    for card in cards:
+        found = re.search(r'data-asin="([A-Z0-9]{10})"', card)
+        title = _clean(" ".join(re.findall(r"<h2[^>]*>(.*?)</h2>", card, re.DOTALL)[:2]))  # brand + name
+        if found and _matches(query, title):
+            score = sum(word in title.lower() for word in words) + (query.lower() in title.lower()) * 10
+            ranked.append((score, found.group(1)))
+    if not ranked:
+        if cards:
+            return []
+        raise ValueError("no Amazon product match (possibly a bot check)")
+    for _, asin in sorted(ranked, reverse=True)[:3]:  # the product page's own title has the last word
+        url = f"{base}/dp/{asin}"
+        _, product, _ = await _page(url)
+        title = re.search(r'id="productTitle"[^>]*>(.*?)</span>', product, re.DOTALL)
+        if not title:
+            title = re.search(r'<meta[^>]+property="og:title"[^>]+content="([^"]+)', product)
+        if title and _matches(query, _clean(title.group(1))):
+            break
+    else:
+        return []
+    rating = re.search(r'id="acrPopover"[^>]*title="([\d.]+) out of 5 stars"', product)
+    count = re.search(r'id="acrCustomerReviewText"[^>]*>(.*?)</span>', product, re.DOTALL)
+    price = _amazon_price(product, domain) or "no price shown for our India location"
+    all_reviews = _amazon_reviews(product, "", 14)
+    each = max(1, min(limit, 4) // 2)
+    negative = [x for x in all_reviews if x["label"].startswith("negative")]
+    positive = [x for x in all_reviews if x["label"].startswith("positive")]
+    reviews = negative[:each] + positive[:each]
+    if not reviews:
+        reviews = all_reviews[:limit]
+    return [_result(f"amazon.{domain.split('.')[-1]}", _clean(title.group(1)) if title else query, url,
+                    f"{rating.group(1)}/5" if rating else "", _n(count.group(1), "ratings") if count else "",
+                    price, reviews)]
+
+
+async def amazon_in(query: str, limit: int) -> list[dict]:
+    return await _amazon(query, limit, "amazon.in")
+
+
+async def amazon_com(query: str, limit: int) -> list[dict]:
+    return await _amazon(query, limit, "amazon.com")
+
+
+def _flipkart_reviews(page: str, limit: int) -> list[dict]:
+    out = []
+    for card in re.split(r'data-item-key="\d+-REVIEWS"', page)[1:]:
+        card = card.split('data-item-key="', 1)[0]
+        values = [_clean(x) for x in re.findall(r"<div[^>]*>([^<>]+)</div>", card)]
+        stars = next((x for x in values if re.fullmatch(r"[1-5]\.0", x)), None)
+        if not stars:
+            continue
+        i = values.index(stars)
+        title = values[i + 2] if len(values) > i + 2 else ""
+        body = next((x for x in values[i + 3:] if not x.startswith(("Review for:", "Helpful", "Verified"))), "")
+        if body:
+            out.append(_review(f"{title} — {body}", stars))
+        if len(out) >= limit:
+            break
+    return out
+
+
+async def flipkart(query: str, limit: int) -> list[dict]:
+    _, search, _ = await _page(f"https://www.flipkart.com/search?q={quote(query)}")
+    links = re.findall(r'href="([^"]+/p/[^"]+)"', search)
+    if not links:
+        raise ValueError("no Flipkart product match")
+    parsed = urlparse(urljoin("https://www.flipkart.com", htmllib.unescape(links[0])))
+    pid = parse_qs(parsed.query).get("pid", [""])[0]
+    product_url = f"https://www.flipkart.com{parsed.path}" + (f"?pid={pid}" if pid else "")
+    review_base = urljoin(product_url, parsed.path.replace("/p/", "/product-reviews/")) + f"?pid={pid}"
+    product, negative, positive = await asyncio.gather(
+        _page(product_url), _page(review_base + "&sortOrder=NEGATIVE_FIRST"),
+        _page(review_base + "&sortOrder=POSITIVE_FIRST"))
+    node = _schema(product[1], "Product")
+    agg, offers = node.get("aggregateRating") or {}, node.get("offers") or {}
+    each = max(1, min(limit, 4) // 2)
+    reviews = _flipkart_reviews(negative[1], each) + _flipkart_reviews(positive[1], each)
+    price = f"₹{float(offers['price']):,.0f}" if offers.get("price") and offers.get("priceCurrency") == "INR" else ""
+    count = " · ".join(x for x in (_n(agg.get("ratingCount"), "ratings"), _n(agg.get("reviewCount"), "reviews")) if x)
+    return [_result("flipkart", node.get("name") or query, product_url,
+                    f"{agg.get('ratingValue', '')}/5" if agg else "", count, price, reviews)]
+
+
+async def openstreetmap(query: str, limit: int) -> list[dict]:
+    text = await datasets.places(query)
+    title, _, info = text.partition("\n")
+    return [_result("openstreetmap", title, next((x for x in text.splitlines() if x.startswith("http")), ""),
+                    info=info)]
+
+
+async def _google_places_api(query: str, limit: int, key: str) -> list[dict]:
+    fields = ("places.displayName,places.formattedAddress,places.rating,places.userRatingCount,"
+              "places.reviews,places.googleMapsUri")
+    r = await http("https://places.googleapis.com/v1/places:searchText",
+                   {"textQuery": query, "pageSize": 1},
+                   headers={"X-Goog-Api-Key": key, "X-Goog-FieldMask": fields})
+    places = r.json().get("places", [])
+    if not places:
+        return []
+    p = places[0]
+    reviews = [_review((x.get("text") or {}).get("text", ""), x.get("rating"))
+               for x in p.get("reviews", [])[:limit]]
+    return [_result("google_places", (p.get("displayName") or {}).get("text", query),
+                    p.get("googleMapsUri", ""), f"{p.get('rating', '')}/5", _n(p.get("userRatingCount"), "reviews"),
+                    p.get("formattedAddress", ""), reviews)]
+
+
+_MAPS_JS = """() => JSON.stringify({title: document.querySelector('h1')?.innerText || '',
+ rating: document.querySelector('.F7nice')?.innerText || '', url: location.href,
+ reviews: [...document.querySelectorAll('div.jftiEf')].map(c => ({
+   text: c.querySelector('.wiI7pd')?.innerText || '',
+   stars: c.querySelector('[role=img]')?.getAttribute('aria-label') || ''})).filter(x => x.text)})"""
+
+
+async def google_maps(query: str, limit: int) -> list[dict]:
+    if key := os.environ.get("GOOGLE_PLACES_API_KEY"):
+        return await _google_places_api(query, limit, key)
+    url = f"https://www.google.com/maps/search/{quote(query)}"
+    async with _chrome_lock, chrome.session(url, "call reviews again", settle=5, timeout=50) as page:
+        data = json.loads(await page.evaluate(_MAPS_JS))
+    rating = re.search(r"[\d.]+", data.get("rating", ""))
+    count = re.search(r"\([\d,]+\)", data.get("rating", ""))
+    reviews = [_review(x["text"], re.search(r"[\d.]+", x["stars"]).group(0)
+                       if re.search(r"[\d.]+", x["stars"]) else None) for x in data["reviews"][:limit]]
+    return [_result("google_maps", data["title"] or query, data["url"], rating.group(0) if rating else "",
+                    _n(count.group(0), "reviews") if count else "", "via agent Chrome", reviews)]
+
+
+def _links(page: str, pattern: str, base: str) -> list[str]:
+    out = []
+    for link in re.findall(rf'href="({pattern})"', page):
+        link = urljoin(base, htmllib.unescape(link))
+        if link not in out:
+            out.append(link)
+    return out
+
+
+async def _indexed_url(query: str, domain: str, pattern: str) -> str:
+    hits = await providers.search_searxng(f"site:{domain} {query}", 8, dict(os.environ), 20)
+    return next((x["url"] for x in hits if re.search(pattern, x["url"])), "")
+
+
+def _tripadvisor_reviews(page: str, limit: int) -> list[dict]:
+    out = []
+    for match in re.finditer(r'data-test-target="review-body"[^>]*>(.*?)(?:Read more|</div>)', page, re.DOTALL):
+        nearby = page[max(0, match.start() - 4000):match.start()]
+        bubbles = re.findall(r"bubble_(\d)0|([\d.]) of 5 bubbles", nearby)
+        stars = next((a or b for a, b in reversed(bubbles)), None)
+        out.append(_review(match.group(1), stars))
+        if len(out) >= limit:
+            break
+    return out
+
+
+async def tripadvisor(query: str, limit: int) -> list[dict]:
+    _, search, _ = await _page(f"https://www.tripadvisor.com/Search?q={quote(query)}")
+    links = _links(search, r'[^" ]*(?:Restaurant|Attraction)_Review-[^" ]+', "https://www.tripadvisor.com")
+    if not links:
+        found = await _indexed_url(query, "tripadvisor.com", r"(?:Restaurant|Attraction)_Review-")
+        links = [found] if found else []
+    if not links:
+        return []
+    _, page, _ = await _page(links[0])
+    node = (_schema(page, "FoodEstablishment") or _schema(page, "Restaurant")
+            or _schema(page, "TouristAttraction") or _schema(page, "Attraction"))
+    title = re.search(r"<title>(.*?)(?: - Tripadvisor| Reviews)", page, re.DOTALL)
+    agg = node.get("aggregateRating") or {}
+    reviews = _schema_reviews(node, limit)
+    if not reviews:  # review cards only exist after the page runs its scripts
+        _, page, _ = await _render(links[0], scrolls=2)
+        reviews = _tripadvisor_reviews(page, limit)
+    return [_result("tripadvisor", node.get("name") or (_clean(title.group(1)) if title else query), links[0],
+                    agg.get("ratingValue", ""), _n(agg.get("reviewCount") or agg.get("ratingCount"), "reviews"),
+                    node.get("description") or ", ".join(node.get("servesCuisine") or []), reviews)]
+
+
+async def _yelp_api(query: str, limit: int, key: str) -> list[dict]:
+    headers = {"Authorization": f"Bearer {key}"}
+    words = query.rsplit(" ", 1)
+    term, location = words if len(words) == 2 else (query, "")
+    data = (await http("https://api.yelp.com/v3/businesses/search?term=" + quote(term)
+                       + "&limit=1" + ("&location=" + quote(location) if location else ""),
+                       headers=headers)).json()
+    if not data.get("businesses"):
+        return []
+    b = data["businesses"][0]
+    reviews = (await http(f"https://api.yelp.com/v3/businesses/{b['id']}/reviews?limit=3",
+                          headers=headers)).json().get("reviews", [])
+    return [_result("yelp", b["name"], b["url"], f"{b.get('rating', '')}/5", _n(b.get("review_count"), "reviews"),
+                    b.get("location", {}).get("display_address", []),
+                    [_review(x.get("text", ""), x.get("rating")) for x in reviews[:limit]])]
+
+
+async def yelp(query: str, limit: int) -> list[dict]:
+    if key := os.environ.get("YELP_API_KEY"):
+        return await _yelp_api(query, limit, key)
+    words = query.rsplit(" ", 1)
+    term, location = words if len(words) == 2 else (query, "")
+    search_url = "https://www.yelp.com/search?find_desc=" + quote(term)
+    if location:
+        search_url += "&find_loc=" + quote(location)
+    _, search, _ = await _page(search_url)
+    links = _links(search, r'/biz/[^" ?]+', "https://www.yelp.com")
+    if not links:
+        found = await _indexed_url(query, "yelp.com", r"/biz/")
+        links = [found] if found else []
+    if not links:
+        return []
+    _, page, _ = await _page(links[0])
+    node = _schema(page, "LocalBusiness") or _schema(page, "Restaurant")
+    agg = node.get("aggregateRating") or {}
+    reviews = _schema_reviews(node, limit)
+    if not reviews:
+        for raw in re.findall(r'class="comment_[^"]*"[^>]*>(.*?)</p>', page, re.DOTALL)[:limit]:
+            reviews.append(_review(raw))
+    return [_result("yelp", node.get("name") or query, links[0], agg.get("ratingValue", ""),
+                    _n(agg.get("reviewCount") or agg.get("ratingCount"), "reviews"), node.get("description", ""), reviews)]
+
+
+async def imdb_reviews(query: str, limit: int) -> list[dict]:
+    slug = re.sub(r"\s+", "_", query.strip().lower())
+    first = quote(slug[0] if slug else "a")
+    data = (await http(f"https://v2.sg.media-imdb.com/suggestion/{first}/{quote(slug)}.json")).json()
+    hit = next((x for x in data.get("d", []) if x.get("id", "").startswith("tt")), None)
+    if not hit:
+        return []
+    url = f"https://www.imdb.com/title/{hit['id']}/reviews/"
+    _, page, _ = await _page(url)
+    reviews = []
+    for body in re.findall(r'<div class="ipc-html-content-inner-div"[^>]*>(.*?)</div>', page, re.DOTALL):
+        nearby = page[max(0, page.find(body, 1) - 5000):page.find(body, 1)]
+        stars = re.findall(r'ipc-rating-star--rating">(\d+)</span>', nearby)
+        title = re.findall(r'<h4 class="ipc-title__text">(.*?)<svg', nearby, re.DOTALL)
+        reviews.append(_review((_clean(title[-1]) + " — " if title else "") + _clean(body, 250),
+                               stars[-1] if stars else None, scale=10))
+        if len(reviews) >= limit:
+            break
+    info = " · ".join(str(x) for x in (hit.get("y", ""), hit.get("qid", ""), hit.get("s", "")) if x)
+    return [_result("imdb", hit.get("l", query), url, info=info, reviews=reviews)]
+
+
+async def _rt_quotes(url: str, ems_id: str, kind: str, limit: int) -> list[dict]:
+    try:
+        data = (await http(f"https://www.rottentomatoes.com/napi/rtcf/v1/movies/{ems_id}/reviews?type={kind}")).json()
+    except Exception:  # noqa: BLE001 - scores and consensus on the main page are still useful
+        return []
+    out = []
+    for x in data.get("reviews", [])[:limit]:
+        text = x.get("quote") or x.get("review") or x.get("reviewText") or ""
+        if text:
+            out.append(_review(text, x.get("score"), f"{kind} " + _sentiment(x.get("score"))))
+    return out
+
+
+async def rotten_tomatoes(query: str, limit: int) -> list[dict]:
+    _, search, _ = await _page(f"https://www.rottentomatoes.com/search?search={quote(query)}")
+    links = _links(search, r'https://www\.rottentomatoes\.com/(?:m|tv)/[^"?]+', "https://www.rottentomatoes.com")
+    if not links:
+        raise ValueError("no Rotten Tomatoes title match")
+    url = links[0]
+    _, page, _ = await _page(url)
+    node = _schema(page, "Movie") or _schema(page, "TVSeries")
+    score = (_json_scripts(page, "media-scorecard-json") or [{}])[0]
+    critics, audience = score.get("criticsScore") or {}, score.get("audienceScore") or {}
+    consensus = re.search(r'<div id="critics-consensus".*?<p>(.*?)</p>', page, re.DOTALL)
+    rating = f"Tomatometer {critics.get('scorePercent', '?')} · Popcornmeter {audience.get('scorePercent', '?')}"
+    count = f"{critics.get('ratingCount', '?')} critic ratings · {audience.get('bandedRatingCount', '')}"
+    ems = re.search(r'"emsId":"([^"]+)', page)
+    each = max(1, min(limit, 4) // 2)
+    quotes = []
+    if ems:
+        both = await asyncio.gather(_rt_quotes(url, ems.group(1), "critic", each),
+                                    _rt_quotes(url, ems.group(1), "audience", each))
+        quotes = both[0] + both[1]
+    info = _clean(consensus.group(1)) if consensus else node.get("description", "")
+    return [_result("rotten_tomatoes", node.get("name") or query, url, rating, count, info, quotes)]
+
+
+async def letterboxd(query: str, limit: int) -> list[dict]:
+    _, search, _ = await _page(f"https://letterboxd.com/s/search/{quote(query)}/")
+    links = _links(search, r'/film/[^" ]+/', "https://letterboxd.com")
+    if not links:
+        raise ValueError("no Letterboxd film match")
+    url = links[0]
+    _, page, _ = await _page(url)
+    node = _schema(page, "Movie")
+    agg = node.get("aggregateRating") or {}
+    reviews = []
+    for card in page.split('<article class="production-viewing -viewing')[1:]:
+        body = re.search(r'<div class="body-text[^>]*>(.*?)</div>', card, re.DOTALL)
+        stars = re.search(r'class="glyph -rating"[^>]*aria-label="([^"]+)', card)
+        if body:
+            n = (stars.group(1).count("★") + stars.group(1).count("½") * 0.5) if stars else None
+            reviews.append(_review(body.group(1), n))
+        if len(reviews) >= limit:
+            break
+    return [_result("letterboxd", node.get("name") or query, url,
+                    f"{agg.get('ratingValue', '')}/5" if agg else "",
+                    " · ".join(x for x in (_n(agg.get("ratingCount"), "ratings"), _n(agg.get("reviewCount"), "reviews")) if x),
+                    node.get("description", ""), reviews)]
+
+
+async def goodreads_reviews(query: str, limit: int) -> list[dict]:
+    found = await media.goodreads(query, 1)
+    if not found:
+        return []
+    book = found[0]
+    _, page, _ = await _page(book["url"])
+    node = _schema(page, "Book")
+    agg = node.get("aggregateRating") or {}
+    if not agg:
+        rating = re.search(r'RatingStatistics__rating[^>]*>([\d.]+)<', page)
+        count = re.search(r'data-testid="ratingsCount"[^>]*>(.*?)</span>', page, re.DOTALL)
+        agg = {"ratingValue": rating.group(1) if rating else "", "ratingCount": _clean(count.group(1)) if count else ""}
+    reviews = []
+    for card in page.split('<article class="ReviewCard"')[1:]:
+        body = re.search(r'data-testid="contentContainer"[^>]*>(.*?)</section>', card, re.DOTALL)
+        stars = re.search(r'aria-label="Rating (\d) out of 5"', card)
+        if body:
+            reviews.append(_review(body.group(1), stars.group(1) if stars else None))
+        if len(reviews) >= limit:
+            break
+    return [_result("goodreads", book["title"], book["url"],
+                    f"{agg.get('ratingValue', '')}/5" if agg else "", _n(agg.get("ratingCount"), "ratings"),
+                    book.get("info", ""), reviews)]
+
+
+async def _steam_api(appid: str, review_type: int, count: int = 20) -> dict:
+    params = {"appid": int(appid), "filter": 0, "languages": ["english"], "purchase_type": 1,
+              "review_type": review_type, "num_per_page": count}
+    url = "https://api.steampowered.com/IUserReviewsService/GetAppReviews/v1/?input_json=" + quote(json.dumps(params))
+    return (await http(url)).json().get("response", {})
+
+
+async def steam_reviews(query: str, limit: int) -> list[dict]:
+    found = await media.steam(query, 1)
+    if not found:
+        return []
+    game = found[0]
+    appid = re.search(r"/app/(\d+)", game["url"])
+    if not appid:
+        raise ValueError("Steam result has no app id")
+    summary, positive, negative = await asyncio.gather(*(_steam_api(appid.group(1), kind, 20)
+                                                         for kind in (0, 1, 2)))
+    stats = summary.get("query_summary") or {}
+    each = max(1, min(limit, 4) // 2)
+    reviews = []
+    for data, label, n in ((negative, "negative", each), (positive, "positive", each)):
+        rows = sorted(data.get("reviews", []), key=lambda x: -x.get("votes_up", 0))
+        reviews += [{"label": label, "text": _clean(x.get("review", ""))} for x in rows[:n]]
+    rating = f"{stats.get('review_score_desc', '')} · {stats.get('review_score', '')}/10"
+    count = f"{stats.get('total_reviews', 0):,} reviews · {stats.get('total_positive', 0):,} positive"
+    return [_result("steam", game["title"], game["url"], rating.strip(" ·"), count, game.get("info", ""), reviews)]
+
+
+async def app_store(query: str, limit: int) -> list[dict]:
+    search = (await http("https://itunes.apple.com/search?term=" + quote(query)
+                         + "&entity=software&country=us&limit=1")).json()
+    if not search.get("results"):
+        return []
+    app = search["results"][0]
+    appid = app["trackId"]
+    feed = (await http(f"https://itunes.apple.com/us/rss/customerreviews/id={appid}/sortby=mostrecent/json")).json()
+    entries = feed.get("feed", {}).get("entry", [])
+    reviews = []
+    for x in entries:
+        if "im:rating" not in x:
+            continue
+        stars = x["im:rating"].get("label")
+        text = f"{x.get('title', {}).get('label', '')} — {x.get('content', {}).get('label', '')}"
+        reviews.append(_review(text, stars))
+        if len(reviews) >= limit:
+            break
+    return [_result("apple_app_store", app.get("trackName", query), app.get("trackViewUrl", ""),
+                    f"{app.get('averageUserRating', '')}/5", _n(app.get("userRatingCount"), "ratings"),
+                    f"{app.get('sellerName', '')} · {app.get('primaryGenreName', '')}", reviews)]
+
+
+async def google_play(query: str, limit: int) -> list[dict]:
+    _, search, _ = await _page(f"https://play.google.com/store/search?q={quote(query)}&c=apps&hl=en&gl=US")
+    ids = re.findall(r'href="(/store/apps/details\?id=[^"&]+)', search)
+    if not ids:
+        raise ValueError("no Google Play app match")
+    url = urljoin("https://play.google.com", ids[0]) + "&hl=en&gl=US"
+    _, page, _ = await _page(url)
+    node = _schema(page, "SoftwareApplication")
+    agg = node.get("aggregateRating") or {}
+    reviews = []
+    for match in re.finditer(r'<div class="h3YV2d">(.*?)</div>', page, re.DOTALL):
+        nearby = page[max(0, match.start() - 5000):match.start()]
+        stars = re.findall(r'aria-label="Rated (\d) stars? out of five stars"', nearby)
+        reviews.append(_review(match.group(1), stars[-1] if stars else None))
+        if len(reviews) >= limit:
+            break
+    return [_result("google_play", node.get("name") or query, url, agg.get("ratingValue", ""),
+                    _n(agg.get("ratingCount"), "ratings"), node.get("description", ""), reviews)]
+
+
+_GLASSDOOR_JS = """() => JSON.stringify([...document.querySelectorAll('[data-test=review-detail]')].map(c => ({
+  title: c.querySelector('h2, h3')?.innerText || '', who: c.querySelector('[data-test=review-identity-row]')?.innerText || '',
+  rating: c.querySelector('[data-test=review-rating-label]')?.innerText || '',
+  pros: c.querySelector('[data-test=review-text-PROS]')?.innerText || '',
+  cons: c.querySelector('[data-test=review-text-CONS]')?.innerText || ''})))"""
+
+
+async def glassdoor(query: str, limit: int) -> list[dict]:
+    _, page, text = await _render("https://www.glassdoor.com/Search/results.htm?keyword=" + quote(query))
+    if re.search(r"sign in (?:to|now)|log in to (?:view|continue)", text, re.IGNORECASE) and len(text) < 5000:
+        raise chrome.LoginRequired(
+            "Not logged in to glassdoor.com. A tab is open at its login page in the agent Chrome: ask the "
+            "user to log in there, then call reviews again.")
+    employers = re.findall(r"/Overview/Working-at-([^\"/]+)-EI_IE(\d+)\.", page)
+    employers = [(slug.replace("-", " "), eid) for slug, eid in employers if _matches(query, slug.replace("-", " "))]
+    if not employers:
+        return []
+    name, eid = employers[0]
+    slug = name.replace(" ", "-")
+    url = f"https://www.glassdoor.co.in/Reviews/{slug}-Reviews-E{eid}.htm"
+    # the review page shows a short "Humans only" check first; a longer settle lets Chrome pass it
+    async with _chrome_lock, chrome.session(url, "call reviews again", settle=9, timeout=50) as tab:
+        data = json.loads(await tab.evaluate(_GLASSDOOR_JS))
+        html = await tab.content()
+        body = await tab.evaluate("document.body.innerText")
+    if "Humans only" in body[:300]:
+        raise ValueError("Glassdoor bot check did not clear; try again later")
+    rating = re.search(r'"ratingValue"\s*:\s*"?([\d.]+)', html)
+    count = re.search(r'"ratingCount"\s*:\s*"?(\d+)', html)
+    reviews = []
+    for x in data[:limit]:
+        pros, cons = (re.sub(r"^(Pros|Cons)\s*", "", x[k]).strip() for k in ("pros", "cons"))
+        stars = re.search(r"[\d.]+", x["rating"])
+        reviews.append(_review(f"{x['title']} — Pros: {_cut(pros, 150)} Cons: {_cut(cons, 150)}", stars.group(0)
+                               if stars else None))
+    return [_result("glassdoor", name, url, f"{rating.group(1)}/5" if rating else "",
+                    _n(count.group(1), "ratings") if count else "", "via agent Chrome", reviews)]
+
+
+async def ambitionbox(query: str, limit: int) -> list[dict]:
+    slug = re.sub(r"[^a-z0-9]+", "-", query.lower()).strip("-")
+    url = f"https://www.ambitionbox.com/reviews/{slug}-reviews"
+    _, page, _ = await _page(url)
+    title = re.search(r"<title>(.*?)</title>", page, re.DOTALL)
+    description = re.search(r'<meta name="description" content="([^"]*)', page)
+    rating = re.search(r"Rated ([\d.]+)/5", _clean(title.group(1)) if title else "")
+    count = re.search(r"Reviews by ([^|]+) Employees", _clean(title.group(1)) if title else "")
+    likes = re.findall(r'data-testid="ReviewCard_\d+_Likes"[^>]*>Likes</h3><p[^>]*>(.*?)</p>', page, re.DOTALL)
+    dislikes = re.findall(r'data-testid="ReviewCard_\d+_Dislikes"[^>]*>Dislikes</h3><p[^>]*>(.*?)</p>', page, re.DOTALL)
+    each = max(1, min(limit, 4) // 2)
+    reviews = [_review(x, label="positive") for x in likes[:each]]
+    reviews += [_review(x, label="negative") for x in dislikes[:each]]
+    if not title or "Page Not Found" in title.group(1):
+        return []
+    return [_result("ambitionbox", query, url, rating.group(1) + "/5" if rating else "",
+                    _n(count.group(1), "employee reviews").replace(" employee", ("+" if "+" in count.group(1) else "") + " employee") if count else "", htmllib.unescape(description.group(1)) if description else "",
+                    reviews)]
+
+
+_FILM_SOURCES = (imdb_reviews, rotten_tomatoes, letterboxd)
+KINDS = {
+    "product": (amazon_in, amazon_com, flipkart),
+    "place": (openstreetmap, google_maps, tripadvisor, yelp),
+    "film": _FILM_SOURCES,
+    "tv": _FILM_SOURCES,
+    "book": (goodreads_reviews,),
+    "game": (steam_reviews,),
+    "app": (app_store, google_play),
+    "employer": (glassdoor, ambitionbox),
+}
+
+
+def _format(result: dict) -> str:
+    bits = [x for x in (result.get("rating"), result.get("count"), result.get("info")) if x]
+    lines = [result["title"], "  " + " | ".join(bits) if bits else ""]
+    lines += [f"  - {x['label']}: {x['text']}" for x in result.get("reviews", [])]
+    lines.append("  " + result["url"])
+    return "\n".join(x for x in lines if x)
+
+
+async def search(query: str, kind: str, limit: int) -> str:
+    """What a product/place/title/app/employer is, plus a few labelled review excerpts per source."""
+    if kind not in KINDS:
+        raise ValueError(f"kind must be one of {', '.join(KINDS)}")
+    limit = max(2, min(limit, 4))
+    functions = KINDS[kind]
+    runs = await asyncio.gather(*(f(query, limit) for f in functions), return_exceptions=True)
+    logins, notes, parts = [], [], []
+    for f, payload in zip(functions, runs):
+        name = f.__name__
+        if isinstance(payload, chrome.LoginRequired):
+            if f"LOGIN NEEDED: {payload}" not in logins:
+                logins.append(f"LOGIN NEEDED: {payload}")
+            notes.append(f"{name}: login needed")
+            continue
+        if isinstance(payload, Exception):
+            notes.append(f"{name}: failed ({type(payload).__name__}: {payload})"[:220])
+            continue
+        matched = [x for x in payload if _matches(query, x["title"])]
+        notes.append(f"{name}: ok ({len(matched)})" if matched else f"{name}: no matching result")
+        parts += [f"== {name} ==\n{_format(x)}" for x in matched]
+    head = "\n".join(logins) + "\n\n" if logins else ""
+    return head + f"sources: {', '.join(notes)}\n\n" + "\n\n".join(parts)

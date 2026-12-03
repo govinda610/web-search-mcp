@@ -198,6 +198,20 @@ async def _geocode(place: str) -> tuple[float, float, str] | None:
     return _geocode_cache[place]
 
 
+async def _nominatim_near(what: str, near: str, limit: int) -> str:
+    """Nominatim's free-text search with its "near" special phrase: fewer details than Overpass
+    (no opening hours or websites), but a separate service, so it still answers when Overpass is down."""
+    rows = (await http(f"https://nominatim.openstreetmap.org/search?q={quote(f'{what} near {near}')}&format=jsonv2"
+                       f"&limit={limit}&accept-language=en", headers={"User-Agent": _OSM_UA})).json()
+    if not rows:
+        return f"No {what!r} found near {near}."
+    lines = [f"{what} near {near} (via Nominatim; Overpass is unavailable, so no opening hours or websites):"]
+    for r in rows:
+        lines.append(f"- {r.get('name') or '?'} ({r['display_name'][:90]})\n"
+                     f"  https://www.openstreetmap.org/{r.get('osm_type', 'node')}/{r.get('osm_id', '')}")
+    return "\n".join(lines)
+
+
 async def places(query: str, near: str = "", limit: int = 10) -> str:
     """A bare place ("Koramangala, Bangalore") is geocoded directly. With `near` set, `query`
     (e.g. "cafe") is searched for around that place via Overpass."""
@@ -218,8 +232,11 @@ async def places(query: str, near: str = "", limit: int = 10) -> str:
             break
         except Exception as e:  # noqa: BLE001 - HTTP errors and TLS failures alike: try the mirror
             error = e
-    else:
-        raise RuntimeError(f"OpenStreetMap search (Overpass) unavailable: {error}")
+    else:  # every Overpass server down or overloaded: Nominatim understands "<what> near <place>" itself
+        try:
+            return await _nominatim_near(query, near, limit)
+        except Exception as e:  # noqa: BLE001
+            raise RuntimeError(f"OpenStreetMap search unavailable: Overpass ({error}); Nominatim ({e})") from e
     elements = r.json().get("elements", [])[:limit]
     if not elements:
         return f"No {query!r} found near {name}."
