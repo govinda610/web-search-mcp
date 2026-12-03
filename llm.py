@@ -1,11 +1,15 @@
 """LLM calls: MCP sampling (the connected client's own model) first when available, else
-coding-plan models (pi's models.json). Graceful: returns None on failure.
+coding-plan models configured in pi. Graceful: returns None on failure.
 
-Provider chain: zai glm-5.3-flash -> qwen qwen3.8-flash -> minimax MiniMax-M2.7.
-All anthropic-messages compatible. Quota-tracked as llm:<name>."""
+Provider chain: zai glm-5.3-flash -> qwen qwen3.8-flash -> minimax MiniMax-M2.7. Endpoints come from
+pi's models-store.json with keys in auth.json (older pi: both in models.json); each speaks
+anthropic-messages or openai-completions. Quota-tracked as llm:<name>."""
 import json
 import logging
 import os
+import re
+import shlex
+import subprocess
 from pathlib import Path
 
 import httpx
@@ -14,21 +18,55 @@ from mcp.types import SamplingMessage, TextContent
 
 import quota
 
-_MODELS_FILE = Path(os.path.expanduser("~/.pi/agent/models.json"))
+_PI = Path(os.path.expanduser("~/.pi/agent"))
+_MODELS_FILE = _PI / "models.json"  # older pi: baseUrl and apiKey per provider
+_STORE_FILE, _AUTH_FILE = _PI / "models-store.json", _PI / "auth.json"  # current pi
 last_error = ""  # why the most recent ask() came back empty, for callers that report it
 _CHAIN = [("zai", "glm-5.3-flash"), ("qwen", "qwen3.8-flash"), ("minimax", "MiniMax-M2.7")]
+_ALIASES = {"qwen": ("qwen", "qwen-token-plan-individual")}  # pi's name for the same plan
+
+
+def _read(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text())
+    except Exception:  # noqa: BLE001 - a missing or broken file just means no providers from it
+        return {}
+
+
+_resolved: dict[str, str] = {}
+
+
+def _secret(value: str) -> str:
+    """pi's credential syntax: "!command args" means the key is the command's output (e.g. macOS
+    `security find-generic-password ... -w`). Run once per process, without a shell; "" on failure."""
+    if not value.startswith("!"):
+        return value
+    if value not in _resolved:
+        try:
+            out = subprocess.run(shlex.split(value[1:]), capture_output=True, text=True, timeout=15, check=True)
+            _resolved[value] = out.stdout.strip()
+        except Exception as e:  # noqa: BLE001 - a missing Keychain item just skips this provider
+            logging.getLogger(__name__).warning("could not read an LLM key: %s", type(e).__name__)
+            _resolved[value] = ""
+    return _resolved[value]
 
 
 def _providers():
-    try:
-        data = json.loads(_MODELS_FILE.read_text())
-    except Exception:
-        return []
+    """(name, model, base_url, key, api) for each chain model that is configured."""
+    legacy = _read(_MODELS_FILE).get("providers", {})
+    store, auth = _read(_STORE_FILE), _read(_AUTH_FILE)
     out = []
     for name, model in _CHAIN:
-        p = data.get("providers", {}).get(name, {})
-        if p.get("baseUrl") and p.get("apiKey"):
-            out.append((name, model, p["baseUrl"].rstrip("/"), p["apiKey"]))
+        for pname in _ALIASES.get(name, (name,)):
+            p = legacy.get(pname, {})
+            if p.get("baseUrl") and p.get("apiKey") and (legacy_key := _secret(p["apiKey"])):
+                out.append((name, model, p["baseUrl"].rstrip("/"), legacy_key, p.get("api", "anthropic-messages")))
+                break
+            m = next((m for m in store.get(pname, {}).get("models", []) if m.get("id") == model), None)
+            key = _secret((auth.get(pname) or {}).get("key") or "")
+            if m and m.get("baseUrl") and key:
+                out.append((name, model, m["baseUrl"].rstrip("/"), key, m.get("api", "anthropic-messages")))
+                break
     return out
 
 
@@ -73,18 +111,27 @@ async def ask(prompt: str, max_tokens: int = 600, system: str = "", ctx: Context
         if text:
             quota.record("llm:client-sampling")
             return text
-    for name, model, base, key in _providers():
+    for name, model, base, key, api in _providers():
         try:
             async with httpx.AsyncClient(timeout=timeout) as c:
-                r = await c.post(
-                    f"{base}/v1/messages",
-                    headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
-                    json={"model": model, "max_tokens": max_tokens,
-                          **({"system": system} if system else {}),
-                          "messages": [{"role": "user", "content": prompt}]})
-                r.raise_for_status()
-                blocks = r.json().get("content", [])
-            text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text").strip()
+                if api == "openai-completions":
+                    messages = ([{"role": "system", "content": system}] if system else []) + [
+                        {"role": "user", "content": prompt}]
+                    r = await c.post(f"{base}/chat/completions", headers={"Authorization": f"Bearer {key}"},
+                                     json={"model": model, "max_tokens": max_tokens, "messages": messages})
+                    r.raise_for_status()
+                    text = ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+                else:
+                    r = await c.post(
+                        f"{base}/v1/messages",
+                        headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
+                        json={"model": model, "max_tokens": max_tokens,
+                              **({"system": system} if system else {}),
+                              "messages": [{"role": "user", "content": prompt}]})
+                    r.raise_for_status()
+                    blocks = r.json().get("content", [])
+                    text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+            text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
             if text:
                 quota.record(f"llm:{name}")
                 return text
