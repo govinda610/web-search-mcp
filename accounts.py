@@ -20,6 +20,7 @@ STATUSES = ("ready", "needs_key", "needs_login", "waiting_for_user", "broken", "
 CACHE_SECONDS = 60
 CHECK_TIMEOUT = 5  # per source in status(); test()/doctor use DEEP_TIMEOUT
 DEEP_TIMEOUT = 40
+CREDENTIAL_REFS = {"google_account": "held by gwscli (never by this server)", "chrome_history": "none (local files)"}
 _cache: dict[str, tuple[float, dict]] = {}
 if not os.environ.get("WSM_ENV_FILE"):
     load_dotenv(ROOT / ".env")  # chrome.py and the adapters read os.environ, as the server does
@@ -562,12 +563,44 @@ async def _site_status(s) -> tuple[str, str, str]:
     return "needs_login", "not signed in", ""
 
 
+async def _personal_status(name: str, deep: bool) -> tuple[str, str, str]:
+    """(status, detail, error) for a personal source. Slack/Notion have no adapter yet."""
+    import personal
+    import personal_chat
+    import personal_google
+
+    try:
+        if name == "google_account":
+            status, detail = await personal_google.status()
+            missing = await personal_google.discover() if deep and status == "ready" else []
+            return ("broken", "", "gwscli no longer lists: " + ", ".join(missing)) if missing else (status, detail, "")
+        found = {"whatsapp": personal_chat.whatsapp_status, "telegram": personal_chat.telegram_status,
+                 "chrome_history": personal.chrome_status}.get(name)
+        if found is None:
+            return "needs_login", "no adapter yet; setup steps are in how_to_get", ""
+        status, detail = found()
+        return status, detail, ""
+    except Exception as e:  # noqa: BLE001 - any failure is the health check's answer
+        return "broken", "", _scrub(f"{type(e).__name__}: {e}")[:200]
+
+
+def _personal_steps(name: str) -> str:
+    import personal_chat
+    import personal_google
+
+    return {"google_account": personal_google.connect_steps, "whatsapp": lambda: personal_chat.WHATSAPP_STEPS,
+            "telegram": lambda: personal_chat.TELEGRAM_STEPS,
+            "chrome_history": lambda: "No login needed. Reads a temp copy of each profile's History/Bookmarks (never Cookies or "
+            "Login Data). Choose profiles with PERSONAL_CHROME_PROFILES (comma-separated paths); default is the agent profile "
+            "(CHROME_PROFILE_DIR) and Chrome's Default."}.get(name, lambda: "")()
+
+
 # ---- status ----------------------------------------------------------------------------------------
 
 async def _evaluate(s: dict, deep: bool) -> tuple[str, str, str]:
     """(status, detail, error) for one source."""
     if s["group"] == "personal":
-        return "needs_login", "no adapter yet; setup steps are in how_to_get", ""
+        return await _personal_status(s["name"], deep)
     if s["check"] == "site":
         return await _site_status(s)
     missing = [e for e in s["required"] if not env(e)]
@@ -589,7 +622,7 @@ async def _evaluate(s: dict, deep: bool) -> tuple[str, str, str]:
 
 def _record(s: dict, status: str, detail: str, error: str, checked: float) -> dict:
     env_state = [{"name": n, "set": bool(env(n)), "value": mask(env(n))} for n in s["env"]]
-    ref = ".env: " + ", ".join(s["env"]) if s["env"] else ("keychain: web-search-mcp." + s["name"] if s["group"] == "personal"
+    ref = ".env: " + ", ".join(s["env"]) if s["env"] else (CREDENTIAL_REFS.get(s["name"], "keychain: web-search-mcp." + s["name"]) if s["group"] == "personal"
                                                          else "agent Chrome profile" if s["site"] else "")
     return {"source": s["name"], "title": s["title"], "group": s["group"], "status": status, "detail": detail,
             "account_label": "", "auth_kind": s["auth_kind"], "declared_scopes": s["declared_scopes"],
@@ -659,7 +692,8 @@ async def begin_connect(source: str) -> dict:
     rec = await _one(source, False, True)
     out = {"source": source, "status": rec["status"], "url": s["signup_url"] or None, "instructions": s["how_to_get"]}
     if s["group"] == "personal":
-        out["instructions"] = f"No adapter yet. {s['how_to_get']}. {s['steps']}"
+        out["instructions"] = _personal_steps(source) or f"No adapter yet. {s['how_to_get']}. {s['steps']}"
+        out["url"] = out["url"] or None
     elif s["site"]:
         await _probe_sites([s["site"]])
         rec = await _one(source, False, True)
