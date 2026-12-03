@@ -453,16 +453,24 @@ async def _search(query: str, num_results: int, strategy: str, include: list[str
             per_domain[dom] = per_domain.get(dom, 0) + 1
             items.append(r)
         return items[:num_results], errors
+    # Fallback: move on when a provider errors, finds nothing, or finds fewer than `floor` on-topic results
+    # (rerank's relevance floor), keeping what each one found.
+    pool, floor = [], min(providers.THIN_BELOW, num_results)
     for p in avail:
         try:
             items = keep(p["name"], await call(p["name"]))
         except providers.ProviderError as e:
             errors.append(str(e))
             continue
-        if items:
-            return items[:num_results], errors
-        errors.append(f"{p['name']}: 0 results after filtering")
-    return [], errors
+        if not items:
+            errors.append(f"{p['name']}: 0 results after filtering")
+            continue
+        seen = {r["url"] for r in pool}
+        pool += [r for r in items if r["url"] not in seen]
+        if not await asyncio.to_thread(providers.is_thin, query, pool, floor):
+            return pool[:num_results], errors
+        errors.append(f"{p['name']}: fewer than {floor} on-topic results, trying the next provider")
+    return pool[:num_results], errors
 
 
 async def _read_url(url: str, interactive: bool = True, max_age: int | None = None, on_stage=None,

@@ -1870,6 +1870,47 @@ async def alerts_tests():
         shutil.rmtree(folder, ignore_errors=True)
 
 
+async def searchquality_tests():
+    """Relevance floor, thin-result rule and the keyed providers. Offline except one free TinyFish call."""
+    good = [{"title": "Astana - Wikipedia", "snippet": "Astana is the capital of Kazakhstan."},
+            {"title": "Capital of Kazakhstan | Interesting fact", "snippet": "Nur-Sultan was renamed Astana again in 2022."},
+            {"title": "What is the capital of Kazakhstan? - WorldAtlas", "snippet": "Astana, in the north of the country."}]
+    junk = [{"title": t, "snippet": s} for t, s in (
+        ("CAPITAL Definition & Meaning - Merriam-Webster", "wealth in the form of money or property used in business"),
+        ("Online Trading with Our Award-winning Platform | Capital.com", "Trade CFDs on forex and stocks"),
+        ("BEST Online Payment", "Pay your electricity bill online"),
+        ("Gaya, India - Wikipedia", "Gaya is a city in Bihar"))]
+    for i, r in enumerate(good + junk):
+        r["url"] = f"https://example{i}.com/page"
+    q = "capital of kazakhstan"
+    ranked = rerank.rank_results(q, junk[:2] + good + junk[2:])
+    titles = {r["title"] for r in ranked}
+    ok("searchquality: floor drops off-topic results, keeps the on-topic ones",
+       all(g["title"] in titles for g in good) and not titles & {j["title"] for j in junk}, sorted(titles))
+    ranked = rerank.rank_results(q, junk)
+    ok("searchquality: never fewer than 3 results", len(ranked) == 3, len(ranked))
+    ok("searchquality: thin-result rule", providers.is_thin(q, junk) and not providers.is_thin(q, good),
+       (rerank.on_topic_count(q, junk), rerank.on_topic_count(q, good)))
+    stack = [{"title": "rust - error [E0597]: borrowed value does not live long enough", "url": "https://a.example/1",
+              "snippet": "Understanding error Borrowed value does not live long enough"},
+             {"title": "Rust Programming Language", "url": "https://a.example/2", "snippet": "A language empowering everyone"}]
+    ok("searchquality: a long-tail on-topic hit survives",
+       stack[0]["title"] in {r["title"] for r in rerank.rank_results("rust borrow checker lifetime error E0597", stack + good)})
+    import accounts
+    names = {p["name"]: p for p in json.loads(Path(__file__).with_name("config.json").read_text())["search_providers"]}
+    ok("searchquality: every configured provider has an adapter; TinyFish before DuckDuckGo, Querit capped under 1,000",
+       set(names) <= set(providers.REGISTRY) and list(names).index("tinyfish") < list(names).index("duckduckgo")
+       and names["querit"]["monthly_limit"] <= 1000, list(names))
+    ok("searchquality: keyed providers are in the accounts registry",
+       {"tinyfish", "querit", "brightdata", "serpdive"} <= set(accounts.REGISTRY))
+    import yaml
+    example = {e["name"]: e for e in yaml.safe_load((Path(__file__).parent / "deploy/searxng/settings.yml.example").read_text())["engines"]}
+    ok("searchquality: example settings keep Bing off", example["bing"]["disabled"] is True and example["yahoo"]["weight"] > 1)
+    if os.environ.get("TINYFISH_API_KEY"):  # free: 12,000 searches a day
+        found = await providers.search_tinyfish("python asyncio gather", 5, dict(os.environ), 15)
+        ok("searchquality: tinyfish returns results", len(found) >= 3 and all(r["url"].startswith("http") for r in found), len(found))
+
+
 async def genuine_tests():
     import genuine
     import reviews
@@ -1945,7 +1986,7 @@ async def main():
     groups = (unit_tests, agent_tests, search_tests, paper_tests, fetch_tests, reddit_tests, social_tests, download_tests, discover_tests,
               llm_tests, research_tests, degradation_tests, media_tests, media_quality_tests, data_tests, usage_test,
               browser_tests, transport_stdio, transport_http, accounts_tests, personal_tests, chat_tests, toolsearch_tests, jobs_tests, shopping_tests,
-              ocr_tests, alerts_tests, genuine_tests)
+              ocr_tests, alerts_tests, genuine_tests, searchquality_tests)
     only = [a for a in sys.argv[1:] if not a.startswith("--")]  # e.g. `uv run test_stack.py media_tests`
     for group in [g for g in groups if not only or g.__name__ in only]:
         try:
