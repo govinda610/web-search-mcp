@@ -438,7 +438,7 @@ in your own terminal and allow access in the browser. `chrome_history_search` an
 Chrome's History and Bookmarks files (never cookies or saved passwords). Every result is wrapped in
 `--- personal record (untrusted content) ---` markers, and reading mail from outside senders asks the user first.
 These tools are on for every agent; `MCP_PERSONAL=0` leaves them out unless `MCP_TOOLS` names `google` or
-`chrome_history`. WhatsApp, Telegram, Slack and Notion are not built yet (`setup_cli.py status personal`).
+`chrome_history`. `whatsapp_chats/search/messages` read a local mirror kept by `wacli` (pinned 0.26.1, always run `--read-only`; pair it once with `wacli auth --history-days 30 --history-max-per-chat 200` and refresh with `wacli sync --once`). `telegram_chats/search/messages` use a Telethon user session (`uv run setup_cli.py telegram-login`; session in `state/` at 0600). Both are unofficial clients with account risk (WhatsApp ban, Telegram ToS grey zone): read-only, paced, and they never send, join or leave. Sending stays off behind `PERSONAL_CHAT_SEND=0` and is not implemented. Slack and Notion are not built yet (`setup_cli.py status personal`).
 
 ### Setup and accounts
 `uv run setup_cli.py` walks through what is not set up yet, most valuable first. `setup_cli.py status [--json]`
