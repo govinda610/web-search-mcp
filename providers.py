@@ -139,6 +139,46 @@ async def search_jina(query: str, n: int, env: dict, timeout: int, opts=None) ->
                 for x in items[:n] if x.get("url")]
 
 
+async def search_tinyfish(query: str, n: int, env: dict, timeout: int, opts=None) -> list[dict]:
+    """TinySearch: free (12,000/day, 30/min), Google-like ranking, top 10 per call."""
+    key = env.get("TINYFISH_API_KEY")
+    if not key:
+        raise ProviderError("TINYFISH_API_KEY missing")
+    async with httpx.AsyncClient(timeout=timeout) as c:
+        r = await c.get("https://api.search.tinyfish.ai", params={"query": query}, headers={"X-API-Key": key})
+        r.raise_for_status()
+    return [{"title": x.get("title", ""), "url": x.get("url", ""), "snippet": (x.get("snippet") or "")[:300]}
+            for x in r.json().get("results", [])[:n] if x.get("url")]
+
+
+async def search_querit(query: str, n: int, env: dict, timeout: int, opts=None) -> list[dict]:
+    """Querit: own index, 1,000 free searches a month, at most 10 results per call on the free plan."""
+    key = env.get("QUERIT_API_KEY")
+    if not key:
+        raise ProviderError("QUERIT_API_KEY missing")
+    async with httpx.AsyncClient(timeout=timeout) as c:
+        r = await c.post("https://api.querit.ai/v1/search", headers={"Authorization": f"Bearer {key}"},
+                         json={"query": query, "count": min(n, 10)})
+        r.raise_for_status()
+    data = r.json()
+    if data.get("error_code") not in (None, 200):
+        raise ProviderError(f"querit: {data.get('error_msg') or data.get('error_code')}")
+    return [{"title": x.get("title", ""), "url": x.get("url", ""), "snippet": (x.get("snippet") or "")[:300],
+             "published": (x.get("page_age") or "")[:10]}
+            for x in (data.get("results") or {}).get("result", [])[:n] if x.get("url")]
+
+
+THIN_BELOW = 3  # fewer on-topic results than this and the next provider gets a turn
+
+
+def is_thin(query: str, items: list[dict], wanted: int = THIN_BELOW) -> bool:
+    """True when fewer than `wanted` of the results are on-topic for the query (cross-encoder, see
+    rerank.RESULT_FLOOR). Blocking CPU work: call it through asyncio.to_thread. False when the model is unavailable."""
+    import rerank
+    hits = rerank.on_topic_count(query, items)
+    return hits is not None and hits < wanted
+
+
 # name -> async fn(query, n, env, timeout) -> list[dict]
 REGISTRY = {
     "searxng": search_searxng,
@@ -147,4 +187,6 @@ REGISTRY = {
     "exa": search_exa,
     "firecrawl": search_firecrawl,
     "jina": search_jina,
+    "tinyfish": search_tinyfish,
+    "querit": search_querit,
 }

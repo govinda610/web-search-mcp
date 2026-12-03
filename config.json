@@ -1,7 +1,9 @@
 {
   "search_providers": [
     {"name": "searxng",    "enabled": true, "monthly_limit": null, "note": "self-hosted, unlimited"},
+    {"name": "tinyfish",   "enabled": true, "monthly_limit": 20000, "note": "free, Google-like; plan allows 12,000/day, 30/min"},
     {"name": "duckduckgo", "enabled": true, "monthly_limit": null, "note": "keyless html endpoint"},
+    {"name": "querit",     "enabled": true, "monthly_limit": 900, "note": "free plan 1,000/month, own index"},
     {"name": "exa",        "enabled": true, "monthly_limit": 1000, "note": "quality results"},
     {"name": "tavily",     "enabled": true, "monthly_limit": 1000, "note": "resets 1st monthly"},
     {"name": "firecrawl",  "enabled": true, "monthly_limit": 1000, "note": "credits, renew 23rd"},
