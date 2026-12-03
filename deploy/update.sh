@@ -31,3 +31,12 @@ if [ "$before" != "$after" ]; then
     launchctl kickstart -k "gui/$(id -u)/$LABEL" && log "restarted $LABEL"
   fi
 fi
+
+# Smoke-test every tool against the live sources (imports the code on disk, no server restart). A failed
+# case becomes a health alert in the alerts queue (alerts(action="list")); the table is in
+# state/capability-latest.json. Run by hand with: uv run capability.py [--fast]
+if out=$(uv run --quiet capability.py --fast --alert 2>&1); then
+  log "$(printf '%s\n' "$out" | tail -n 1)"
+else
+  log "capability: FAILED. $(printf '%s\n' "$out" | tail -n 1)"
+fi
