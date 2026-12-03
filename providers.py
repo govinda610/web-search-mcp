@@ -11,6 +11,14 @@ class ProviderError(Exception):
     pass
 
 
+class Results(list):
+    """A provider's results plus what else the engine said: related searches, spelling corrections,
+    direct answers (SearXNG only)."""
+    def __init__(self, items=()):
+        super().__init__(items)
+        self.extras: dict = {}
+
+
 async def search_searxng(query: str, n: int, env: dict, timeout: int, opts=None) -> list[dict]:
     base = env.get("SEARXNG_URL", "").rstrip("/")
     if not base:
@@ -27,11 +35,16 @@ async def search_searxng(query: str, n: int, env: dict, timeout: int, opts=None)
     if not data.get("results") and data.get("unresponsive_engines"):
         down = ", ".join(f"{e} ({why})" for e, why in data["unresponsive_engines"])
         raise ProviderError(f"searxng: no results, upstream engines down: {down}")
-    return [{"title": x.get("title", ""), "url": x.get("url", ""),
-             "snippet": (x.get("content") or "")[:300], "published": (x.get("publishedDate") or "")[:10],
-             **({"img_src": x["img_src"], "thumbnail": x.get("thumbnail_src", "")}
-                if x.get("img_src") else {})}
-            for x in data.get("results", [])[:n]]
+    out = Results({"title": x.get("title", ""), "url": x.get("url", ""),
+                   "snippet": (x.get("content") or "")[:300], "published": (x.get("publishedDate") or "")[:10],
+                   **({"img_src": x["img_src"], "thumbnail": x.get("thumbnail_src", "")}
+                      if x.get("img_src") else {})}
+                  for x in data.get("results", [])[:n])
+    answers = [a.get("answer", "") if isinstance(a, dict) else str(a) for a in data.get("answers") or []]
+    out.extras = {"suggestions": [s for s in data.get("suggestions") or [] if isinstance(s, str)],
+                  "corrections": [c for c in data.get("corrections") or [] if isinstance(c, str)],
+                  "answers": [a for a in answers if a]}
+    return out
 
 
 async def search_duckduckgo(query: str, n: int, env: dict, timeout: int, opts=None) -> list[dict]:

@@ -1,9 +1,9 @@
 """web-search MCP server — self-owned search/fetch stack (MCP SDK v2).
 
-Tools: web_search, news_search, image_search, knowledge_search, paper_search, paper_fetch,
-fetch_page, fetch_pages, site_map, crawl_site, page_history, page_watch, youtube_transcript,
-social_fetch, live_data, deep_research, media_search, book_download, media_download,
-release_watch, server_status.
+Tools: web_search, similar_pages, news_search, image_search, knowledge_search, paper_search,
+paper_fetch, fetch_page, fetch_pages, site_map, crawl_site, page_history, page_watch,
+youtube_transcript, podcast_transcript, social_fetch, live_data, reviews, deep_research,
+media_search, book_download, media_download, release_watch, server_status.
 Run: uv run server.py (stdio) | MCP_TRANSPORT=http uv run server.py (shared HTTP instance)
 """
 import asyncio
@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+from contextvars import ContextVar
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
@@ -23,6 +24,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field, ValidationError
 
+import chrome
 import crawl
 import datasets
 import discover
@@ -41,6 +43,7 @@ import quality
 import quota
 import rerank
 import research
+import reviews as reviews_mod
 import similar
 import social
 import sources
@@ -63,8 +66,8 @@ TOOL_GROUPS = {  # MCP_TOOLS picks from these; server_status is always on
     "read": ["fetch_page", "fetch_pages", "site_map", "crawl_site", "page_history", "page_watch"],
     "papers": ["paper_search", "paper_fetch"],
     "research": ["deep_research"],
-    "social": ["social_fetch", "youtube_transcript"],
-    "live": ["live_data"],
+    "social": ["social_fetch", "youtube_transcript", "podcast_transcript"],
+    "live": ["live_data", "reviews"],
     "images": ["image_search"],
     "media": ["media_search", "book_download", "media_download", "release_watch"],
     "lite": ["web_search", "news_search", "fetch_page", "knowledge_search", "live_data", "paper_search"],  # no side effects
@@ -102,10 +105,13 @@ def _without_disabled(text: str) -> str:
 INSTRUCTIONS = """Local, keyless web research tools. Which to use:
 - a question or topic -> web_search; recent events -> news_search; many sources and a cited report -> deep_research
 - facts, code, dev Q&A, ML papers/models, packages, trials, drugs, case law -> knowledge_search
-- a stock, exchange rate, crypto, weather, economic indicator, place or SEC filing -> live_data
+- a stock, exchange rate, crypto, weather (or its alerts), economic indicator, place, SEC filing, flight,
+  sports score, Spotify link or Twitch channel -> live_data
+- ratings and reviews of a product, place, film/TV, book, game, app or employer -> reviews
 - a URL (or several: urls=) -> fetch_page; pages like a URL -> similar_pages
 - a site's pages -> site_map; many pages of one site -> crawl_site; saved snapshots of a page -> page_history
-- YouTube text -> youtube_transcript; Reddit, X, Bluesky, Telegram, Instagram -> social_fetch
+- YouTube text/comments -> youtube_transcript; podcast text -> podcast_transcript
+- Reddit, X, Bluesky, Mastodon, Telegram, Instagram, LinkedIn, Facebook, Threads, TikTok, Quora, Discord -> social_fetch
 - research papers -> paper_search, then paper_fetch; pictures -> image_search
 - books, comics, film, TV, anime, games, music, subtitles -> media_search; then book_download or media_download
 - tell me when a page changes -> page_watch; when a good release appears -> release_watch
@@ -201,8 +207,15 @@ async def _search_one(name: str, query: str, n: int, opts=None) -> list[dict]:
         raise providers.ProviderError(f"{name}: {str(e) or repr(e)}") from e  # timeouts have an empty str()
     health.record(name, True)
     quota.record(name)
+    sink = _extras_sink.get()
+    if sink is not None:
+        for key, values in getattr(results, "extras", {}).items():
+            sink.setdefault(key, []).extend(v for v in values if v not in sink.get(key, []))
     return results
 
+
+# web_search collects SearXNG's related searches, corrections and direct answers here, per request.
+_extras_sink: ContextVar[dict | None] = ContextVar("extras_sink", default=None)
 
 _RECENCY_DAYS = {"day": 1, "week": 7, "month": 31, "year": 366}
 _RECENCY_PROVIDERS = {"searxng", "tavily", "exa", "firecrawl", "duckduckgo"}
@@ -398,6 +411,8 @@ async def _read_url(url: str, interactive: bool = True, max_age: int | None = No
     if social.is_social(url):
         try:
             return "social", await social.read(url)
+        except chrome.LoginRequired as e:
+            raise ToolError(str(e)) from e
         except Exception:  # noqa: BLE001 - e.g. Instagram's rate limit: the page fetcher may still work
             pass
     via, text = await fetch.fetch_text(url, TIMEOUT, max_age=max_age, interactive=interactive,
@@ -457,6 +472,8 @@ async def web_search(
     For papers use paper_search.
     For books, films, anime and games use media_search."""
     queries = [query] + [q for q in (more_queries or []) if q.strip()][:9]
+    extras: dict = {}
+    _extras_sink.set(extras)
     if filetype:
         queries = [f"{q} filetype:{filetype.strip('. ').lower()}" for q in queries]
     extra = {k: v for k, v in (("pageno", page if page > 1 else None), ("language", language or None),
@@ -482,8 +499,16 @@ async def web_search(
                                               recency, extra) for q in queries))
         tagged = [[{**r, "query": q} for r in found] for q, (found, _) in zip(queries, runs)]
         items = _interleave(tagged, pool * min(len(queries), 3))
-        items = (await asyncio.to_thread(rerank.rank_results, query, items))[:num_results * min(len(queries), 3)]
+        keep = num_results * min(len(queries), 3)
+        items = (await asyncio.to_thread(rerank.rank_results, query, items))[:None if filetype else keep]
         errors = [f"{q}: {e}" if len(queries) > 1 else e for q, (_, errs) in zip(queries, runs) for e in errs]
+    if filetype and items:  # several engines ignore the filetype: operator, so check the URLs too
+        ext = filetype.strip(". ").lower()
+        typed = [r for r in items if urlparse(r["url"]).path.lower().endswith("." + ext)
+                 or (ext == "pdf" and "/pdf/" in urlparse(r["url"]).path)]
+        if not typed:
+            errors.append(f"no result is a .{ext} file (the engines ignored filetype:); showing the rest")
+        items = (typed or items)[:num_results * min(len(queries), 3)]
     if not items:
         raise ToolError(f"No results for {query!r}.\n" + "\n".join(errors))
     if depth == "advanced":
@@ -503,6 +528,13 @@ async def web_search(
             out += f"({len(items) - n + 1} more results omitted: raise max_chars or narrow the query)\n"
             break
         out += block
+    asked = {q.strip().lower() for q in queries}
+    if fixes := [c for c in extras.get("corrections", []) if c.strip().lower() not in asked][:2]:
+        out = f"Did you mean: {' / '.join(fixes)}\n\n" + out
+    if direct := extras.get("answers", [])[:2]:
+        out = "Direct answer: " + " | ".join(_short(a, 300) for a in direct) + "\n\n" + out
+    if related := [r for r in extras.get("suggestions", []) if r.strip().lower() not in asked][:6]:
+        out += "\nRelated searches: " + " · ".join(related) + "\n"
     if errors:
         out += f"\n(note: {len(errors)} provider call(s) failed or found nothing: " + "; ".join(errors)[:400] + ")"
     return out
@@ -599,6 +631,11 @@ async def knowledge_search(
         "Which to ask. packages = npm/crates.io/Maven/Docker Hub/Go/PyPI exact name; code = source via grep.app; "
         "datagovin = India open datasets; rbi = RBI press releases; indiankanoon = Indian case law; suggest = search-box completions; "
         "openfda = drug labels; courtlistener = US case law; federalregister = US rules/notices; youtube = video search; patents needs USPTO_ODP_API_KEY; "
+        "hackernews_comments = HN comment text; stackexchange = superuser/serverfault/askubuntu/unix/math/stats/... "
+        "or \"site:xyz query\"; discourse = big public forums or \"forum.example.com query\"; github_issues = "
+        "issues/PRs (GitHub query syntax); github_releases = releases of \"owner/repo\"; lobsters; fourchan (~10 s); "
+        "medium = tag:x, @user or search; substack = \"name.substack.com words\" or search; producthunt; "
+        "devdocs = MDN + Read the Docs; podcasts = episode search (feed URL in info, then podcast_transcript). "
         "history = pages already read here, offline. Empty = wikipedia, hackernews, stackoverflow, "
         "github, openreview, huggingface_papers."))] = None,
     num_results: Annotated[int, Field(description="Results per source (1-20).", ge=1, le=20)] = 3,
@@ -608,10 +645,12 @@ async def knowledge_search(
     return await knowledge.search(query, sites or knowledge.DEFAULT, num_results)
 
 
-@mcp.tool(title="Live data: stocks, currency, crypto, weather, economy, places, SEC filings", annotations=READ_ONLY,
+@mcp.tool(title="Live data: stocks, currency, crypto, weather, economy, places, SEC filings, flights, sports, "
+                "weather alerts, Spotify, Twitch", annotations=READ_ONLY,
           structured_output=False)
 async def live_data(
-    kind: Annotated[Literal["stock", "currency", "crypto", "weather", "economy", "places", "sec_filings"],
+    kind: Annotated[Literal["stock", "currency", "crypto", "weather", "economy", "places", "sec_filings", "flights",
+                            "sports", "weather_alerts", "spotify", "twitch"],
                     Field(description="What to look up.")],
     query: Annotated[str, Field(description=(
         'stock: ticker or company ("RELIANCE.NS", "AAPL", "nvidia", "reliance NSE", "nifty 50"; .NS = NSE, .BO = BSE). '
@@ -621,11 +660,19 @@ async def live_data(
         '(monthly), "IMF Brazil gdp growth" (with forecasts), "OECD Japan inflation", "Eurostat Germany unemployment", '
         '"fred fed funds rate" or a FRED series id ("UNRATE"). '
         'places: a place ("Kreuzberg, Berlin") or "<what> near <place>" ("cafe near Koramangala, Bangalore"). '
-        'sec_filings: US ticker or company, optionally with a form: "AAPL 10-K", "tesla 8-K".'))],
+        'sec_filings: US ticker or company, optionally with a form: "AAPL 10-K", "tesla 8-K". '
+        'flights: "BLR to DEL 2026-12-20", "Bangalore to Goa next friday" (optional "return 2026-12-27", "2 adults"; '
+        'prices INR), or a flight number for live status ("6E 2131", "AI101 status"). '
+        'sports: cricket ("IPL", "india vs australia", "today", "IPL table"), football ("premier league table", '
+        '"champions league fixtures"), "nba scores", "nfl", "f1 standings". '
+        'weather_alerts: a place; active warnings (US NWS, India IMD, Europe MeteoAlarm). '
+        'spotify: a Spotify URL (track/album/playlist/artist/show/episode) or a search ("track bohemian rhapsody"). '
+        'twitch: a channel ("lck", "xqc videos", "lck clips") or a game ("top streams just chatting").'))],
 ) -> str:
     """Current numbers from keyless public APIs: stock quote, exchange rate, crypto price,
     weather and 4-day forecast, economic indicators (World Bank, MoSPI, IMF, OECD, Eurostat, FRED), places,
-    and a US company's recent SEC filings with headline financials."""
+    a US company's recent SEC filings with headline financials, flight options and status (Google Flights,
+    Flightradar24), sports scores/fixtures/tables, weather warnings, Spotify items and Twitch streams."""
     try:
         if kind == "places":
             what, _, near = query.partition(" near ")
@@ -637,6 +684,25 @@ async def live_data(
         return await live.KINDS[kind](query)
     except Exception as e:  # noqa: BLE001
         raise ToolError(f"{kind} lookup failed for {query!r}: {e}") from e
+
+
+@mcp.tool(title="Ratings and reviews", annotations=READ_ONLY, structured_output=False)
+async def reviews(
+    kind: Annotated[Literal["product", "place", "film", "tv", "book", "game", "app", "employer"], Field(description=(
+        "product: Amazon.in, Amazon.com, Flipkart. place: Google Maps, TripAdvisor, Yelp, OpenStreetMap (put the "
+        "city in the query). film/tv: IMDb, Rotten Tomatoes, Letterboxd. book: Goodreads. game: Steam. "
+        "app: App Store, Google Play. employer: Glassdoor, AmbitionBox."))],
+    query: Annotated[str, Field(description='The name: "sony wh-1000xm5", "Toit Bangalore", "Dune Part Two", "Infosys".')],
+    num_results: Annotated[int, Field(description="Review excerpts per source (1-4).", ge=1, le=4)] = 3,
+) -> str:
+    """Ratings, counts and a few review excerpts labelled positive/negative from several review sites at
+    once. A source that found something else says "no matching result". If the first line is
+    "LOGIN NEEDED: ...", ask the user to log in in the agent Chrome, then call again; the other sources'
+    results in the same answer are still valid."""
+    try:
+        return await reviews_mod.search(query, kind, num_results)
+    except Exception as e:  # noqa: BLE001
+        raise ToolError(f"{kind} reviews failed for {query!r}: {e}") from e
 
 
 @mcp.tool(title="Research paper search", annotations=READ_ONLY, structured_output=False)
@@ -715,8 +781,9 @@ async def fetch_page(
         "Oldest cached copy to accept, in seconds; 0 = fetch live. Omit = up to 1 hour."), ge=0)] = None,
     method: Annotated[Literal[fetch.METHODS], Field(description=(
         "Force one way of fetching, cheapest first: plain (fast HTTP, a second or two), browser (stealth "
-        "browser, about 5-15 s and more memory), chrome (your logged-in Chrome: use it for pages behind a "
-        "login), tor (only if the site is blocked from here), archive (archive.today, then Wayback: "
+        "browser, about 5-15 s and more memory), chrome (the logged-in agent Chrome, in a background tab: "
+        "pages behind a login; if the site isn't logged in, the error says a login tab is open: ask the user "
+        "to log in there, then call again with method=\"chrome\"), tor (only if the site is blocked from here), archive (archive.today, then Wayback: "
         "paywalled or dead pages). auto tries them in turn and is the safe default."))] = "auto",
     as_of: Annotated[str, Field(description=(
         'Read the Wayback Machine copy closest to this date instead of the live page, e.g. "2019-06-01" '
@@ -825,11 +892,38 @@ async def youtube_transcript(
     lang: Annotated[str, Field(description='Preferred caption language code, e.g. "en", "hi", "de".')] = "en",
     max_chars: Annotated[int, Field(description="Characters of transcript to return per call.", ge=1000)] = 8000,
     start: Annotated[int, Field(description="Character offset to continue a long transcript from.", ge=0)] = 0,
+    comments: Annotated[int, Field(description="Also add the video's top N comments; 0 = none.", ge=0, le=100)] = 0,
 ) -> str:
     """Get a YouTube video's transcript (captions, or auto-generated), with a [m:ss] mark about
     every 30 seconds. Long transcripts are paged: the output tells you the start= for the next part."""
     try:
         text = await sources.youtube_transcript(url, lang=lang)
+    except Exception as e:  # noqa: BLE001
+        if not comments:
+            raise ToolError(f"Transcript unavailable: {e}") from e
+        text = f"(transcript unavailable: {e})"
+    out = fetch.window(text, start, max_chars)
+    if comments and start == 0:
+        try:
+            out += "\n\nTOP COMMENTS:\n" + await sources.youtube_comments(url, comments)
+        except Exception as e:  # noqa: BLE001
+            out += f"\n\n(comments unavailable: {e})"
+    return out
+
+
+@mcp.tool(title="Podcast transcript", annotations=READ_ONLY, structured_output=False)
+async def podcast_transcript(
+    feed: Annotated[str, Field(description=(
+        "The podcast's RSS feed URL (knowledge_search sites=[\"podcasts\"] gives it) or an Apple Podcasts episode URL."))],
+    episode: Annotated[str, Field(description="Words from the episode title; empty = newest episode.")] = "",
+    max_chars: Annotated[int, Field(description="Characters of transcript to return per call.", ge=1000)] = 8000,
+    start: Annotated[int, Field(description="Character offset to continue a long transcript from.", ge=0)] = 0,
+) -> str:
+    """Get a podcast episode's transcript with [m:ss] marks: the feed's own transcript when it has one,
+    otherwise the audio transcribed locally with whisper.cpp (slow: ~5 s per minute of audio, max 90 min).
+    Long transcripts are paged: the output tells you the start= for the next part."""
+    try:
+        text = await knowledge.podcast_transcript(feed, episode)
     except Exception as e:  # noqa: BLE001
         raise ToolError(f"Transcript unavailable: {e}") from e
     return fetch.window(text, start, max_chars)
@@ -874,23 +968,45 @@ async def page_history(
           structured_output=False)
 async def social_fetch(
     target: Annotated[str, Field(description=(
-        'A post or profile URL (reddit.com, x.com, twitter.com, bsky.app, t.me, instagram.com), a subreddit '
-        '("r/valheim"), or a handle: "@karpathy" is X, "@jay.bsky.team" is Bluesky.'))],
+        'A post, profile or channel URL: reddit.com, x.com, bsky.app, t.me (t.me/s/<channel>?q=word searches a '
+        'channel), instagram.com, linkedin.com, facebook.com, threads.com, tiktok.com, quora.com, pinterest.com, '
+        '<blog>.tumblr.com, any Mastodon instance (host/@user, host/tags/x, @user@host), '
+        'discord.com/channels/<server>[/<channel>]. Or a subreddit ("r/valheim"), a Reddit user ("u/spez"), a Reddit '
+        'search ("search: tokio runtime", "r/rust search: async runtime"), or a handle: "@karpathy" is X, '
+        '"@jay.bsky.team" is Bluesky.'))],
     num_results: Annotated[int, Field(description=(
         "Recent posts for a profile or subreddit, or top comments/replies on a post."), ge=1, le=100)] = 10,
-    sort: Annotated[Literal["hot", "new", "top", "best"], Field(description="Order of a subreddit feed.")] = "hot",
+    sort: Annotated[Literal["hot", "new", "top", "best"], Field(description=(
+        "Order of a subreddit feed or Reddit search (search: top/new, else relevance)."))] = "hot",
+    window: Annotated[Literal["hour", "day", "week", "month", "year", "all"], Field(description=(
+        "Time span for sort=top on Reddit."))] = "week",
 ) -> str:
-    """Read a public post with its comments, or a profile/subreddit with its recent posts, without
-    logging in. Reddit via the Arctic Shift archive and RSS; X via fxtwitter (then X's embed API); Bluesky's public API;
-    Telegram's channel preview; Instagram's web API, which rate-limits often."""
-    if re.match(r"^/?r/\w+/?$", target.strip()) or sources.classify(target) == "reddit":
+    """Read a post with its comments, a profile/subreddit with its recent posts, or a Discord channel's
+    messages. Reddit: feeds and search through the logged-in agent Chrome (real hot/top ranking), posts via
+    the Arctic Shift archive, with Chrome, RSS and Arctic as fallbacks; the first line names the route.
+    Other public routes: X via fxtwitter, Bluesky and Mastodon APIs,
+    Telegram's channel preview, Tumblr RSS, TikTok videos via yt-dlp. LinkedIn, Facebook, Quora, Discord,
+    and Instagram/Threads/TikTok profiles when public routes fail, are read in the logged-in agent Chrome.
+    If a site isn't logged in there, the error says a login tab is open: ask the user to log in, then call again."""
+    search = re.match(r"^\s*(?:r/(\w+)\s+)?search:\s*(.+)$", target, re.IGNORECASE)
+    if search:
         try:
-            return await sources.reddit_fetch(target.strip(), sort=sort, limit=num_results)
+            return await sources.reddit_search(search.group(2).strip(), search.group(1) or "",
+                                               sort if sort in ("top", "new") else "relevance", num_results)
+        except chrome.LoginRequired as e:
+            raise ToolError(str(e)) from e
+        except Exception as e:  # noqa: BLE001
+            raise ToolError(f"Reddit search failed: {e}") from e
+    if re.match(r"^/?[ru]/[\w-]+/?$", target.strip()) or sources.classify(target) == "reddit":
+        try:
+            return await sources.reddit_fetch(target.strip(), sort=sort, limit=num_results, window=window)
+        except chrome.LoginRequired as e:
+            raise ToolError(str(e)) from e
         except Exception as e:  # noqa: BLE001
             raise ToolError(f"Reddit fetch failed: {e}") from e
     try:
         return await social.read(target, min(num_results, 50))
-    except ValueError as e:
+    except (ValueError, chrome.LoginRequired) as e:
         raise ToolError(str(e)) from e
     except Exception as e:  # noqa: BLE001
         raise ToolError(f"Could not read {target}: {e}. For Instagram, try again in a few minutes "
@@ -934,17 +1050,18 @@ async def deep_research(
 async def media_search(
     query: Annotated[str, Field(description='Title, optionally with author/year, e.g. "dune frank herbert".')],
     category: Annotated[MediaCategory, Field(description=(
-        "What kind of thing; all = every source. manga includes manhwa; tv includes K-drama; torrents = "
-        "general torrent indexes; hentai = adult anime/manga torrents. For episodes query SHOW TITLE + SEASON "
+        "What kind of thing; all = every source. manga includes manhwa; tv includes K-drama; magazines = "
+        "magazine issues; software = torrents plus brew/winget/choco/F-Droid/Flathub/Snap/app-store packages; "
+        "games = Steam plus repackers and general torrent indexes; torrents = general torrent indexes; hentai = adult anime/manga torrents. For episodes query SHOW TITLE + SEASON "
         "(\"the last of us season 2\"). If zero results, try all, drop the year or use the alternate title; "
         "never invent results."))] = "all",
     num_results: Annotated[int, Field(description="Results per source.", ge=1, le=30)] = 10,
     sites: Annotated[list[MediaSite] | None, Field(description="Only ask these sources. Empty = all sources for the category.")] = None,
 ) -> str:
-    """Find books, comics, manga, anime, films, TV, games, audiobooks, music, podcasts, software
-    and subtitles across many sources. Returns what it is (format, episodes, status) and where
+    """Find books, comics, magazines, manga, anime, films, TV, games, audiobooks, music, podcasts,
+    software and subtitles across many sources. Returns what it is (format, episodes, status) and where
     to get it: torrents with magnet and seeders (media_download), books with an md5 (book_download),
-    or direct links."""
+    install commands for packages and app stores, or direct links."""
     catalog, found, notes = await media.search(query, category, num_results, sites)
     if not catalog and not found:
         return f"Nothing found. sources: {', '.join(notes)}"
@@ -1004,7 +1121,9 @@ async def book_download(
     save_dir: Annotated[str, Field(description="Folder to save into.")] = "~/Downloads/books",
 ) -> str:
     """Download a book, comic or paper by md5 and save it with its original file name.
-    Tries LibGen, then Z-Library (needs ZLIB_EMAIL/ZLIB_PASSWORD of a free account in .env)."""
+    Tries LibGen, then Z-Library (needs ZLIB_EMAIL/ZLIB_PASSWORD of a free account in .env), then Anna's
+    Archive through the agent Chrome: a free slow partner server (about a minute or more), or the members'
+    fast API first when ANNAS_SECRET_KEY is set. Every file is checked against its md5."""
     try:
         return await media.book_download(md5.strip().lower(), str(_download_dir(save_dir)))
     except ToolError:

@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import sys
 import tempfile
 import time
@@ -85,6 +86,7 @@ class FakeResponse:
 def _reset():
     shutil.rmtree(fetch.CACHE, ignore_errors=True)
     sources._rss_cache.clear()
+    sources._route_cache.clear()
     sources._rss_last_hit = 0.0
 
 
@@ -97,7 +99,7 @@ async def unit_tests():
        == server._url_key("http://youtube.com/watch?v=abc")
        and server._url_key("https://a.com/p?id=1") != server._url_key("https://a.com/p?id=2"))
     ok("logic: interleave takes each run's best first",
-       [r["url"] for r in server._interleave([[{"url": "a"}, {"url": "b"}], [{"url": "c"}]], 3)] == ["a", "c", "b"])
+       [r["url"] for r in server._interleave([[{"url": "a", "title": "A"}, {"url": "b", "title": "B"}], [{"url": "c", "title": "C"}]], 3)] == ["a", "c", "b"])
     twins = [{"url": "https://x.com/rust-async", "title": "Rust async", "snippet": "Tokio vs smol."},
              {"url": "https://x.com/rust_async", "title": "Rust  Async", "snippet": "Tokio vs smol"},
              {"url": "https://y.com/home", "title": "Home", "snippet": ""},
@@ -187,7 +189,9 @@ async def search_tests():
     ok("search: exclude_domains", "reddit.com" not in r, r[:60])
     r = await server.web_search("attention is all you need", 5, filetype="pdf")
     urls = [line.strip() for line in r.splitlines() if line.startswith("  http")]
-    ok("search: filetype", urls and sum(".pdf" in u or "/pdf/" in u for u in urls) >= len(urls) // 2, urls[:2])
+    pdfs = sum(".pdf" in u.lower() or "/pdf/" in u for u in urls)
+    # either the results are PDFs, or the output says none were (some engines ignore filetype:)
+    ok("search: filetype", urls and (pdfs == len(urls) or (pdfs == 0 and "no result is a .pdf file" in r)), urls[:2])
     p1 = await server.web_search("valheim seeds", 5)
     p2 = await server.web_search("valheim seeds", 5, page=2)
     ok("search: page 2 differs", p2 != p1 and p2.startswith("1. "), p2[:50])
@@ -284,8 +288,8 @@ async def fetch_tests():
        and not any(fetch._is_unsafe_ip(ip(a)) for a in ("8.8.8.8", "2606:4700::1")))
     r = await outcome(fetch.check_url("http://100.64.1.1/"))
     ok("security: check_url blocks CGNAT", r.startswith("FetchError"), r)
-    r = await outcome(fetch.get_checked("https://httpbin.org/redirect-to?url=http://169.254.169.254/", timeout=15))
-    ok("security: redirect to metadata IP blocked", r.startswith("FetchError"), r[:80])
+    r = await outcome(fetch.get_checked("https://postman-echo.com/redirect-to?url=http://169.254.169.254/", timeout=15))
+    ok("security: redirect to metadata IP blocked", str(r).startswith("FetchError"), str(r)[:80])
     ok("security: gzip bomb capped", crawl._gunzip(gzip.compress(b"a" * (60 * 1024 * 1024))) is None
        and crawl._gunzip(gzip.compress(b"abc")) == b"abc")
     ok("fetch: jina failure banners detected",
@@ -309,7 +313,10 @@ async def fetch_tests():
     r = await server.fetch_page("https://example.com", max_age=0, method="plain")
     ok("fetch: max_age=0 + method=plain fetch live", r.startswith("(via curl_cffi)"), r[:40])
     r = await outcome(fetch.fetch("https://example.com", method="chrome"))
-    ok("fetch: method=chrome without CDP fails clearly", "CHROME_CDP_URL" in r or r.startswith("Page("), r[:80])
+    if os.environ.get("CHROME_CDP_URL"):
+        ok("fetch: method=chrome reads through the agent Chrome", getattr(r, "via", "") == "chrome_cdp", str(r)[:80])
+    else:
+        ok("fetch: method=chrome without CDP fails clearly", "CHROME_CDP_URL" in str(r), str(r)[:80])
     r = await outcome(server.fetch_page("https://en.wikipedia.org/wiki/Paywall", max_chars=300, method="archive"))
     ok("fetch: method=archive (or clear outage)", "(via archive.today)" in r or "(via wayback" in r
        or "no archived copy" in r, r[:80])
@@ -318,7 +325,8 @@ async def fetch_tests():
        and not fetch.is_paywalled("subscribe to continue reading. " + "word " * 400))
     ok("index: FTS operators in queries are plain words",
        all(isinstance(index.search(q), list) for q in ('a" OR 1=1--', "AND OR NOT *", '"x', "site:x", "", "()")))
-    r = await server.knowledge_search("example domain", sites=["history"])
+    # the index grows with every page read, so ask for example.com's own wording
+    r = await server.knowledge_search("documentation examples without needing permission", sites=["history"], num_results=5)
     ok("index: history finds a page read earlier", "== history ==" in r and "example.com" in r, r[:80])
     r = await server.web_search("rust async runtimes", 5, similar_to="https://tokio.rs/")
     ok("search: similar_to finds other sites", r.startswith("1. ") and "tokio.rs/" not in r, r[:80])
@@ -328,12 +336,16 @@ async def fetch_tests():
 
 async def reddit_tests():
     r1 = await sources.reddit_fetch("r/valheim", limit=2)
-    ok("reddit: subreddit RSS feed", r1.startswith("- "), r1[:50])
+    ok("reddit: subreddit feed", r1.startswith("(via") and "\n- " in r1, r1[:60])
     t = time.time()
     r2 = await sources.reddit_fetch("r/valheim", limit=2)
     ok("reddit: second call cached", r2 == r1 and time.time() - t < 1.0, f"{time.time()-t:.2f}s")
     r3 = await server.social_fetch("r/valheim", 2)
     ok("reddit: social_fetch routes subreddits", r3 == r1, r3[:50])
+    r4 = await server.social_fetch("r/rust search: tokio runtime", 3)
+    ok("reddit: search in a subreddit", r4.startswith("(via") and "\n- " in r4, r4[:60])
+    r5 = await server.knowledge.SOURCES["reddit"]("r/rust async runtime", 3)
+    ok("reddit: knowledge source", len(r5) >= 1 and "reddit.com" in r5[0]["url"], str(r5[:1])[:80])
 
 
 async def download_tests():
@@ -368,7 +380,7 @@ async def social_tests():
             ok(f"social: {target}", want in r, r[:80])
         except ToolError as e:
             ok(f"social: {target}", False, e)
-    ok("social: unknown site is a clear error", "not an X, Bluesky" in await err(server.social_fetch("https://example.com/a")))
+    ok("social: unknown site is a clear error", "not a supported social" in await err(server.social_fetch("https://example.com/a")))
 
 
 async def discover_tests():
@@ -863,9 +875,11 @@ async def transport_stdio():
             tools = (await s.list_tools()).tools
             names = sorted(t.name for t in tools)
             schema = next(t for t in tools if t.name == "web_search").input_schema["properties"]
-            ok("transport: choices exposed as enums", schema["strategy"].get("enum") == ["fallback", "merge", "exhaustive"]
-               and all("description" in v for v in schema.values()), schema["strategy"])
-            ok("transport: stdio 21 tools", len(names) == 21, str(names))
+            ok("transport: choices exposed as enums", schema["recency"].get("enum") == ["any", "day", "week", "month", "year"]
+               and all("description" in v for v in schema.values()), schema["recency"])
+            ok("transport: hidden params not advertised", not set(server.HIDDEN_PARAMS["web_search"]) & set(schema))
+            expected = sorted(server.ALL_TOOLS - server.HIDDEN_TOOLS)
+            ok(f"transport: stdio lists all {len(expected)} tools", names == expected, str(set(names) ^ set(expected)))
             ok("transport: no redundant output schemas", not any(t.output_schema for t in tools))
             res = await s.call_tool("server_status", {})
             ok("transport: stdio call works", "provider" in res.content[0].text and not res.structured_content)
@@ -880,8 +894,8 @@ async def transport_stdio():
         async with ClientSession(rw, ww) as s:
             init = await s.initialize()
             names = sorted(t.name for t in (await s.list_tools()).tools)
-            ok("transport: MCP_TOOLS picks the tools", names == ["fetch_page", "knowledge_search", "news_search",
-                                                                  "server_status", "web_search"], str(names))
+            want = sorted(set(server.TOOL_GROUPS["search"]) | {"fetch_page", "server_status"})
+            ok("transport: MCP_TOOLS picks the tools", names == want, str(names))
             text = init.instructions + str([t.description for t in (await s.list_tools()).tools])
             ok("transport: no mention of tools turned off", not re.search(r"\b(media_search|paper_search|fetch_pages)\b", text),
                text[:200])
@@ -889,7 +903,11 @@ async def transport_stdio():
 
 async def transport_http():
     import subprocess
-    env = dict(os.environ, MCP_TRANSPORT="http", MCP_PORT="8766")
+    with socket.socket() as sock:  # a free port: fixed ones collide with other local servers
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    base = f"http://127.0.0.1:{port}"
+    env = dict(os.environ, MCP_TRANSPORT="http", MCP_PORT=str(port))
     proc = subprocess.Popen([sys.executable, "server.py"], env=env,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
@@ -897,26 +915,26 @@ async def transport_http():
         h = {"Content-Type": "application/json",
              "Accept": "application/json, text/event-stream"}
         async with httpx.AsyncClient(timeout=10) as c:
-            r = await c.post("http://127.0.0.1:8766/mcp", headers=h, json={
+            r = await c.post(f"{base}/mcp", headers=h, json={
                 "jsonrpc": "2.0", "id": 1, "method": "initialize",
                 "params": {"protocolVersion": "2025-06-18", "capabilities": {},
                            "clientInfo": {"name": "test", "version": "1"}}})
             ok("transport: http initialize", r.status_code == 200 and "result" in r.text,
                r.text[:60])
-            r = await c.post("http://127.0.0.1:8766/mcp", headers={**h, "Host": "evil.example"}, json={
+            r = await c.post(f"{base}/mcp", headers={**h, "Host": "evil.example"}, json={
                 "jsonrpc": "2.0", "id": 1, "method": "ping"})
             ok("transport: http rejects foreign Host (DNS rebinding)", r.status_code in (400, 403, 421), r.status_code)
 
             ui_h = {"X-Requested-With": "web-search-ui"}
-            r = await c.get("http://127.0.0.1:8766/")
+            r = await c.get(f"{base}/")
             ok("ui: page served", r.status_code == 200 and "<title>web-search</title>" in r.text, r.status_code)
-            r = await c.get("http://127.0.0.1:8766/", headers={"Host": "evil.example"})
+            r = await c.get(f"{base}/", headers={"Host": "evil.example"})
             ok("ui: page rejects foreign Host", r.status_code == 403, r.status_code)
-            r = await c.get("http://127.0.0.1:8766/ui/api/sources")
+            r = await c.get(f"{base}/ui/api/sources")
             ok("ui: api needs the page's header (no cross-site calls)", r.status_code == 403, r.status_code)
-            r = await c.get("http://127.0.0.1:8766/ui/api/sources", headers=ui_h)
+            r = await c.get(f"{base}/ui/api/sources", headers=ui_h)
             ok("ui: sources lists every tab", {"searxng", "papers", "knowledge", "media"} <= set(r.json()), list(r.json()))
-            r = await c.get("http://127.0.0.1:8766/ui/api/search", headers=ui_h, timeout=60,
+            r = await c.get(f"{base}/ui/api/search", headers=ui_h, timeout=60,
                             params={"tab": "knowledge", "q": "tokio", "sources": "wikipedia,github"})
             events = [json.loads(line) for line in r.text.splitlines()]
             panels = {e["name"]: e for e in events if e["type"] == "source"}
@@ -929,8 +947,11 @@ async def transport_http():
 
 async def main():
     _reset()
-    for group in (unit_tests, search_tests, paper_tests, fetch_tests, reddit_tests, social_tests, download_tests, discover_tests,
-                  llm_tests, research_tests, degradation_tests, media_tests, media_quality_tests, data_tests, usage_test, transport_stdio, transport_http):
+    groups = (unit_tests, search_tests, paper_tests, fetch_tests, reddit_tests, social_tests, download_tests, discover_tests,
+              llm_tests, research_tests, degradation_tests, media_tests, media_quality_tests, data_tests, usage_test,
+              transport_stdio, transport_http)
+    only = [a for a in sys.argv[1:] if not a.startswith("--")]  # e.g. `uv run test_stack.py media_tests`
+    for group in [g for g in groups if not only or g.__name__ in only]:
         try:
             await group()
         except Exception as e:  # noqa: BLE001 - one broken group shouldn't hide the others
@@ -943,4 +964,5 @@ async def main():
     sys.exit(0 if n_ok == len(RESULTS) else 1)
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())
