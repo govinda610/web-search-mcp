@@ -125,6 +125,19 @@ def _keys() -> None:
         "Free monthly quota", "https://app.tavily.com/", cost="freemium", env_vars=["TAVILY_API_KEY"], value=2)
     reg("firecrawl", "keys", "Firecrawl key", "Fetch/crawl fallback for hard pages", "Free tier",
         "https://www.firecrawl.dev/app/api-keys", cost="freemium", env_vars=["FIRECRAWL_API_KEY"], value=2)
+    reg("tinyfish", "keys", "TinyFish key", "Free Google-like search provider in web_search (12,000 requests/day, 30/min)",
+        "Free sign-up, no card: agent.tinyfish.ai, then API keys", "https://agent.tinyfish.ai/api-keys",
+        env_vars=["TINYFISH_API_KEY"], check="tinyfish", value=7)
+    reg("querit", "keys", "Querit key", "Independent-index search provider in web_search (1,000 free searches a month)",
+        "Free account, no card: querit.ai dashboard, then API keys", "https://www.querit.ai/en/dashboard/home",
+        cost="freemium", env_vars=["QUERIT_API_KEY"], value=4)
+    reg("brightdata", "keys", "Bright Data key", "Google results through the SERP API (5,000 free credits a month shared "
+        "across products; not used by web_search until a SERP zone is set up)",
+        "Account, then Settings > API keys; create a SERP API zone under Web Access", "https://brightdata.com/cp/setting/users",
+        cost="freemium", env_vars=["BRIGHTDATA_API_KEY"], check="brightdata", value=3)
+    reg("serpdive", "keys", "SERPdive key", "AI search API (krill model free under fair use); api.serpdive.com does not "
+        "resolve in DNS as of 2026-12, so it is not wired into web_search", "Sign up at serpdive.com, dashboard keys",
+        "https://serpdive.com/dashboard/keys", cost="freemium", env_vars=["SERPDIVE_API_KEY"], value=1)
     reg("fred", "keys", "FRED key", "live_data economy can search FRED series by name",
         "Free account, request an API key", "https://fredaccount.stlouisfed.org/apikeys",
         env_vars=["FRED_API_KEY"], check="fred", value=3)
@@ -334,6 +347,25 @@ async def _fred(s, deep):
     return "series lookup ok"
 
 
+async def _tinyfish(s, deep):
+    r = await _call("GET", "https://api.search.tinyfish.ai", params={"query": "test"},
+                    headers={"X-API-Key": env("TINYFISH_API_KEY")})  # search is free, so a real call costs nothing
+    if r.status_code == 429:
+        return "key accepted, currently rate limited"
+    _need_ok(r)
+    return "search ok (free)"
+
+
+async def _brightdata(s, deep):
+    r = await _call("GET", "https://api.brightdata.com/zone/get_active_zones",  # lists zones, uses no credits
+                    headers={"Authorization": f"Bearer {env('BRIGHTDATA_API_KEY')}"})
+    if r.status_code == 401:
+        raise RuntimeError("key rejected or expired (HTTP 401)")
+    _need_ok(r)
+    zones = [z.get("name", "") for z in r.json() if isinstance(z, dict)]
+    return f"key ok, {len(zones)} zone(s)" + ("" if any(z.startswith("serp") for z in zones) else ", no SERP zone yet")
+
+
 async def _core(s, deep):
     _need_ok(await _call("GET", "https://api.core.ac.uk/v3/search/works", params={"q": "test", "limit": 1},
                          headers={"Authorization": f"Bearer {env('CORE_API_KEY')}"}))
@@ -498,7 +530,7 @@ async def _llm_provider(s, deep):
     return "configured in pi (no call made, to save quota)"
 
 
-CHECKS = {"github": _github, "stackexchange": _stackexchange, "courtlistener": _courtlistener, "fred": _fred,
+CHECKS = {"tinyfish": _tinyfish, "brightdata": _brightdata, "github": _github, "stackexchange": _stackexchange, "courtlistener": _courtlistener, "fred": _fred,
           "core": _core, "semanticscholar": _semanticscholar, "openalex": _openalex, "producthunt": _producthunt,
           "amadeus": _amadeus, "spotify": _spotify, "twitch": _twitch, "yelp": _yelp, "prowlarr": _prowlarr,
           "jackett": _jackett, "zlibrary": _zlibrary, "annas": _annas, "searxng": _searxng, "crawl4ai": _crawl4ai,

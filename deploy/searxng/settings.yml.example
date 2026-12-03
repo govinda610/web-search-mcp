@@ -10,23 +10,29 @@ search:
 engines:
   # Defaults leave only DuckDuckGo/Brave active for general search; more upstreams = no single point of failure.
   - name: google
-    disabled: false
+    disabled: true   # blocked from many home IPs (access denied); enable to try
   - name: bing
+    disabled: true   # junk without cc=us (SearXNG drops it); see the audit notes in settings.yml
+  - name: google cse
     disabled: false
+    weight: 1.5   # audit 2026-12: on-topic Google results without a key; rate limited now and then
   - name: yahoo
     disabled: false
+    weight: 1.5   # cleanest general source in the 2026-12 audit
   - name: mojeek
     disabled: false
     inactive: false
   # Checked 2026-09: these answer without a key or captcha. qwant (captcha), 1337x (Cloudflare),
   # startpage (proof-of-work captcha) and marginalia (needs a key) don't.
   - name: yep
-    disabled: false
+    disabled: true   # HTTP error from home IPs
   - name: mwmbl
     disabled: false
+    weight: 0.5   # independent index; off-topic results are common
   - name: crossref
     disabled: false
   - name: openalex
     disabled: false
   - name: openlibrary
     disabled: false
+    weight: 0.5

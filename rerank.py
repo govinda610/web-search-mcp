@@ -193,11 +193,34 @@ def best_passages_scored(text: str, query: str, limit: int = 1500) -> tuple[str,
     return "\n\n".join(picked)[:limit], (ranked[0][0] if _model is not None else None)
 
 
+RESULT_FLOOR = -9.0  # cross-encoder logit of a result's title+snippet: -10.5 to -11.5 for unrelated pages (Bing's junk), +5 or more for a match; -9 kept 9 of 10 hand-labelled on-topic hits and dropped 36% of the junk in the hardest band
+MIN_KEPT = 3
+
+
+def _above_floor(order: list[int], score_of: dict[int, float]) -> list[int]:
+    """order without the clearly off-topic results; never fewer than MIN_KEPT (the best-scoring dropped ones come back)."""
+    kept = [i for i in order if score_of[i] >= RESULT_FLOOR]
+    if len(kept) < MIN_KEPT:
+        best_dropped = sorted((i for i in order if i not in kept), key=lambda i: -score_of[i])[:MIN_KEPT - len(kept)]
+        kept = [i for i in order if i in kept or i in best_dropped]
+    return kept
+
+
+def on_topic_count(query: str, results: list[dict]) -> int | None:
+    """How many search results clear RESULT_FLOOR for query; None when the cross-encoder is unavailable.
+    Scores are cached, so rank_results on the same results costs nothing extra."""
+    model = _load_model()
+    if model is None or not query.isascii():
+        return None
+    texts = [f"{r['title']}. {r.get('snippet', '')}"[:800] for r in results]
+    return sum(s >= RESULT_FLOOR for s in _run(model, query, texts)) if texts else 0
+
+
 def rank_results(query: str, results: list[dict], top: int = 25, genuine_mode: str = "") -> list[dict]:
     """Order search results by relevance: BM25 over title+snippet fused (reciprocal rank) with the
     engines' own order picks the `top` candidates; the cross-encoder then scores those (text cut to
     about 256 tokens) and its order is fused with the engines' once more, so a clear mismatch drops
-    but a good engine ranking is not thrown away. genuine.apply then labels each result and (when on) moves
+    but a good engine ranking is not thrown away. Results scoring below RESULT_FLOOR are removed (never below MIN_KEPT). genuine.apply then labels each result and (when on) moves
     marketing/farm pages down and first-hand/community pages up by at most GENUINE_SHIFT ranks."""
     if len(results) < 2:
         return genuine.apply(query, results, genuine_mode)
@@ -210,5 +233,8 @@ def rank_results(query: str, results: list[dict], top: int = 25, genuine_mode: s
         return genuine.apply(query, [results[i] for i in shortlist], genuine_mode)
     scores = _run(model, query, [texts[i] for i in shortlist])
     by_ce = {i: rank for rank, (_, i) in enumerate(sorted(zip(scores, shortlist), key=lambda x: -x[0]))}
-    fused = [results[i] for i in sorted(shortlist, key=lambda i: -(1 / (60 + i) + 1 / (60 + by_ce[i])))]
+    order = sorted(shortlist, key=lambda i: -(1 / (60 + i) + 1 / (60 + by_ce[i])))
+    if query.isascii():  # the English cross-encoder scores other scripts as off-topic
+        order = _above_floor(order, dict(zip(shortlist, scores)))
+    fused = [results[i] for i in order]
     return genuine.apply(query, fused, genuine_mode)  # GENUINE_RANKING: label, or also nudge hype/farm pages down a bounded number of ranks
