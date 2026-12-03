@@ -1,8 +1,12 @@
 """Search provider adapters. Each returns list[{title,url,snippet}] or raises ProviderError."""
+import asyncio
+import html
 import re
 import urllib.parse
 
 import httpx
+
+from store import trim
 
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
@@ -17,6 +21,61 @@ class Results(list):
     def __init__(self, items=()):
         super().__init__(items)
         self.extras: dict = {}
+
+
+BRAVE_GO = re.compile(r"^/go/v1/[\w-]{40,}$")
+BRAVE_TARGET = re.compile(r'<a href="(https?://[^"]+)"[^>]*class="button kind--filled')  # "Continue to this site"
+BRAVE_RESOLVE_MAX = 6  # links resolved per search; each costs one request to search.brave.com
+_brave_cache: dict[str, str | None] = {}
+_brave_gate = asyncio.Semaphore(3)
+
+
+def _title_key(title: str) -> str:
+    return re.sub(r"\W+", "", title.lower())[:60]
+
+
+async def _brave_target(path: str, timeout: int) -> str | None:
+    """Brave Search cloaks result links as /go/v1/<token> (decoded in the page by WebAssembly). Its own
+    "Continue to this site" page, served for a token opened directly, carries the real address."""
+    if path in _brave_cache:
+        return _brave_cache[path]
+    from curl_cffi import (
+        AsyncSession,  # the Chrome TLS fingerprint; a plain client gets a 403
+    )
+
+    target = None
+    try:
+        async with _brave_gate, AsyncSession(impersonate="chrome") as s:
+            r = await s.get(f"https://search.brave.com{path}", timeout=min(timeout, 8))
+        if r.status_code == 200:
+            m = BRAVE_TARGET.search(r.text)
+            links = [m.group(1)] if m else re.findall(r'href="(https?://[^"]+)"', r.text)
+            target = next((html.unescape(u) for u in links
+                           if not (urllib.parse.urlsplit(u).hostname or "").endswith("brave.com")), None)
+    except Exception:  # noqa: BLE001 - an unresolved link is dropped, like before
+        target = None
+    _brave_cache[path] = target
+    trim(_brave_cache)
+    return target
+
+
+async def _resolve_brave(rows: list[dict], timeout: int) -> list[dict]:
+    """Give Brave's cloaked results their real URLs. A cloaked result whose title another engine also
+    returned is dropped (SearXNG could not merge it), the rest are resolved, at most BRAVE_RESOLVE_MAX."""
+    have = {_title_key(r["title"]) for r in rows if urllib.parse.urlsplit(r["url"]).hostname}
+    todo, out = [], []
+    for r in rows:
+        parts = urllib.parse.urlsplit(r["url"])
+        if parts.hostname:
+            out.append(r)
+        elif BRAVE_GO.match(parts.path) and _title_key(r["title"]) not in have and len(todo) < BRAVE_RESOLVE_MAX:
+            have.add(_title_key(r["title"]))
+            todo.append(r)
+            out.append(r)
+    targets = await asyncio.gather(*(_brave_target(urllib.parse.urlsplit(r["url"]).path, timeout) for r in todo))
+    for r, target in zip(todo, targets):
+        r["url"] = target or ""
+    return [r for r in out if r["url"]]
 
 
 async def search_searxng(query: str, n: int, env: dict, timeout: int, opts=None) -> list[dict]:
@@ -35,12 +94,11 @@ async def search_searxng(query: str, n: int, env: dict, timeout: int, opts=None)
     if not data.get("results") and data.get("unresponsive_engines"):
         down = ", ".join(f"{e} ({why})" for e, why in data["unresponsive_engines"])
         raise ProviderError(f"searxng: no results, upstream engines down: {down}")
-    out = Results({"title": x.get("title", ""), "url": x.get("url", ""),
-                   "snippet": (x.get("content") or "")[:300], "published": (x.get("publishedDate") or "")[:10],
-                   **({"img_src": x["img_src"], "thumbnail": x.get("thumbnail_src", "")}
-                      if x.get("img_src") else {})}
-                  for x in data.get("results", [])[:n]
-                  if urllib.parse.urlsplit(x.get("url", "")).hostname)  # Brave's /go/v1/ wrapper reaches us with no host
+    rows = [{"title": x.get("title", ""), "url": x.get("url", ""),
+             "snippet": (x.get("content") or "")[:300], "published": (x.get("publishedDate") or "")[:10],
+             **({"img_src": x["img_src"], "thumbnail": x.get("thumbnail_src", "")} if x.get("img_src") else {})}
+            for x in data.get("results", [])[:n]]
+    out = Results(await _resolve_brave(rows, timeout))  # Brave's links reach us cloaked, with no host
     answers = [a.get("answer", "") if isinstance(a, dict) else str(a) for a in data.get("answers") or []]
     out.extras = {"suggestions": [s for s in data.get("suggestions") or [] if isinstance(s, str)],
                   "corrections": [c for c in data.get("corrections") or [] if isinstance(c, str)],
