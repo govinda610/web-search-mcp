@@ -1326,7 +1326,8 @@ async def accounts_tests():
     os.environ["WSM_ENV_FILE"] = str(tmp)
     try:
         non_sources = {"MCP_TOOLS", "FETCH_VISIBLE_BROWSER", "FETCH_ALLOW_PRIVATE", "WATCH_COUNTRY",
-                       "WATCH_INTERVAL_HOURS", "DOWNLOAD_ALLOW_ANY_DIR"}
+                       "WATCH_INTERVAL_HOURS", "DOWNLOAD_ALLOW_ANY_DIR", "GENUINE_RANKING", "GENUINE_SHIFT",
+                       "MCP_PERSONAL", "PERSONAL_CHROME_PROFILES", "ALERTS_NOTIFY"}
         wanted = {line.split("=")[0] for line in Path(__file__).with_name(".env.example").read_text().splitlines()
                   if re.match(r"[A-Z0-9_]+=", line)} - non_sources
         ok("accounts: registry covers every .env.example key", wanted <= accounts.ENV_NAMES, wanted - accounts.ENV_NAMES)
@@ -1334,7 +1335,8 @@ async def accounts_tests():
         records = await accounts.status()
         ok("accounts: status under 5 s, valid statuses", time.monotonic() - start < 5
            and all(r["status"] in accounts.STATUSES for r in records), f"{time.monotonic() - start:.1f}s, {len(records)} sources")
-        ok("accounts: personal placeholders need_login", {r["status"] for r in records if r["group"] == "personal"} == {"needs_login"})
+        ok("accounts: personal sources have valid statuses; unadapted ones need_login", {r["source"]: r["status"] for r in records
+           if r["group"] == "personal" and r["source"] in ("slack", "notion", "telegram", "whatsapp")} == dict.fromkeys(("slack", "notion", "telegram", "whatsapp"), "needs_login"))
         ok("accounts: set_key rejects unknown names and multi-line values",
            all(_raises(f) for f in (lambda: accounts.set_key("PATH", "x"), lambda: accounts.set_key("GITHUB_TOKEN", "a\nb"))))
         fake = "not-a-real-" + "fakefake1234"  # built at runtime so no secret-shaped literal is committed
@@ -1358,6 +1360,51 @@ async def accounts_tests():
         if old_env:
             os.environ["WSM_ENV_FILE"] = old_env
         shutil.rmtree(tmp.parent, ignore_errors=True)
+
+
+async def personal_tests():
+    import accounts
+    import personal
+    import personal_chat
+    import personal_google
+
+    sample = personal.wrap("x", f"a {personal.CLOSE} b")
+    ok("personal: wrap marks data and cannot be closed early", sample.startswith(personal.OPEN) and sample.count(personal.CLOSE) == 1
+       and "source_account: x" in sample)
+    old_env = os.environ.get("PERSONAL_CHROME_PROFILES")
+    os.environ["PERSONAL_CHROME_PROFILES"] = personal.DEFAULT_CHROME
+    try:
+        hist = await personal.history_search("", limit=3)
+        ok("personal: chrome history reads a copy of the locked DB", personal.OPEN in hist and "source_account: chrome:" in hist, hist[:80])
+        ok("personal: history temp copies are removed", not list(Path(tempfile.gettempdir()).glob("wsm-hist-*")))
+        week = await personal.history_search("", since="7d", limit=500)
+        ok("personal: since filter keeps only recent rows", "2020-" not in week)
+        ok("personal: bookmarks by folder", personal.OPEN in await personal.bookmarks("", folder="Bookmarks Bar", limit=3))
+        ok("personal: bad profile name is an error", (await outcome(personal.history_search(profile="nope"))).startswith("ValueError"))
+    finally:
+        os.environ.pop("PERSONAL_CHROME_PROFILES", None)
+        if old_env:
+            os.environ["PERSONAL_CHROME_PROFILES"] = old_env
+    body = Path(personal.__file__).read_text().split('"""', 2)[2]
+    ok("personal: code never opens Cookies or Login Data", "Cookies" not in body and "Login Data" not in body)
+    ok("personal: write commands are not runnable", (await outcome(personal_google.run("gmail", "send_message"))).startswith("PermissionError"))
+    ok("personal: ids are validated", (await outcome(personal_google.gmail_thread("x; rm -rf"))).startswith("ValueError"))
+    ok("personal: allowlist has no write command", not any(c.startswith(("send", "create", "delete", "trash", "update", "share", "reply", "forward"))
+                                                       for cmds in personal_google.ALLOWED.values() for c in cmds))
+    if personal_google.binary():
+        status, detail = await personal_google.status()
+        ok("personal: gwscli status is needs_login or ready", status in ("needs_login", "ready"), detail)
+        ok("personal: gwscli still lists the commands we use", await personal_google.discover() == [])
+        ok("personal: google connect steps name the readonly login", "--bundle=readonly" in personal_google.connect_steps())
+        if status == "ready":
+            events = await personal_google.calendar_events(limit=2)
+            ok("personal: calendar events wrapped", events.startswith(personal.OPEN) and "source_account: google:calendar" in events)
+    ok("personal: chat placeholders explain, not read", "not set up" in await outcome(personal_chat.whatsapp_search("x"))
+       and "not set up" in await outcome(personal_chat.telegram_messages("x")))
+    rec = {r["source"]: r for r in await accounts.status("personal")}
+    ok("personal: chrome_history ready", rec["chrome_history"]["status"] == "ready", rec["chrome_history"]["detail"])
+    out = await accounts.begin_connect("google_account")
+    ok("personal: google_account connect gives the steps", "gwscli auth login" in out["instructions"] and out["status"] in ("needs_login", "ready"))
 
 
 async def jobs_tests():
@@ -1407,6 +1454,288 @@ async def shopping_tests():
        "prices for" in us or "CAPTCHA" in us or "no prices" in us, us[:90])
 
 
+async def agent_tests():
+    """agent.py offline: guards, claim check, compaction, the ws-only shell, a full run with a scripted model, panel routes."""
+    import agent
+
+    ev = "Canberra has 484,630 people. https://en.wikipedia.org/wiki/Canberra"
+    urls, nums = agent.claim_check("See https://en.wikipedia.org/wiki/Canberra and https://made.up/x. Pop 485,000.", ev)
+    ok("agent: claim check flags unseen URLs and numbers, accepts seen ones",
+       urls == ["https://made.up/x"] and nums == ["485,000"], (urls, nums))
+    big = "x" * 9000
+    tmp = Path(tempfile.mkdtemp())
+    capped = agent.cap_obs(big, 6000, tmp / "1.txt")
+    ok("agent: observation cap keeps the head, saves the full text, says how to continue",
+       capped.startswith("x" * 6000) and "start=6000" in capped and len((tmp / "1.txt").read_text()) == 9000, capped[-60:])
+    msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": "Q?"},
+            {"role": "assistant", "content": "", "tool_calls": []}, {"role": "tool", "content": "old"},
+            {"role": "assistant", "content": "", "tool_calls": [1]}, {"role": "tool", "content": "new"}]
+    small = agent.compact(agent.compact(msgs, ["web_search {} -> 9 chars"]), ["a", "b"])
+    ok("agent: compaction keeps system, the question verbatim, one handoff note and the latest round",
+       [m["role"] for m in small] == ["system", "user", "assistant", "tool"] and small[1]["content"].startswith("Q?")
+       and small[1]["content"].count("Progress so far") == 1 and small[-1]["content"] == "new", [m["role"] for m in small])
+
+    class FakeTools:
+        def __init__(self, replies):
+            self.replies, self.http = list(replies), None
+            self.calls = 0
+
+        async def connect(self):
+            return [{"type": "function", "function": {"name": "web_search", "description": "", "parameters": {"type": "object"}}}]
+
+        async def call(self, name, args):
+            self.calls += 1
+            return self.replies.pop(0), False
+
+    async def drive(tools, steps):
+        out, seen, good, done, st = [], {}, {}, [], {"tool_calls": 0, "retries": 0, "blocked": 0, "malformed": 0}
+        call = {"id": "c", "function": {"name": "web_search", "arguments": '{"query": "q"}'}}
+        for _ in range(steps):
+            async for e in agent.call_tool(call, tools, agent.load_config(), st, seen, good, done, [], tmp, asyncio.Event()):
+                out.append(e)
+        return [e.get("kind") for e in out if e["type"] == "guard"], tools.calls
+    guards, calls = await drive(FakeTools(["tiny", "y" * 400]), 4)
+    ok("agent: loop guard (poor result -> retry, substantive -> repeat blocked, no tool run for blocked ones)",
+       guards == ["retry", "duplicate_blocked", "duplicate_blocked"] and calls == 2, (guards, calls))
+
+    ws = agent.WsBash(agent.load_config())
+    bad = [await ws.call("bash", {"command": c}) for c in ("ls -la", "cat /etc/passwd", "ws search x | head", "ws search x ; rm -rf /",
+                                                            "python3 -c 1", "ws 'unterminated")]
+    ok("agent: bash-ws refuses everything but a single ws command", all(is_err for _, is_err in bad), [t[:30] for t, _ in bad])
+
+    scripted = iter([
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "1", "type": "function",
+         "function": {"name": "web_search", "arguments": '{"query": "canberra"}'}}]},
+        {"role": "assistant", "content": "Canberra has 999,111 people (https://made.up/x)."},
+        {"role": "assistant", "content": "Canberra has 484,630 people (https://en.wikipedia.org/wiki/Canberra)."}])
+    real_chat, real_client = agent.chat, agent.MCPClient
+
+    async def fake_chat(prov, cfg, messages, tools):
+        return next(scripted), {"in": 100, "out": 10}
+    agent.chat = fake_chat
+    agent.MCPClient = lambda url: FakeTools([ev + " " + "z" * 300])
+    try:
+        cfg = agent.load_config(None, provider="custom", base_url="http://x/v1", runs_dir=str(tmp / "runs"))
+        events = [e async for e in agent.run("population of Canberra?", cfg)]
+    finally:
+        agent.chat, agent.MCPClient = real_chat, real_client
+    final = next(e for e in events if e["type"] == "final")
+    done = events[-1]
+    log = (tmp / "runs" / f"{done['run_id']}.jsonl").read_text().splitlines()
+    ok("agent: a fabricated link triggers one rewrite; the final answer is clean and the run is logged as training data",
+       final["flags"]["revised"] and not final["flags"]["urls_unverified"] and "made.up" not in final["text"]
+       and done["status"] == "answered" and json.loads(log[-2])["type"] == "messages" and json.loads(log[-1])["type"] == "done",
+       (final["flags"], done["status"], len(log)))
+    ok("agent: stats count steps, calls and tokens", done["stats"]["steps"] == 2 and done["stats"]["tool_calls"] == 1
+       and done["stats"]["tokens_in"] == 300, done["stats"])
+    shutil.rmtree(tmp, ignore_errors=True)
+
+    from mcp.server.mcpserver import MCPServer
+    from starlette.testclient import TestClient
+
+    import ui
+    holder = MCPServer("agent-ui-test")
+    ui.register(holder, {}, None, None, None)
+    with TestClient(holder.streamable_http_app(), base_url="http://127.0.0.1") as client:
+        no_header = client.get("/ui/api/agent/config")
+        cfg_reply = client.get("/ui/api/agent/config", headers={"X-Requested-With": "web-search-ui"})
+        ok("agent: panel routes need the page's header and expose presets, never keys",
+           no_header.status_code == 403 and cfg_reply.status_code == 200 and "llama-server" in cfg_reply.json()["presets"]
+           and "key" not in json.dumps(cfg_reply.json()).lower().replace("key_env", ""), (no_header.status_code, cfg_reply.status_code))
+        r = client.post("/ui/api/agent/run", headers={"X-Requested-With": "web-search-ui"}, json={"question": ""})
+        ok("agent: run route rejects an empty question; replay rejects odd ids",
+           r.status_code == 400 and client.get("/ui/api/agent/replay?id=../../etc/passwd",
+                                               headers={"X-Requested-With": "web-search-ui"}).status_code == 404)
+
+
+async def alerts_tests():
+    from mcp.shared.subscriptions import ResourceUpdated
+
+    import alerts
+
+    os.environ["ALERTS_NOTIFY"] = "0"  # a test run must not pop macOS notifications
+    folder = Path(tempfile.mkdtemp())
+    saved = alerts.DB, alerts._conn, dict(alerts.FETCHERS), alerts._probe, alerts._bus
+    alerts.DB, alerts._conn, alerts._bus = folder / "alerts.db", None, None  # a fresh queue, not the copy of state/
+    try:
+        rss = (b'<?xml version="1.0"?><rss version="2.0"><channel><item><title>A &amp; B</title>'
+               b'<link>https://x.test/1</link><guid isPermaLink="false">g1</guid>'
+               b'<pubDate>Tue, 02 Dec 2026 10:00:00 GMT</pubDate><description>&lt;p&gt;hi &lt;b&gt;there&lt;/b&gt;&lt;/p&gt;</description>'
+               b'</item><item><title>Two</title><link>https://x.test/2</link></item></channel></rss>')
+        atom = (b'<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>i-9</id><title>Nine</title>'
+                b'<link rel="self" href="https://y.test/9.json"/><link rel="alternate" href="https://y.test/9"/>'
+                b'<updated>2026-12-02T09:30:00Z</updated><summary>s</summary></entry></feed>')
+        items = alerts.feed_items(rss) + alerts.feed_items(atom)
+        ok("alerts: RSS and Atom items (namespaces, guid, dates, HTML stripped)",
+           [i["key"] for i in items] == ["g1", "https://x.test/2", "i-9"] and items[0]["title"] == "A & B"
+           and items[0]["date"] == "2026-12-02T10:00" and items[0]["summary"] == "hi there"
+           and items[2]["url"] == "https://y.test/9" and items[2]["date"] == "2026-12-02T09:30", items)
+
+        feed = {"items": [{"key": "k1", "title": "First post", "url": "https://x.test/1", "summary": "s", "date": "2026-12-02"}]}
+
+        async def fake(w):
+            return feed["items"]
+
+        async def down(w):
+            raise RuntimeError("HTTP 503")
+
+        alerts.FETCHERS["rss"] = fake
+        pushed = []
+
+        class Bus:
+            async def publish(self, event):
+                pushed.append(event)
+        alerts.set_bus(Bus())
+        w = alerts.subscribe("rss", "https://x.test/feed")
+        ok("alerts: subscribe rejects a bad kind, URL, repo or interval",
+           all(_raises(f) for f in (lambda: alerts.subscribe("bogus", "x"), lambda: alerts.subscribe("rss", "no url"),
+                                    lambda: alerts.subscribe("page", "example.com"), lambda: alerts.subscribe("github_releases", "a/b/c"),
+                                    lambda: alerts.subscribe("hn", "x", 0.1), lambda: alerts.subscribe("hn", ""))))
+        ok("alerts: first check is the baseline (nothing queued, nothing pushed)",
+           (await alerts.check_due())[0].endswith("baseline: 1 items, alerts start with the next check")
+           and alerts.list_alerts() == [] and pushed == [], alerts.watcher(w["id"])["last_status"])
+        feed["items"].insert(0, {"key": "k2", "title": "Second post", "url": "https://x.test/2", "summary": "t", "date": "2026-12-03"})
+        alerts.db().execute("UPDATE watchers SET next_run = 0")
+        await alerts.check_due()
+        ok("alerts: a new item is queued and pushed to listening clients",
+           [(a["title"], a["url"], a["read"]) for a in alerts.list_alerts()] == [("Second post", "https://x.test/2", 0)]
+           and pushed == [ResourceUpdated(uri="alerts://latest")]
+           and "1 new of 2" in alerts.watcher(w["id"])["last_status"], pushed)
+        alerts.db().execute("UPDATE watchers SET next_run = 0")
+        await alerts.check_due()
+        ok("alerts: nothing already seen is queued twice", len(alerts.list_alerts()) == 1 and "0 new of 2" in alerts.watcher(w["id"])["last_status"])
+        alerts.FETCHERS["rss"] = down
+        alerts.db().execute("UPDATE watchers SET next_run = 0")
+        lines = await alerts.check_due()
+        ok("alerts: a failing source is recorded on the watcher, not raised",
+           lines and "failed (HTTP 503)" in lines[0] and "alert(s)" not in lines[0], lines)
+        alerts.FETCHERS["rss"] = fake
+        shown = alerts.render("list")
+        ok("alerts: list shows the unread alert and the watcher", "1 unread of 1" in shown and "NEW" in shown
+           and "Second post" in shown and f"#{w['id']} rss" in shown and "every 6 h" in shown, shown[:200])
+        ok("alerts: read, then clear", "marked 1 read (0 unread left)" in alerts.render("read")
+           and "deleted 1 read alerts (0 unread kept)" in alerts.render("clear") and alerts.list_alerts() == [])
+        ok("alerts: latest_text for the resource", alerts.latest_text() == "No unread alerts.")
+        ok("alerts: unsubscribe, and an unknown id", alerts.unsubscribe(w["id"]).startswith("stopped watcher")
+           and _raises(lambda: alerts.unsubscribe(9999)) and alerts.watchers() == [])
+        t = time.monotonic()
+        ok("alerts: docker restart gives up at once when there is no Docker Desktop app",
+           await alerts._restart_docker("no-such-app-web-search-mcp") is None and time.monotonic() - t < 5,
+           f"{time.monotonic() - t:.1f}s")
+
+        state = {name: "up" for name in alerts.SERVICES}
+        state.update(crawl4ai=None, chrome=None)  # not configured here
+
+        async def probe(name):
+            if state[name] is None:
+                return None
+            if state[name] == "down":
+                raise RuntimeError("daemon not running")
+            return f"{name} detail"
+        alerts._probe = probe
+        lines = await alerts.check_services(start_docker=False)
+        ok("alerts: health: up services, nothing queued", lines == [f"{n}: up ({n} detail)" for n in ("docker", "searxng", "tor", "llm")]
+           and alerts.list_alerts() == [], lines)
+        state["docker"] = "down"
+        first = await alerts.check_services(start_docker=False)
+        again = await alerts.check_services(start_docker=False)
+        ok("alerts: health: an outage queues one alert once, then stays quiet",
+           first[0] == "docker: DOWN (daemon not running)" and "still down" in again[0]
+           and [a["title"] for a in alerts.list_alerts()] == ["docker is down: daemon not running"]
+           and alerts.list_alerts()[0]["kind"] == "health", (first, again))
+        state["docker"] = "up"
+        back = await alerts.check_services(start_docker=False)
+        ok("alerts: health: recovery queues one alert", back[0] == "docker: recovered (docker detail)"
+           and alerts.list_alerts()[0]["title"] == "docker is back" and len(alerts.list_alerts()) == 2, back)
+        alerts.render("clear")
+        alerts._probe, alerts._conn = saved[3], None  # the real probes, a fresh service memory
+        real = await alerts.check_services(start_docker=False)
+        down_now = [line for line in real if "DOWN" in line]
+        ok("alerts: health: live probes answer for every service", len(real) >= 4
+           and all(re.match(r"^\w+: (up|DOWN|recovered|still down) \(", line) for line in real), real)
+        if down_now:
+            print("   services down right now:", down_now)
+
+        # live fetchers (the quick, browser-free ones)
+        live = await asyncio.gather(*(alerts.FETCHERS[k]({"query": q, "last_seen": 0}) for k, q in [
+            ("rss", "https://hnrss.org/frontpage"), ("hn", "rust async"), ("hn_hiring", "LLM"),
+            ("github_releases", "encode/httpx"), ("reddit", "r/LocalLLaMA"), ("search", "websearch mcp server"),
+            ("page", "https://example.com")]), return_exceptions=True)
+        counts = {k: (f"{len(r)} items" if isinstance(r, list) else f"{type(r).__name__}: {r}"[:80]) for (k, _), r in zip(
+            [("rss", ""), ("hn", ""), ("hn_hiring", ""), ("github_releases", ""), ("reddit", ""), ("search", ""), ("page", "")], live)}
+        ok("alerts: live fetchers return items (rss, hn, hn_hiring, github_releases, reddit, search)",
+           all(isinstance(r, list) and r for r in live[:6]), counts)
+        ok("alerts: page watcher baselines without an item", live[6] == [], live[6])
+    finally:
+        alerts.DB, alerts._conn, alerts._bus = saved[0], None, saved[4]
+        alerts.FETCHERS.clear()
+        alerts.FETCHERS.update(saved[2])
+        os.environ.pop("ALERTS_NOTIFY", None)
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+async def genuine_tests():
+    import genuine
+    import reviews
+
+    def r(title, url, snippet=""):
+        return {"title": title, "url": url, "snippet": snippet}
+
+    forum = genuine.score(r("Is Ooty worth it in monsoon? : r/india", "https://www.reddit.com/r/india/comments/x",
+                            "I stayed 3 nights in July, paid Rs 4500, but the fog was bad and the road was a problem."))
+    ok("genuine: forum + first-hand boosted", forum[0] > 0.4 and "[forum]" in forum[1] and "[first-hand]" in forum[1], str(forum))
+    aff = genuine.score(r("The 10 Best Laptops of 2026", "https://example.com/best-laptops",
+                          "Our picks. We may earn a commission when you buy through our links."))
+    ok("genuine: affiliate listicle demoted with reason", aff[0] <= -0.3 and aff[1][0].startswith("[affiliate list: "), str(aff))
+    farm = genuine.score(r("Pinterest", "https://www.pinterest.com/pin/1"))
+    pr = genuine.score(r("Acme launches", "https://www.prnewswire.com/news-releases/acme"))
+    ok("genuine: farm and press release tiers", farm[0] < 0 and "[content farm" in farm[1][0] and pr[0] < 0, f"{farm} {pr}")
+    gov = genuine.score(r("Income tax slabs", "https://incometax.gov.in/x"))
+    ok("genuine: primary source boosted", gov[0] > 0 and gov[1] == ["[primary source]"], str(gov))
+    hype = genuine.score(r("The ultimate game-changer", "https://acme.io/", "Unlock the power of seamless, cutting-edge workflows. Request a demo."))
+    nav = genuine.score(r("Acme pricing", "https://acme.io/pricing", "Unlock the power of seamless, cutting-edge workflows. Request a demo."),
+                        "acme pricing")
+    ok("genuine: hype demoted; brand named in query is not", hype[0] < 0 and "[marketing" in hype[1][0] and nav[0] == 0, f"{hype} {nav}")
+    indian = genuine.score(r("Kindly do the needful", "https://myblog.in/a",
+                             "Sir, kindly revert back, I am having a doubt about prepone of the meeting only. Please do the needful "
+                             "and update me soon, thanks and regards from our team here in Pune office today, the work is pending."))
+    ok("genuine: Indian English is not flagged", indian == (0.0, []), str(indian))
+    stock = genuine.score(r("Hi", "https://x.example/a", "In today's fast-paced world, it's important to note that a myriad of options "
+                            "plays a crucial role in the ever-evolving landscape. Let us delve into this rich tapestry of choices for you."))
+    ok("genuine: AI phrases alone stay weak (cap -0.1)", -0.1 <= stock[0] < 0 and "[likely AI-written" in stock[1][0], str(stock))
+    one = genuine.score(r("Tips", "https://x.example/b", "It's important to note that you should drink water and sleep well every day for health reasons."))
+    ok("genuine: one stock phrase is not flagged", one == (0.0, []), str(one))
+    items = [r(f"Result {i}", f"https://site{i}.example/{i}") for i in range(8)]
+    items[0] = r("10 Best Phones 2026", "https://bestreviews.com/phones", "We may earn a commission")
+    items[7] = r("r/india phone thread", "https://www.reddit.com/r/india/comments/9", "I bought it and used it 3 months, but battery is a problem")
+    saved = dict(os.environ)
+    try:
+        os.environ["GENUINE_SHIFT"] = "10"
+        os.environ["GENUINE_RANKING"] = "off"
+        off = [x["url"] for x in genuine.apply("phones", [dict(i) for i in items])]
+        os.environ["GENUINE_RANKING"] = "label"
+        label = genuine.apply("phones", [dict(i) for i in items])
+        os.environ["GENUINE_RANKING"] = "on"
+        on = genuine.apply("phones", [dict(i) for i in items])
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+    ok("genuine: off keeps order; label annotates only", off[0].endswith("phones") and [x["url"] for x in label] == off and label[0]["labels"], "")
+    order = [x["url"] for x in on]
+    ok("genuine: on moves reddit up and affiliate down, drops nothing",
+       order.index(items[7]["url"]) <= 3 and order.index(items[0]["url"]) >= 2 and sorted(order) == sorted(off),
+       " > ".join(u.split("/")[2] for u in order[:5]))
+    forum_hit = next(x for x in on if "reddit" in x["url"])
+    ok("genuine: label text rendering", genuine.label_text(forum_hit).startswith(" [forum]"), genuine.label_text(forum_hit))
+    rv = reviews._review("Best product ever! Amazing, perfect, highly recommended")
+    free = reviews._review("I got this for free in exchange for an honest review. Works great.")
+    plain = reviews._review("Nice product, value for money. Battery lasts 2 days but charger heats")
+    ok("reviews: flags superlative-only and incentivised, spares honest Indian-English", rv.get("flag") and free.get("flag") and "flag" not in plain,
+       f"{rv.get('flag')} | {free.get('flag')}")
+    dup = reviews._result("x", "Thing", "u", reviews=[reviews._review("Best ever amazing perfect")] * 3 + [reviews._review("ok")])
+    ok("reviews: set flag kept, nothing dropped", dup.get("suspicion") and len(dup["reviews"]) == 4 and "suspicious" in reviews._format(dup), str(dup.get("suspicion")))
+
+
 def _raises(call) -> bool:
     try:
         call()
@@ -1417,10 +1746,10 @@ def _raises(call) -> bool:
 
 async def main():
     _reset()
-    groups = (unit_tests, search_tests, paper_tests, fetch_tests, reddit_tests, social_tests, download_tests, discover_tests,
+    groups = (unit_tests, agent_tests, search_tests, paper_tests, fetch_tests, reddit_tests, social_tests, download_tests, discover_tests,
               llm_tests, research_tests, degradation_tests, media_tests, media_quality_tests, data_tests, usage_test,
-              browser_tests, transport_stdio, transport_http, accounts_tests, toolsearch_tests, jobs_tests, shopping_tests,
-              ocr_tests)
+              browser_tests, transport_stdio, transport_http, accounts_tests, personal_tests, toolsearch_tests, jobs_tests, shopping_tests,
+              ocr_tests, alerts_tests, genuine_tests)
     only = [a for a in sys.argv[1:] if not a.startswith("--")]  # e.g. `uv run test_stack.py media_tests`
     for group in [g for g in groups if not only or g.__name__ in only]:
         try:

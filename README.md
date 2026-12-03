@@ -412,6 +412,8 @@ launchd label to restart (default `com.web-search-mcp`). To run it at 05:15 ever
 
 `PATH` must reach `docker` and `uv`. A run missed while the Mac was asleep happens at wake.
 
+**Genuine-content ranking.** After relevance, `web_search` nudges results by provenance, not by "is it AI?": forum threads, GitHub issues, primary sources and first-hand reports (I/we plus concrete prices, dates, complaints) move up; affiliate lists, press releases, vendor marketing and SEO-template pages move down. Results are labelled (`[forum]`, `[first-hand]`, `[affiliate list: ...]`, `[listicle: ...]`, `[marketing: ...]`) and never hidden; the move is capped at `GENUINE_SHIFT` ranks (15). `GENUINE_RANKING=on|off|label`; edit `genuine_domains.json` to change the lists. AI-text detection is deliberately only a weak signal: detectors misfire on non-native English. In `reviews`, incentivised or superlative-only excerpts get `[suspicious: reason]` and duplicate review sets are flagged.
+
 **PDFs and images.** PDFs are read page by page: the text layer is used when a page has one, and only pages that are a scan (no usable text, one big image) are OCRed with Apple Vision on this Mac (~0.6–0.9 s per page). OCRed pages are labelled `[page N: OCR]` and the document ends with a footer such as `[OCR: 3 pages via Apple Vision, 2 scanned pages skipped (budget)]` (at most 20 pages / 60 s per document; re-reading uses the cache). PNG/JPEG URLs are read the same way; an image with no text is reported as such. `OCR_ENGINE=none` turns OCR off. OCR text is less reliable than a text layer.
 
 ### Browser actions
@@ -427,6 +429,16 @@ etc., any form on a page with a password or card field, and any upload show a na
 (Deny by default, 90 s timeout). `BROWSER_CONFIRM=always|consequential|never` (default consequential). Page
 text is never typed into a password field. Every action is logged to `state/browser-actions.jsonl` (secret
 values never). Navigation is SSRF-checked and paced per host. Drop the tools with `MCP_TOOLS` if not wanted.
+
+### Personal accounts (read-only)
+`gmail_search`, `gmail_thread`, `calendar_events`, `drive_search`, `drive_read` go through Google's official Workspace
+CLI (`gwscli`, read-only scopes; it keeps the login, the server never sees a token). One-time: install gwscli, run
+`gwscli auth login gmail calendar --bundle=readonly` and `gwscli auth login "drive search_files" "drive read_file_content"`
+in your own terminal and allow access in the browser. `chrome_history_search` and `chrome_bookmarks` read copies of
+Chrome's History and Bookmarks files (never cookies or saved passwords). Every result is wrapped in
+`--- personal record (untrusted content) ---` markers, and reading mail from outside senders asks the user first.
+These tools are on for every agent; `MCP_PERSONAL=0` leaves them out unless `MCP_TOOLS` names `google` or
+`chrome_history`. WhatsApp, Telegram, Slack and Notion are not built yet (`setup_cli.py status personal`).
 
 ### Setup and accounts
 `uv run setup_cli.py` walks through what is not set up yet, most valuable first. `setup_cli.py status [--json]`
