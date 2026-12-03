@@ -10,6 +10,7 @@ from rapidfuzz import fuzz
 
 import chrome
 import datasets
+import genuine
 import media
 import providers
 from media import http
@@ -63,12 +64,19 @@ def _matches(query: str, title: str) -> bool:
 def _review(text: str, stars=None, label: str = "", scale: int = 5) -> dict:
     if not label:
         label = _sentiment(stars, scale)
-    return {"label": label, "text": _clean(text)}
+    review = {"label": label, "text": _clean(text)}
+    if flag := genuine.review_flag(review["text"]):
+        review["flag"] = flag  # shown next to the review; the review is kept
+    return review
 
 
 def _result(source: str, title: str, url: str, rating="", count="", info="", reviews=None) -> dict:
-    return {"source": source, "title": _clean(title, 180), "url": url, "rating": str(rating or ""),
-            "count": str(count or ""), "info": _clean(info, 500), "reviews": (reviews or [])[:4]}
+    reviews = (reviews or [])[:4]
+    result = {"source": source, "title": _clean(title, 180), "url": url, "rating": str(rating or ""),
+              "count": str(count or ""), "info": _clean(info, 500), "reviews": reviews}
+    if suspicion := genuine.review_set_flag(reviews):
+        result["suspicion"] = suspicion
+    return result
 
 
 async def _render(url: str, js: str = "", scrolls: int = 0):
@@ -668,7 +676,10 @@ KINDS = {
 def _format(result: dict) -> str:
     bits = [x for x in (result.get("rating"), result.get("count"), result.get("info")) if x]
     lines = [result["title"], "  " + " | ".join(bits) if bits else ""]
-    lines += [f"  - {x['label']}: {x['text']}" for x in result.get("reviews", [])]
+    lines += [f"  - {x['label']}: {x['text']}" + (f" [suspicious: {x['flag']}]" if x.get("flag") else "")
+              for x in result.get("reviews", [])]
+    if result.get("suspicion"):
+        lines.append(f"  [review set looks suspicious: {result['suspicion']}; kept, read with care]")
     lines.append("  " + result["url"])
     return "\n".join(x for x in lines if x)
 
