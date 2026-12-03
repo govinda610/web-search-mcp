@@ -20,6 +20,9 @@ shown are the ones agents see.
 | `knowledge_search(query, sites, num_results)` | Sites that web search indexes poorly, asked through their own APIs in parallel. 36 sources, listed below. Default: wikipedia, hackernews, stackoverflow, github, openreview, huggingface_papers |
 | `live_data(kind, query)` | Current numbers: stocks, currency, crypto, weather, economy, places, SEC filings, flights, sports, weather alerts, Spotify, Twitch. Kinds listed below |
 | `reviews(kind, query, num_results)` | Ratings, counts and 1-4 review excerpts per source, labelled positive or negative, from several review sites at once. Kinds listed below. A source that found a different thing says "no matching result" and the others still count. If the first line is `LOGIN NEEDED: ...`, log in in the agent Chrome and call again |
+| `jobs_search(query, location, sources, num_results)` | Jobs from 93 companies' public ATS boards (Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Workday), HN "Who is hiring" and remote boards (Remotive, Himalayas, RemoteOK, Arbeitnow); add `linkedin` / `naukri` to `sources` to search those through the agent Chrome. Lines: title · company · location · remote · posted · url |
+| `price_history(product)` | pricehistory.app summary for an Amazon.in/Flipkart URL, ASIN or name: current, lowest (+date), average, highest (+date), MRP, recent drops, and a good / average / high price verdict |
+| `shop_compare(query, country)` | Prices across stores, cheapest first. `IN`: Smartprix plus Amazon.in, Flipkart, Croma, Reliance Digital. Other countries (US, UK, DE, AE, SG...): Google Shopping through the agent Chrome, falling back to that country's Amazon. Cached 6 h |
 | `paper_search(query, num_results, year_from, year_to)` | Papers from arXiv, Semantic Scholar, Google Scholar, PubMed, EuropePMC, OpenAIRE (via SearXNG), plus direct arXiv, Semantic Scholar (`SEMANTIC_SCHOLAR_API_KEY` optional) and OpenAlex (`OPENALEX_API_KEY` optional) APIs, Crossref, bioRxiv/medRxiv and CORE (with `CORE_API_KEY`) in parallel, merged by title: authors, venue, citations, DOI, PDF link |
 | `paper_fetch(ref, save_dir, max_chars, start)` | arXiv id / DOI / URL → full text. DOIs resolve to open-access copies via OpenAlex, then Unpaywall, then Anna's Archive SciDB and LibGen. Optionally saves the PDF |
 | `fetch_page(url, max_chars, start, query, extract, method, as_of, urls)` | Page or PDF → markdown. Reddit, YouTube and social URLs auto-route. `query`: only the most relevant passages, ranked by a small local cross-encoder. `extract`: LLM pulls structured JSON. `method`: force one stage (`plain`, `browser`, `chrome`, `tor`, `archive`). `as_of` (`2019`, `2019-06`, `2019-06-01`): the Wayback Machine copy closest to that date. `urls`: up to 20 pages at once instead of `url`, one section each, a failed page shows why without sinking the batch. Long documents are paged with `start`. Also accepted, not advertised: `max_age` (oldest cached copy to accept in seconds, `0` = live) |
@@ -310,6 +313,17 @@ Downloads are saved under their own file name only, inside `save_dir`, never ove
 file, and `save_dir` must be inside your home folder but not a hidden folder or `~/Library`
 (so a page can't talk an agent into writing to `~/.ssh` or a LaunchAgent). Set
 `DOWNLOAD_ALLOW_ANY_DIR=1` to lift that. Batch reads never open a visible browser window and give each page at most 45 seconds.
+## Tool search and small agents
+
+40 tools cost about 10k tokens of schema. Small-context agents (a 0.8B model with an 8k window) cannot hold that, so the server can show them less and let them look the rest up.
+
+- `find(need)` returns the best 4 tool cards: name, group, one-line purpose, arguments (type, default, choices), what it returns, an example, and what to use instead in confusable cases. `find("tools")` lists every tool in one line each; `find("web_search")` gives that tool's card. Ranking is BM25 over name, purpose, argument names and choices, group and a few hand-written keyword lines per tool (`META` in `toolcards.py`), fused with `bge-small-en-v1.5` embeddings (67 MB, fastembed, lazy) when that loads; `TOOLSEARCH_EMBED=0` turns the embeddings off. Cards are generated from the live registry, so a new tool gets a card at once (add a `META` line for good keywords; `test_stack.py toolsearch_tests` lists tools without one).
+- `call(tool, args)` runs any tool, including ones a client does not see in tools/list, through the same wrapper as a direct call: unknown arguments and bad values return a teaching error listing the allowed arguments. `args` may be an object or a JSON string.
+- `/mcp` is unchanged: everything, plus `find` and `call`. `/mcp/small` is the same process and the same state, listing only `find`, `call`, `server_status`, `setup_status` and the `lite` group, with one-sentence descriptions (about 1.8k tokens against 10.3k). Point a small agent at `http://127.0.0.1:8765/mcp/small`.
+- Stdio: `MCP_TOOLS=find` lists only `find`, `call` and the always-on tools; all other tools stay reachable through `call`. `MCP_TOOLS=find,lite` also lists the lite group.
+- `ws` (repo root, standard library only) is the same server as a command line, for agents whose only tool is bash: `ws search|fetch|news|papers|paper-fetch|knowledge|live|reviews|social|browse`, `ws tools`, `ws help TOOL`, `ws find "need"`, `ws call TOOL '{json}'`. Output over `WS_MAX_CHARS` (6000) is cut and saved to `WS_OUT_DIR` (/tmp/ws), with a notice line. `MCP_URL` defaults to `http://127.0.0.1:8765/mcp`. `ws --help` is about 250 tokens.
+- `toolsearch_eval.jsonl` holds 240 labelled needs (tool, a hard negative, and the round they were written in). `uv run test_stack.py toolsearch_tests` checks the top-3 accuracy and both endpoints.
+
 ## Transports (MCP SDK v2)
 
 ```bash
@@ -397,6 +411,30 @@ launchd label to restart (default `com.web-search-mcp`). To run it at 05:15 ever
 ```
 
 `PATH` must reach `docker` and `uv`. A run missed while the Mac was asleep happens at wake.
+
+**PDFs and images.** PDFs are read page by page: the text layer is used when a page has one, and only pages that are a scan (no usable text, one big image) are OCRed with Apple Vision on this Mac (~0.6–0.9 s per page). OCRed pages are labelled `[page N: OCR]` and the document ends with a footer such as `[OCR: 3 pages via Apple Vision, 2 scanned pages skipped (budget)]` (at most 20 pages / 60 s per document; re-reading uses the cache). PNG/JPEG URLs are read the same way; an image with no text is reported as such. `OCR_ENGINE=none` turns OCR off. OCR text is less reliable than a text layer.
+
+### Browser actions
+`browser_open(url)` opens a page in one long-lived background tab of the agent Chrome and lists its elements as
+`[ref] role "name"`. Then `browser_state(find="word")`, `browser_click`, `browser_type`, `browser_select`,
+`browser_press`, `browser_form` (fill several fields in one call), `browser_scroll`, `browser_wait`,
+`browser_upload`, `browser_downloads`, `browser_screenshot`; `browser_close` when done. Actions print only what
+changed. Refs die when the page navigates, and the error says so. Iframes (refs like `f1e12`) and open shadow
+DOM are included. Page text is wrapped in nonce markers and is data, not instructions.
+
+Safety: clicking or pressing Enter on something that submits, buys, pays, orders, posts, sends, deletes, books,
+etc., any form on a page with a password or card field, and any upload show a native macOS Allow/Deny dialog
+(Deny by default, 90 s timeout). `BROWSER_CONFIRM=always|consequential|never` (default consequential). Page
+text is never typed into a password field. Every action is logged to `state/browser-actions.jsonl` (secret
+values never). Navigation is SSRF-checked and paced per host. Drop the tools with `MCP_TOOLS` if not wanted.
+
+### Setup and accounts
+`uv run setup_cli.py` walks through what is not set up yet, most valuable first. `setup_cli.py status [--json]`
+lists every optional key, local service, AI model, agent-Chrome site login and personal account with its status
+(ready / needs_key / needs_login / waiting_for_user / broken), what it unlocks and where to get it.
+`set-key NAME` stores a key in `.env` without echoing it; `open-chrome <site>` opens a site's login page in the
+agent Chrome; `doctor` re-checks everything. Agents use the same core through `setup_status` (always on),
+`setup_connect` and `setup_test`: they relay login pages and sign-up links to the user and never handle passwords.
 
 ## Search page
 

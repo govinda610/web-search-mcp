@@ -6,6 +6,7 @@ import asyncio
 import atexit
 import gzip
 import hashlib
+import http.server
 import ipaddress
 import json
 import os
@@ -14,10 +15,12 @@ import shutil
 import socket
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
 import httpx
+import pymupdf
 from dotenv import load_dotenv
 
 load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
@@ -36,6 +39,7 @@ import llm  # noqa: E402
 import media  # noqa: E402
 import mirrors  # noqa: E402
 import movies  # noqa: E402
+import ocr  # noqa: E402
 import papers  # noqa: E402
 import providers  # noqa: E402
 import quality  # noqa: E402
@@ -332,6 +336,68 @@ async def fetch_tests():
     ok("search: similar_to finds other sites", r.startswith("1. ") and "tokio.rs/" not in r, r[:80])
     r = await outcome(server.site_map("http://info.cern.ch", 20))
     ok("fetch: site_map Common Crawl fallback (or clear outage)", "Common Crawl" in r or "no sitemap" in r, r[:80])
+
+
+async def ocr_tests():
+    """Scanned-page OCR (R-030 A): a born-digital PDF's text layer comes through unchanged with no OCR,
+    a scanned page gets Apple Vision text, an image URL reads as text, Hindi (Devanagari) is recognised."""
+    _, _, body = await fetch.get_checked("https://arxiv.org/pdf/1706.03762", 30)
+    with pymupdf.open(stream=body, filetype="pdf") as doc:
+        legacy = "\n\n".join(page.get_text() for page in doc).strip()
+        images = [doc[i].get_pixmap(dpi=ocr.DPI).tobytes("png") for i in range(2)]
+        with pymupdf.open() as scan:  # pages 1-2 as pictures: a scanned PDF
+            for png in images:
+                scan.new_page(width=doc[0].rect.width, height=doc[0].rect.height).insert_image(scan[-1].rect, stream=png)
+            scanned = scan.tobytes()
+        pages = len(doc)
+    t = time.perf_counter()
+    text = ocr.pdf_text(body)
+    ok("ocr: born-digital PDF unchanged, no OCR", text == legacy and "[OCR" not in text,
+       f"{pages} pages, {len(text):,} chars, {1000 * (time.perf_counter() - t):.0f} ms")
+    shutil.rmtree(ocr._CACHE, ignore_errors=True)
+    t = time.perf_counter()
+    first = ocr.pdf_text(scanned)
+    secs = time.perf_counter() - t
+    ok("ocr: scanned PDF -> Vision text", "Attention Is All You Need" in first and "[page 1: OCR]" in first
+       and first.endswith("[OCR: 2 pages via Apple Vision]"), f"{secs / 2:.2f} s/page")
+    t = time.perf_counter()
+    ok("ocr: cached per (pdf sha, page)", ocr.pdf_text(scanned) == first and time.perf_counter() - t < 0.5,
+       f"{1000 * (time.perf_counter() - t):.0f} ms on the second read")
+    limit, ocr.MAX_PAGES = ocr.MAX_PAGES, 1
+    try:
+        shutil.rmtree(ocr._CACHE, ignore_errors=True)
+        capped = ocr.pdf_text(scanned)
+    finally:
+        ocr.MAX_PAGES = limit
+    ok("ocr: budget footer on a partial read",
+       capped.endswith("[OCR: 1 page via Apple Vision, 1 scanned page skipped (budget)]") and capped.count("[page") == 1,
+       capped[-90:])
+    folder = tempfile.mkdtemp()
+    Path(folder, "page.png").write_bytes(images[0])
+    Path(folder, "blank.png").write_bytes(pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 400, 300), 0).tobytes("png"))
+    srv = http.server.ThreadingHTTPServer(  # image "URLs" of our own: no third-party host to break the test
+        ("127.0.0.1", 0), lambda *a, **k: http.server.SimpleHTTPRequestHandler(*a, directory=folder, **k))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    os.environ["FETCH_ALLOW_PRIVATE"] = "1"
+    try:
+        r = await server.fetch_page(f"http://127.0.0.1:{srv.server_port}/page.png", max_age=0)
+        ok("ocr: PNG image URL -> text (fetch_page)", "Attention Is All You Need" in r and "image via Apple Vision" in r, r[:70])
+        message = await err(server.fetch_page(f"http://127.0.0.1:{srv.server_port}/blank.png", max_age=0))
+        ok("ocr: image without text -> clear error", "image with no readable text" in message, message[-80:])
+    finally:
+        del os.environ["FETCH_ALLOW_PRIVATE"]
+        srv.shutdown()
+    font = "/System/Library/Fonts/Kohinoor.ttc"  # Devanagari: MuPDF shapes it, Vision reads it as hi-IN
+    if Path(font).exists():
+        with pymupdf.open() as doc:
+            page = doc.new_page(width=595, height=120)
+            page.insert_htmlbox(page.rect, "भारत की राजधानी नई दिल्ली है।",
+                               css=f"@font-face {{font-family: dev; src: url({font});}} body {{font-family: dev; font-size: 22px;}}")
+            t = time.perf_counter()
+            text = ocr._recognise(page.get_pixmap(dpi=ocr.DPI).tobytes("png"), 60)
+        ok("ocr: Hindi (Devanagari) recognised", "नई दिल्ली" in text, f"{1000 * (time.perf_counter() - t):.0f} ms: {text[:60]}")
+    else:
+        ok("ocr: Hindi (Devanagari) recognised", False, f"{font} not installed")
 
 
 async def reddit_tests():
@@ -858,6 +924,215 @@ async def data_tests():
     ok("page_watch: check needs a url", "needs a url" in await err(server.page_watch("check")))
 
 
+async def browser_tests():
+    """Live: drives a background tab in the agent Chrome. Dialogs are faked (no real popups); fixtures are served
+    on 127.0.0.1 only inside this test (FETCH_ALLOW_PRIVATE=1 scoped to it)."""
+    import http.server
+    import threading
+
+    import browser_actions as ba
+    import chrome
+
+    asked, answer = [], {"allow": False}
+
+    async def fake_dialog(text):
+        asked.append(text)
+        return answer["allow"]
+    real_ask, real_pace = ba._ask_user, chrome.PACE
+    ba._ask_user, chrome.PACE = fake_dialog, (0.1, 0.3)
+    old_env = {k: os.environ.get(k) for k in ("BROWSER_CONFIRM", "FETCH_ALLOW_PRIVATE")}
+    os.environ["BROWSER_CONFIRM"] = "consequential"
+    servers = []
+    try:
+        # --- classifier -------------------------------------------------------------------
+        ok("browser: classifier flags buy/submit/delete words",
+           all(ba.consequential_text(t) for t in ("Submit order", "Buy now", "Place your order", "Delete account", "Send", "Pay $5")))
+        ok("browser: classifier ignores plain links", not any(ba.consequential_text(t) for t in ("More", "Search", "Next", "comments")))
+
+        # --- httpbin form: open, fill, gate, submit ---------------------------------------
+        opened = await server.browser_open("https://httpbin.org/forms/post")
+        ok("browser: open lists elements with refs", re.search(r'\[\d+\] textbox "Customer name', opened) and "‹page:" in opened, opened[:120])
+        form_size = len(opened)
+        found = await server.browser_state(find="customer name")
+        name_ref = re.search(r"\[(\d+)\] textbox", found).group(1)
+        refs = {}
+        for word in ("Large", "Bacon", "E-mail", "Delivery instructions", "Submit order"):
+            refs[word] = re.search(r"\[(\d+)\]", await server.browser_state(find=word)).group(1)
+        filled = await server.browser_form([
+            server.FormField(ref=name_ref, value="Ada Lovelace"), server.FormField(ref=refs["E-mail"], value="ada@example.com"),
+            server.FormField(ref=refs["Large"], value="true"), server.FormField(ref=refs["Bacon"], value="true"),
+            server.FormField(ref=refs["Delivery instructions"], value="Ring twice")])
+        ok("browser: form filled in one call", "filled 5 field(s)" in filled and "checked" in filled and not asked, filled[:150])
+        shown = await server.browser_state(find="customer name|e-mail")
+        ok("browser: filled values show in the snapshot", 'value="Ada Lovelace"' in shown and "ada@example.com" in shown, shown[-160:])
+        before = ba.S.page.url
+        declined = await server.browser_click(refs["Submit order"])
+        ok("browser: declined submit returns 'The user declined'", declined.startswith("The user declined") and len(asked) == 1
+           and ba.S.page.url == before and "httpbin.org" in asked[0], declined)
+        os.environ["BROWSER_CONFIRM"] = "never"
+        done = await server.browser_click(refs["Submit order"])
+        body = await ba.S.page.evaluate("document.body.innerText")
+        ok("browser: submit goes through when gate is off", "navigated" in done and "Ada Lovelace" in body and "large" in body.lower(),
+           body[:100])
+        os.environ["BROWSER_CONFIRM"] = "consequential"
+
+        # --- Hacker News: find, click, stale refs ---------------------------------------
+        hn = await server.browser_open("https://news.ycombinator.com")
+        hn_size = len(hn)
+        more = await server.browser_state(find="More")
+        more_ref = re.search(r'\[(\d+)\] link "More"', more).group(1)
+        asked.clear()
+        page2 = await server.browser_click(more_ref)
+        ok("browser: HN More -> page 2 (no gate)", "navigated" in page2 and "p=2" in ba.S.page.url and not asked, ba.S.page.url)
+        stale = await err(server.browser_click(more_ref))
+        ok("browser: stale ref gives the teaching error", "previous page" in stale and "browser_state" in stale, stale)
+        full = await server.browser_state()
+        hn_all = len(full)
+        ok("browser: open output is capped, state pages the rest", "more lines" in hn and "browser_state" in hn and hn_all <= 9000, f"{hn_size} / {hn_all}")
+        junk = await err(server.browser_click(999999))
+        ok("browser: unknown ref teaches", "not in the last snapshot" in junk, junk)
+
+        # --- DuckDuckGo html search box ---------------------------------------------------
+        await server.browser_open("https://html.duckduckgo.com/html/")
+        box = re.search(r'\[(\d+)\] (?:searchbox|textbox)', await server.browser_state(find="search|textbox")).group(1)
+        asked.clear()
+        res = await server.browser_type(box, "python asyncio", enter=True)
+        ok("browser: DDG type + Enter searches (no gate)", "navigated" in res and not asked and ba.S.refs and len(ba.S.refs) > 5, res[:140])
+
+        # --- fixtures on 127.0.0.1 ---------------------------------------------------------
+        os.environ["FETCH_ALLOW_PRIVATE"] = "0"
+        pages = {}
+
+        class Fixture(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                path = self.path.split("?")[0]
+                if path == "/file.txt":
+                    data, ctype, extra = b"hello download", "text/plain", {"Content-Disposition": 'attachment; filename="note.txt"'}
+                else:
+                    data, ctype, extra = pages.get(path, "<p>none</p>").encode(), "text/html", {}
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data)))
+                for k, v in extra.items():
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(data)
+        for _ in range(2):
+            srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            servers.append(srv)
+        p1, p2 = servers[0].server_port, servers[1].server_port
+        pad = "<p>" + "lorem ipsum " * 200 + "</p>"
+        pages.update({
+            "/outer": f'<title>outer</title><button onclick="this.textContent=\'outer clicked\'">Outer btn</button>'
+                      f'<iframe src="/inner"></iframe><iframe src="http://127.0.0.1:{p2}/inner2"></iframe>',
+            "/inner": '<button onclick="this.textContent=\'inner clicked\'">Inner btn</button>',
+            "/inner2": '<button onclick="this.textContent=\'cross clicked\'">Cross btn</button>',
+            "/shadow": "<body><script>const h=document.createElement('div');document.body.append(h);"
+                       "const r=h.attachShadow({mode:'open'});r.innerHTML='<input aria-label=\"Shadow input\"><button>Shadow btn</button>';"
+                       "r.querySelector('button').onclick=e=>e.target.textContent='shadow clicked'</script><p>x</p>",
+            "/pw": f'<title>pw</title>{pad}<p>Your code is hunter22abc</p><form action="/pw"><input type="text" aria-label="Username">'
+                   '<input type="password" aria-label="Password"><button type="button">Go</button></form>',
+            "/dl": '<a href="/file.txt">Get file</a>',
+            "/up": '<input type="file" aria-label="Pick file" onchange="document.title=\'picked \'+this.files[0].name">',
+        })
+        local = f"http://localhost:{p1}"
+        refused = await err(server.browser_open(f"http://127.0.0.1:{p2}/inner2"))
+        ok("browser: private address refused by the SSRF check", "private" in refused or "local" in refused, refused)
+        os.environ["FETCH_ALLOW_PRIVATE"] = "1"
+
+        out = await server.browser_open(f"{local}/outer")
+        ok("browser: iframe elements get frame-prefixed refs", re.search(r'\[f1e\d+\] button "Inner btn"', out), out)
+        ok("browser: cross-origin iframe is read too (or reported)",
+           re.search(r'\[f2e\d+\] button "Cross btn"', out) or "not accessible" in out, out)
+        for label, text in (("Inner btn", "inner clicked"), ("Cross btn", "cross clicked"), ("Outer btn", "outer clicked")):
+            ref = re.search(rf'\[(f?\d*e?\d+)\] button "{label}"', out)
+            if not ref and label == "Cross btn":
+                ok("browser: click inside cross-origin iframe", False, "not listed")
+                continue
+            res = await server.browser_click(ref.group(1))
+            ok(f"browser: click {label}", text in res, res[:150])
+        shadow = await server.browser_open(f"{local}/shadow")
+        ok("browser: shadow DOM elements listed", 'textbox "Shadow input"' in shadow and 'button "Shadow btn"' in shadow, shadow)
+        sref = re.search(r'\[(\d+)\] button "Shadow btn"', shadow).group(1)
+        res = await server.browser_click(sref)
+        ok("browser: click in shadow DOM", "shadow clicked" in res, res[:150])
+
+        # password field rules
+        pw_page = await server.browser_open(f"{local}/pw")
+        pw_ref = re.search(r'\[(\d+)\] textbox "Password"', pw_page).group(1)
+        user_ref = re.search(r'\[(\d+)\] textbox "Username"', pw_page).group(1)
+        asked.clear()
+        answer["allow"] = True
+        refused = await err(server.browser_type(pw_ref, "hunter22abc"))
+        ok("browser: page text is never typed into a password field", "page's own text" in refused and len(asked) == 1, refused)
+        answer["allow"] = False
+        asked.clear()
+        declined = await server.browser_form([server.FormField(ref=user_ref, value="ada")])
+        ok("browser: form on a page with a password field asks first", declined.startswith("The user declined") and len(asked) == 1, declined)
+        answer["allow"] = True
+        res = await server.browser_type(pw_ref, "my-own-secret-9", secret=True)
+        ok("browser: password typed when the user allows, value hidden", "filled (hidden)" in res and "my-own-secret-9" not in res, res[:120])
+        answer["allow"] = False
+
+        # upload and download
+        up = await server.browser_open(f"{local}/up")
+        up_ref = re.search(r'\[(\d+)\] button "Pick file', up) or re.search(r"\[(\d+)\] [a-z]+ \"[^\"]*[Ff]ile", up)
+        for bad in ("/etc/passwd", os.path.expanduser("~/.ssh/id_rsa"), "relative.txt"):
+            ok(f"browser: upload path refused: {bad[:20]}", "refused" in await err(server.browser_upload(up_ref.group(1), bad))
+               or "absolute" in await err(server.browser_upload(up_ref.group(1), bad)))
+        sample = Path.home() / "web-search-mcp-upload-test.txt"
+        sample.write_text("x")
+        try:
+            asked.clear()
+            answer["allow"] = False
+            ok("browser: upload asks the user first", (await server.browser_upload(up_ref.group(1), str(sample))).startswith("The user declined") and asked)
+            answer["allow"] = True
+            res = await server.browser_upload(up_ref.group(1), str(sample))
+            ok("browser: upload sets the file", "upload" in res and "picked web-search-mcp-upload-test.txt" in await ba.S.page.title(), res[:120])
+        finally:
+            sample.unlink(missing_ok=True)
+        await server.browser_open(f"{local}/dl")
+        link = re.search(r'\[(\d+)\] link "Get file"', await server.browser_state(find="Get file")).group(1)
+        clicked = await server.browser_click(link)
+        await asyncio.sleep(2)
+        dl = await server.browser_downloads()
+        ok("browser: download saved under state/ and listed", "note.txt" in dl and "bytes" in dl, dl + clicked)
+
+        # --- screenshot, audit log, close -------------------------------------------------
+        shot = await server.browser_screenshot()
+        png = Path(re.search(r"saved: (\S+)", shot).group(1))
+        ok("browser: screenshot is a PNG under state/", png.read_bytes()[:4] == b"\x89PNG" and "state" in str(png), shot)
+        scrolled = await server.browser_scroll(300)
+        ok("browser: scroll reports position", "scroll 300px" in scrolled, scrolled[:100])
+        waited = await server.browser_wait("text", "Get file", 5)
+        ok("browser: wait finds text", waited.startswith("[ok]"), waited[:80])
+        timeout = await err(server.browser_wait("selector", "#nope", 1))
+        ok("browser: wait timeout says what it waited for", "selector" in timeout and "#nope" in timeout, timeout)
+        log = (ba.store.STATE / "browser-actions.jsonl").read_text()
+        rows = [json.loads(line) for line in log.splitlines()]
+        ok("browser: audit log has actions, declines and no secrets",
+           {"browser_open", "browser_click", "browser_form"} <= {r["tool"] for r in rows} and any(r["outcome"] == "declined" for r in rows)
+           and "my-own-secret-9" not in log and "hunter22abc" not in log and "ada@example.com" in log, len(rows))
+        closed = await server.browser_close()
+        ok("browser: close shuts the tab", "closed" in closed and ba.S.page is None, closed)
+        ok("browser: action after close says to open", "browser_open" in await err(server.browser_click(1)))
+        print(f"  [browser sizes] httpbin form open output: {form_size} chars; HN open: {hn_size} chars; HN full state: {hn_all} chars")
+    finally:
+        for srv in servers:
+            srv.shutdown()
+        await ba.close()
+        ba._ask_user, chrome.PACE = real_ask, real_pace
+        for key, value in old_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
 async def usage_test():
     u = await server.server_status()
     ok("usage: provider table", "provider" in u and "searxng" in u, u[:40])
@@ -894,7 +1169,7 @@ async def transport_stdio():
         async with ClientSession(rw, ww) as s:
             init = await s.initialize()
             names = sorted(t.name for t in (await s.list_tools()).tools)
-            want = sorted(set(server.TOOL_GROUPS["search"]) | {"fetch_page", "server_status"})
+            want = sorted(set(server.TOOL_GROUPS["search"]) | {"fetch_page"} | server.ALWAYS_ON)
             ok("transport: MCP_TOOLS picks the tools", names == want, str(names))
             text = init.instructions + str([t.description for t in (await s.list_tools()).tools])
             ok("transport: no mention of tools turned off", not re.search(r"\b(media_search|paper_search|fetch_pages)\b", text),
@@ -945,11 +1220,207 @@ async def transport_http():
         proc.terminate()
 
 
+async def toolsearch_tests():
+    """Tool cards, find/call, the /mcp/small endpoint and MCP_TOOLS=find. Offline except the live call to server_status."""
+    import statistics
+    import subprocess
+
+    import toolcards
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    index = server._card_index()
+    names = {c["name"] for c in index.cards}
+    registered = {t.name for t in server.mcp._tool_manager.list_tools()} - server.HIDDEN_TOOLS
+    ok("toolsearch: a card for every tool", names == registered, str(names ^ registered))
+    sizes = [len(c["text"]) / 4 for c in index.cards]
+    ok("toolsearch: cards are small (median <= 180 tokens, max <= 300)",
+       statistics.median(sizes) <= 180 and max(sizes) <= 300, f"median {statistics.median(sizes):.0f} max {max(sizes):.0f}")
+    bare = sorted(n for n in names if n not in toolcards.META)
+    ok("toolsearch: every tool has hand-written keywords (META in toolcards.py)", not bare, f"missing: {bare}")
+    ok("toolsearch: cards show args and an example", all("args:" in c["text"] and "e.g. {" in c["text"] for c in index.cards))
+    ok("toolsearch: ws tools list has one line per tool",
+       len(toolcards.catalogue(index.cards).splitlines()) == len(names))
+
+    rows = [json.loads(line) for line in Path(__file__).with_name("toolsearch_eval.jsonl").read_text().splitlines()]
+    rows = [r for r in rows if r["tool"] in names]
+    bm25 = toolcards.Index(index.cards, use_embeddings=False)
+    top3 = sum(r["tool"] in [c["name"] for c in bm25.rank(r["need"], 3)] for r in rows) / len(rows)
+    ok(f"toolsearch: BM25 top-3 on {len(rows)} labelled needs >= 93%", top3 >= 0.93, f"{top3:.1%}")
+    if index.vectors is not None:
+        top3 = sum(r["tool"] in [c["name"] for c in index.rank(r["need"], 3)] for r in rows) / len(rows)
+        ok("toolsearch: BM25 + embeddings top-3 >= 95%", top3 >= 0.95, f"{top3:.1%}")
+
+    ok("toolsearch: find ranks a card", "## reviews" in await server.find("ratings of a phone"))
+    ok("toolsearch: find(tool name) gives that card", (await server.find("web_search")).startswith("## web_search"))
+    ok("toolsearch: find(tools) lists every tool", len((await server.find("tools")).splitlines()) == len(names))
+    ok("toolsearch: call runs a tool", "provider" in await server.call("server_status", {}))
+    ok("toolsearch: call takes a JSON string", "provider" in await server.call("server_status", "{}"))
+    text = await err(server.call("web_search", {"q": "x"}))
+    ok("toolsearch: call lists the allowed args", "no argument q" in text and "query" in text, text)
+    text = await err(server.call("web_serch", {}))
+    ok("toolsearch: call names close tools", "Unknown tool" in text and "web_search" in text, text)
+    text = await err(server.call("web_search", {}))
+    ok("toolsearch: call gives the tool's own teaching error", "query: required" in text, text)
+    ok("toolsearch: call reaches a hidden tool", "urls" in (await err(server.call("fetch_pages", {"urls": []}))))
+
+    with socket.socket() as sock:  # a free port: fixed ones collide with other local servers
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    proc = subprocess.Popen([sys.executable, "server.py"], env=dict(os.environ, MCP_TRANSPORT="http", MCP_PORT=str(port)),
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        await asyncio.sleep(6)
+        h = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+        sizes = {}
+        async with httpx.AsyncClient(timeout=30) as c:
+            for path in ("mcp", "mcp/small"):
+                url = f"http://127.0.0.1:{port}/{path}"
+
+                async def rpc(method, params=None, id=1, headers=None, url=url):
+                    r = await c.post(url, headers=headers or h, json={"jsonrpc": "2.0", "id": id, "method": method,
+                                                                      "params": params or {}})
+                    return r
+
+                r = await rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                             "clientInfo": {"name": "test", "version": "1"}})
+                h2 = {**h, "mcp-session-id": r.headers["mcp-session-id"]}
+                await c.post(url, headers=h2, json={"jsonrpc": "2.0", "method": "notifications/initialized"})
+                tools = (await rpc("tools/list", id=2, headers=h2)).json()["result"]["tools"]
+                sizes[path] = {t["name"] for t in tools}, len(json.dumps(tools)) // 4
+                if path == "mcp/small":
+                    reply = (await rpc("tools/call", {"name": "call", "arguments": {"tool": "server_status", "args": {}}},
+                                       3, h2)).json()["result"]["content"][0]["text"]
+                    ok("toolsearch: /mcp/small call reaches any tool", "provider" in reply, reply)
+                    reply = (await rpc("tools/call", {"name": "find", "arguments": {"need": "weather"}},
+                                       4, h2)).json()["result"]["content"][0]["text"]
+                    ok("toolsearch: /mcp/small find works", "## live_data" in reply, reply)
+        ok("toolsearch: /mcp is unchanged (everything, plus find and call)",
+           sizes["mcp"][0] == server.ADVERTISED - server.HIDDEN_TOOLS and {"find", "call"} <= sizes["mcp"][0], len(sizes["mcp"][0]))
+        want = (server.SMALL_TOOLS & server.ENABLED) - server.HIDDEN_TOOLS
+        ok("toolsearch: /mcp/small lists find, call, always-on and lite",
+           sizes["mcp/small"][0] == want, str(sizes["mcp/small"][0] ^ want))
+        ok("toolsearch: /mcp/small is under 2500 tokens, a fifth of /mcp", sizes["mcp/small"][1] < 2500
+           and sizes["mcp/small"][1] * 5 < sizes["mcp"][1], f"{sizes['mcp/small'][1]} vs {sizes['mcp'][1]} tokens")
+    finally:
+        proc.terminate()
+
+    params = StdioServerParameters(command=sys.executable, args=["server.py"], cwd=os.getcwd(),
+                                   env=dict(os.environ, MCP_TOOLS="find"))
+    async with stdio_client(params) as (rd, wr):
+        async with ClientSession(rd, wr) as s:
+            await s.initialize()
+            listed = {t.name for t in (await s.list_tools()).tools}
+            ok("toolsearch: MCP_TOOLS=find lists only find, call, always-on", listed == {"find", "call"} | server.ALWAYS_ON,
+               str(sorted(listed)))
+            res = await s.call_tool("call", {"tool": "similar_pages", "args": {}})
+            ok("toolsearch: MCP_TOOLS=find still reaches every tool", "url: required" in res.content[0].text, res.content[0].text)
+
+
+async def accounts_tests():
+    import accounts
+
+    old_env = os.environ.get("WSM_ENV_FILE")
+    tmp = Path(tempfile.mkdtemp()) / "env"
+    tmp.write_text("\n".join(["# keep me", "GITHUB_TOKEN" + "=", "SEARXNG_URL=http://localhost:8888", ""]))
+    os.environ["WSM_ENV_FILE"] = str(tmp)
+    try:
+        non_sources = {"MCP_TOOLS", "FETCH_VISIBLE_BROWSER", "FETCH_ALLOW_PRIVATE", "WATCH_COUNTRY",
+                       "WATCH_INTERVAL_HOURS", "DOWNLOAD_ALLOW_ANY_DIR"}
+        wanted = {line.split("=")[0] for line in Path(__file__).with_name(".env.example").read_text().splitlines()
+                  if re.match(r"[A-Z0-9_]+=", line)} - non_sources
+        ok("accounts: registry covers every .env.example key", wanted <= accounts.ENV_NAMES, wanted - accounts.ENV_NAMES)
+        start = time.monotonic()
+        records = await accounts.status()
+        ok("accounts: status under 5 s, valid statuses", time.monotonic() - start < 5
+           and all(r["status"] in accounts.STATUSES for r in records), f"{time.monotonic() - start:.1f}s, {len(records)} sources")
+        ok("accounts: personal placeholders need_login", {r["status"] for r in records if r["group"] == "personal"} == {"needs_login"})
+        ok("accounts: set_key rejects unknown names and multi-line values",
+           all(_raises(f) for f in (lambda: accounts.set_key("PATH", "x"), lambda: accounts.set_key("GITHUB_TOKEN", "a\nb"))))
+        fake = "not-a-real-" + "fakefake1234"  # built at runtime so no secret-shaped literal is committed
+        saved = accounts.set_key("GITHUB_TOKEN", fake)
+        text = tmp.read_text()
+        ok("accounts: set_key writes .env atomically, 0600, keeps other lines",
+           f"GITHUB_TOKEN={fake}" in text and "# keep me" in text and "SEARXNG_URL=" in text
+           and oct(tmp.stat().st_mode & 0o777) == "0o600", oct(tmp.stat().st_mode & 0o777))
+        ok("accounts: set_key echoes only the last 4 characters", saved["saved"] == "...1234" and "fakefake" not in json.dumps(saved))
+        rec = (await accounts.status("github", refresh=True))[0]
+        ok("accounts: a rejected key is broken and never printed", rec["status"] == "broken"
+           and "fakefake" not in json.dumps(rec), rec["last_error"])
+        out = await accounts.begin_connect("slack")
+        ok("accounts: begin_connect on a placeholder hands back instructions", out["status"] == "needs_login" and out["instructions"])
+        await accounts.status("chrome:github", deep=True)
+        gh, amazon = (await accounts.test("chrome:github"), await accounts.test("chrome:amazon"))
+        ok("accounts: agent Chrome github is signed in", gh["status"] == "ready", gh["status"])
+        ok("accounts: agent Chrome amazon is not", amazon["status"] in ("needs_login", "waiting_for_user"), amazon["status"])
+    finally:
+        os.environ.pop("WSM_ENV_FILE", None)
+        if old_env:
+            os.environ["WSM_ENV_FILE"] = old_env
+        shutil.rmtree(tmp.parent, ignore_errors=True)
+
+
+async def jobs_tests():
+    import jobs
+
+    t = time.monotonic()
+    ats = await jobs.ats_search("machine learning engineer", limit=40)
+    comps = {j["company"] for j in ats}
+    ok("jobs: ATS ML engineer >=3 companies", len(ats) > 0 and len(comps) >= 3,
+       f"{len(ats)} jobs / {len(comps)} companies / {time.monotonic() - t:.0f}s")
+    ok("jobs: ATS compact line + url", bool(ats) and " · " in jobs._line(ats[0]) and ats[0]["url"].startswith("http"),
+       jobs._line(ats[0])[:90] if ats else "none")
+    hn = await outcome(jobs.hn_hiring("LLM", limit=10))
+    ok("jobs: HN who-is-hiring LLM", isinstance(hn, list) and len(hn) > 0
+       and hn[0]["url"].startswith("https://news.ycombinator.com/item?id="),
+       f"{len(hn) if isinstance(hn, list) else hn}"[:90])
+    rem = await outcome(jobs.search("python", sources=["remotive", "himalayas", "remoteok", "arbeitnow"], limit=8))
+    ok("jobs: remote boards python", isinstance(rem, str) and "remotive:" in rem and "himalayas:" in rem,
+       (rem.splitlines()[0] if isinstance(rem, str) else str(rem))[:90])
+    ok("jobs: remoteok link-back attribution", isinstance(rem, str) and "remoteok.com" in rem, "")
+    r = await outcome(jobs.resolve_company("Anthropic"))
+    ok("jobs: resolve_company from registry", isinstance(r, dict) and r.get("ats") == "greenhouse"
+       and r.get("slug") == "Anthropic", str(r)[:90])
+    li = await outcome(jobs.linkedin_jobs("ML engineer", "Bangalore", limit=10))
+    ok("jobs: LinkedIn ML engineer Bangalore (Chrome)",
+       (isinstance(li, list) and len(li) > 0) or "LoginRequired" in li, f"{len(li) if isinstance(li, list) else li}"[:90])
+    nk = await outcome(jobs.naukri_jobs("ML engineer", "Bangalore", limit=10))
+    ok("jobs: Naukri ML engineer Bangalore (Chrome)",
+       (isinstance(nk, list) and len(nk) > 0 and nk[0]["url"].startswith("https://www.naukri.com")) or "LoginRequired" in nk,
+       f"{len(nk) if isinstance(nk, list) else nk}"[:90])
+
+
+async def shopping_tests():
+    import shopping
+
+    ph = await shopping.price_history("https://www.amazon.in/dp/B09Y2MYL5C")
+    ok("shopping: price_history Amazon.in URL",
+       "lowest:" in ph and "average:" in ph and "verdict:" in ph and "amazon.in" in ph,
+       next((l for l in ph.splitlines() if l.startswith("lowest:")), "")[:90])
+    ok("shopping: price_history verdict", any(w in ph for w in ("good price", "average price", "high —")),
+       next((l for l in ph.splitlines() if l.startswith("verdict:")), ""))
+    cin = await shopping.compare("sony wh-1000xm5", "IN")
+    ok("shopping: compare IN cheapest first", "₹" in cin and ("amazon.in" in cin.lower() or "flipkart" in cin.lower()),
+       cin.splitlines()[1][:90] if len(cin.splitlines()) > 1 else cin[:90])
+    us = await outcome(shopping.compare("sony wh-1000xm5", "US"))
+    ok("shopping: compare US (Google Shopping or Amazon fallback)",
+       "prices for" in us or "CAPTCHA" in us or "no prices" in us, us[:90])
+
+
+def _raises(call) -> bool:
+    try:
+        call()
+    except ValueError:
+        return True
+    return False
+
+
 async def main():
     _reset()
     groups = (unit_tests, search_tests, paper_tests, fetch_tests, reddit_tests, social_tests, download_tests, discover_tests,
               llm_tests, research_tests, degradation_tests, media_tests, media_quality_tests, data_tests, usage_test,
-              transport_stdio, transport_http)
+              browser_tests, transport_stdio, transport_http, accounts_tests, toolsearch_tests, jobs_tests, shopping_tests,
+              ocr_tests)
     only = [a for a in sys.argv[1:] if not a.startswith("--")]  # e.g. `uv run test_stack.py media_tests`
     for group in [g for g in groups if not only or g.__name__ in only]:
         try:
