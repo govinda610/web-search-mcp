@@ -12,6 +12,7 @@ from collections import Counter, OrderedDict
 
 import numpy as np
 
+import genuine
 from store import STATE
 
 _MODEL_NAME = "Xenova/ms-marco-MiniLM-L-6-v2"
@@ -192,20 +193,22 @@ def best_passages_scored(text: str, query: str, limit: int = 1500) -> tuple[str,
     return "\n\n".join(picked)[:limit], (ranked[0][0] if _model is not None else None)
 
 
-def rank_results(query: str, results: list[dict], top: int = 25) -> list[dict]:
+def rank_results(query: str, results: list[dict], top: int = 25, genuine_mode: str = "") -> list[dict]:
     """Order search results by relevance: BM25 over title+snippet fused (reciprocal rank) with the
     engines' own order picks the `top` candidates; the cross-encoder then scores those (text cut to
     about 256 tokens) and its order is fused with the engines' once more, so a clear mismatch drops
-    but a good engine ranking is not thrown away."""
+    but a good engine ranking is not thrown away. genuine.apply then labels each result and (when on) moves
+    marketing/farm pages down and first-hand/community pages up by at most GENUINE_SHIFT ranks."""
     if len(results) < 2:
-        return results
+        return genuine.apply(query, results, genuine_mode)
     texts = [f"{r['title']}. {r.get('snippet', '')}"[:800] for r in results]
     bm25 = {t: s for s, t in _bm25(query, texts, len(texts))}
     by_bm25 = {i: rank for rank, i in enumerate(sorted(range(len(texts)), key=lambda i: -bm25[texts[i]]))}
     shortlist = sorted(range(len(results)), key=lambda i: -(1 / (60 + i) + 1 / (60 + by_bm25[i])))[:top]
     model = _load_model()
     if model is None:
-        return [results[i] for i in shortlist]
+        return genuine.apply(query, [results[i] for i in shortlist], genuine_mode)
     scores = _run(model, query, [texts[i] for i in shortlist])
     by_ce = {i: rank for rank, (_, i) in enumerate(sorted(zip(scores, shortlist), key=lambda x: -x[0]))}
-    return [results[i] for i in sorted(shortlist, key=lambda i: -(1 / (60 + i) + 1 / (60 + by_ce[i])))]
+    fused = [results[i] for i in sorted(shortlist, key=lambda i: -(1 / (60 + i) + 1 / (60 + by_ce[i])))]
+    return genuine.apply(query, fused, genuine_mode)  # GENUINE_RANKING: label, or also nudge hype/farm pages down a bounded number of ranks
