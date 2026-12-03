@@ -6,7 +6,8 @@ is set; logged-in sites) -> Crawl4AI (only if CRAWL4AI_URL is set; its Chromium 
 -> Camoufox in a visible window (passes DataDome) -> Jina reader
 (only if JINA_API_KEY is set). A site your ISP blocks (the connection itself fails) is retried
 through Tor with the same chain, and remembered as Tor-only. HTML -> markdown via trafilatura,
-PDF -> text via pymupdf. Extracted text is cached on disk for an hour.
+PDF -> text via pymupdf (scanned pages, and PNG/JPEG images, -> text via OCR; see ocr.py). Extracted
+text is cached on disk for an hour.
 """
 import asyncio
 import hashlib
@@ -21,11 +22,11 @@ from typing import NamedTuple
 from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
 
 import httpx
-import pymupdf
 import trafilatura
 from curl_cffi import AsyncSession
 
 import index
+import ocr
 import store
 from store import STATE
 
@@ -101,8 +102,9 @@ def is_pdf(content_type: str, body: bytes) -> bool:
 
 
 def is_binary(content_type: str, body: bytes) -> bool:
-    """Images, video, archives: nothing an agent can read as text. PDFs are binary too, but readable."""
-    if is_pdf(content_type, body):
+    """Video, audio, archives: nothing an agent can read as text. PDFs are binary too, but readable
+    (pymupdf), and so are PNG/JPEG images (OCR)."""
+    if is_pdf(content_type, body) or ocr.is_image(content_type, body):
         return False
     return content_type.startswith(("image/", "audio/", "video/")) or b"\0" in body[:2000]
 
@@ -150,8 +152,9 @@ def strip_html(html: str) -> str:
 
 def to_text(url: str, content_type: str, body: bytes) -> str:
     if is_pdf(content_type, body):
-        with pymupdf.open(stream=body, filetype="pdf") as doc:
-            return "\n\n".join(page.get_text() for page in doc).strip()
+        return ocr.pdf_text(body)  # text layer per page; scanned pages OCRed, labelled
+    if ocr.is_image(content_type, body):
+        return ocr.image_text(body)
     if "html" in content_type or body.lstrip()[:1] == b"<":
         markdown = trafilatura.extract(body, url=url, output_format="markdown",
                                        with_metadata=True, include_comments=False)
@@ -565,7 +568,9 @@ async def _escalate(url: str, timeout: int, proxy: str | None, interactive: bool
             continue
         if is_binary(content_type, body):
             raise FetchError(f"{name}: not a readable page ({content_type or 'binary data'}, {len(body):,} bytes)")
-        text = await asyncio.to_thread(to_text, url, content_type, body)  # pymupdf/trafilatura are CPU-bound
+        text = await asyncio.to_thread(to_text, url, content_type, body)  # pymupdf/trafilatura/OCR are CPU-bound
+        if ocr.is_image(content_type, body) and not text.strip():  # a photo: no browser stage will find text either
+            raise FetchError(f"{name}: an image with no readable text ({content_type}, {len(body):,} bytes)")
         # A JS app shell: lots of HTML, almost no text. The browser stage renders it.
         if name == "curl_cffi" and len(text) < 300 and (len(body) > 20000 or (len(body) > 2000 and b"<script" in body)):
             attempts.append(f"{name}: JS shell ({len(body)}B html -> {len(text)} chars text)")
