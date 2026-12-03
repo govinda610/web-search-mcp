@@ -1,0 +1,147 @@
+"""Guided setup for web-search-mcp: what is connected, what is not, and how to fix it.
+  uv run setup_cli.py                    guided walkthrough of what is not ready, most valuable first
+  uv run setup_cli.py status [--json] [group]   groups: keys infra llm logins personal
+  uv run setup_cli.py doctor             deep-check everything (logs in, probes Chrome) and list fixes
+  uv run setup_cli.py connect <source>   start connecting; hands back for the part only you can do
+  uv run setup_cli.py set-key ENV_NAME   prompts without echo, writes .env (chmod 600); never prints it
+  uv run setup_cli.py test <source>      fresh check of one source
+  uv run setup_cli.py open-chrome <site> open that site's login page in the agent Chrome
+Set WSM_ENV_FILE to use another env file (tests)."""
+import argparse
+import asyncio
+import getpass
+import json
+import os
+import sys
+
+import accounts
+
+COLOURS = {"ready": "32", "needs_key": "33", "needs_login": "33", "waiting_for_user": "36", "broken": "31",
+           "disabled": "90", "unknown": "90"}
+USE_COLOUR = sys.stdout.isatty() and "NO_COLOR" not in os.environ
+
+
+def paint(text: str, code: str) -> str:
+    return f"\033[{code}m{text}\033[0m" if USE_COLOUR else text
+
+
+def line(rec: dict) -> str:
+    note = rec["last_error"] or rec["detail"]
+    return f"  {paint(f'{rec['status']:<17}', COLOURS[rec['status']])}{rec['source']:<19}{note[:58]}"
+
+
+def show_status(records: list[dict]) -> None:
+    group = None
+    for rec in records:
+        if rec["group"] != group:
+            group = rec["group"]
+            print(paint(f"\n{group}", "1"))
+        print(line(rec))
+    counts: dict[str, int] = {}
+    for rec in records:
+        counts[rec["status"]] = counts.get(rec["status"], 0) + 1
+    print("\n" + "  ".join(paint(f"{n} {s}", COLOURS[s]) for s, n in counts.items()))
+
+
+def show_connect(result: dict) -> None:
+    print(f"{paint(result['status'], COLOURS[result['status']])}  {result['source']}")
+    if result.get("url"):
+        print(f"  url: {result['url']}")
+    if result.get("code"):
+        print(f"  code: {result['code']}")
+    print(f"  {result['instructions']}")
+
+
+def prompt_key(name: str) -> None:
+    if name not in accounts.ENV_NAMES:
+        raise ValueError(f"{name} is not a setting this server reads")
+    value = getpass.getpass(f"{name} (input hidden, Enter to skip): ")
+    if not value.strip():
+        print("  skipped")
+        return
+    saved = accounts.set_key(name, value)
+    print(f"  saved {name} {saved['saved']} to {accounts.env_file()}; restart the server to use it")
+
+
+async def walkthrough() -> None:
+    records = await accounts.status()
+    show_status(records)
+    todo = [r for r in records if r["status"] != "ready" and r["group"] != "personal"
+            and r["group"] != "llm"]
+    todo.sort(key=lambda r: -r["value"])
+    if not todo or not sys.stdin.isatty():
+        return
+    print(paint("\nWalkthrough: most valuable first. Enter = next, q = quit.", "1"))
+    for rec in todo:
+        print(f"\n{paint(rec['title'], '1')}  [{rec['status']}, {rec['cost']}]")
+        print(f"  unlocks: {rec['what_it_unlocks']}\n  how: {rec['how_to_get']}")
+        if rec["signup_url"]:
+            print(f"  url: {rec['signup_url']}")
+        keys = [e["name"] for e in rec["env"] if not e["set"]] if rec["status"] == "needs_key" else []
+        if keys:
+            answer = input("  [k] enter key now, Enter to skip, q to quit: ").strip().lower()
+            if answer == "q":
+                return
+            if answer == "k":
+                for name in keys:
+                    prompt_key(name)
+        elif rec["group"] == "logins" or rec["source"] == "chrome":
+            answer = input("  [c] connect now, Enter to skip, q to quit: ").strip().lower()
+            if answer == "q":
+                return
+            if answer == "c":
+                show_connect(await accounts.begin_connect(rec["source"]))
+        elif input("  Enter = next, q to quit: ").strip().lower() == "q":
+            return
+
+
+async def run(args) -> int:
+    if args.cmd is None:
+        await walkthrough()
+    elif args.cmd == "status":
+        records = await accounts.status(args.group or "", refresh=args.refresh)
+        print(json.dumps(records, indent=1)) if args.json else show_status(records)
+    elif args.cmd == "doctor":
+        report = await accounts.doctor()
+        if args.json:
+            print(json.dumps(report, indent=1))
+            return 0
+        show_status(report["records"])
+        print(paint("\nTo fix, most valuable first:", "1"))
+        for fix in report["fix"]:
+            print(f"  {fix['source']:<19}{fix['status']:<17}{fix['how_to_get'][:80]}")
+    elif args.cmd == "connect":
+        show_connect(await accounts.begin_connect(args.source))
+    elif args.cmd == "open-chrome":
+        show_connect(await accounts.begin_connect(f"chrome:{args.site.removeprefix('chrome:')}"))
+    elif args.cmd == "test":
+        rec = await accounts.test(args.source)
+        print(line(rec))
+        return 0 if rec["status"] == "ready" else 1
+    elif args.cmd == "set-key":
+        prompt_key(args.name)
+    return 0
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description="web-search-mcp setup")
+    sub = p.add_subparsers(dest="cmd")
+    st = sub.add_parser("status")
+    st.add_argument("group", nargs="?", default="")
+    st.add_argument("--json", action="store_true")
+    st.add_argument("--refresh", action="store_true", help="ignore the 60 s cache")
+    d = sub.add_parser("doctor")
+    d.add_argument("--json", action="store_true")
+    sub.add_parser("connect").add_argument("source")
+    sub.add_parser("test").add_argument("source")
+    sub.add_parser("set-key").add_argument("name", metavar="ENV_NAME")
+    sub.add_parser("open-chrome").add_argument("site")
+    try:
+        return asyncio.run(run(p.parse_args()))
+    except (ValueError, KeyboardInterrupt) as e:
+        print(f"error: {e}" if str(e) else "", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
