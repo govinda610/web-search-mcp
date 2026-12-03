@@ -13,6 +13,7 @@ import datasets
 import genuine
 import media
 import providers
+import quota
 from media import http
 
 _UA = "web-search-mcp/1.0 (+https://github.com/govinda610/web-search-mcp)"
@@ -318,7 +319,12 @@ _MAPS_JS = """() => JSON.stringify({title: document.querySelector('h1')?.innerTe
 
 
 async def google_maps(query: str, limit: int) -> list[dict]:
-    if key := os.environ.get("GOOGLE_PLACES_API_KEY"):
+    # The key is billed (Text Search with reviews = an Enterprise + Atmosphere SKU, ~1,000 free calls a month);
+    # count every call and use the agent Chrome once this month's cap is spent.
+    key = os.environ.get("GOOGLE_PLACES_API_KEY")
+    cap = int(os.environ.get("GOOGLE_PLACES_MONTHLY_CAP", "200"))
+    if key and quota.used_this_month("google_places") < cap:
+        quota.record("google_places")
         return await _google_places_api(query, limit, key)
     url = f"https://www.google.com/maps/search/{quote(query)}"
     async with _chrome_lock, chrome.session(url, "call reviews again", settle=5, timeout=50) as page:
