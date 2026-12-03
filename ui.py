@@ -2,7 +2,8 @@
 
 Unlike the tools, which merge their sources into one answer for an agent, the page shows what
 every source returned on its own, as each one finishes, next to the merged list. It calls the same
-source functions the tools use, so a fix to a source shows up in both.
+source functions the tools use, so a fix to a source shows up in both. News, Social and Live call
+what news_search, social_fetch and live_data call (datasets, social, sources.reddit_fetch, live).
 
 Only reachable as localhost, and every /ui/api call must carry the X-Requested-With header: a
 browser can't add that header cross-site without a CORS preflight, which these routes never
@@ -10,18 +11,24 @@ answer, so a web page you visit can't make this server search or download things
 import asyncio
 import itertools
 import json
+import re
 import time
+from datetime import date, timedelta
 from pathlib import Path
 
 import httpx
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
+import datasets
 import health
 import knowledge
+import live
 import media
 import movies
 import papers
+import social
+import sources
 import torrent
 from store import trim
 
@@ -30,9 +37,11 @@ HEADER = ("x-requested-with", "web-search-ui")
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 SEARXNG_CATEGORIES = ["general", "news", "images", "videos", "science", "it", "files", "music", "social media"]
 SOURCE_TIMEOUT = 150  # seconds; the page shows each source as it lands, so slow ones only delay their own panel
+RECENCY_DAYS = {"day": 1, "week": 7, "month": 31, "year": 366}  # as news_search
+LIVE_KINDS = [*live.KINDS, "places", "sec_filings"]  # live_data's kinds: live.KINDS plus two from datasets
 _jobs: dict[int, dict] = {}
 _job_ids = itertools.count(1)
-_job_tasks: set[asyncio.Task] = set()  # keeps running downloads alive
+_job_tasks: dict[int, asyncio.Task] = {}  # keeps running downloads alive, and lets the page cancel them
 
 
 def _allowed(request: Request, api: bool) -> bool:
@@ -74,6 +83,40 @@ async def _media_merged(query: str, category: str, lists: list) -> dict:
     retries = await media._retry_queries(query, category) if category in ("movies", "tv") and not found else []
     return {"type": "merged", "catalog": catalog, "results": found,
             "retries": [{"why": why, "query": q} for why, q in retries]}
+
+
+async def _google_news(query: str, recency: str, limit: int) -> list[dict]:
+    items = await datasets.google_news(query, recency, limit)
+    await datasets.resolve_google_news(items)  # as news_search: the article's own URL, not Google's redirect
+    return items
+
+
+async def _tool(body: dict) -> str:
+    """The text tools, called the way server.py's live_data, social_fetch and news_search(trends) call them."""
+    query, what = str(body.get("query", "")).strip(), body.get("tool")
+    if not query:
+        raise ValueError("empty query")
+    if what == "live":
+        kind = body.get("kind")
+        if kind == "places":
+            place, _, near = query.partition(" near ")
+            return await datasets.places(place.strip(), near.strip())
+        if kind == "sec_filings":
+            m = re.match(r"^(.*?)\s+(10-K|10-Q|8-K|S-1|20-F|6-K|DEF 14A|13F-HR|4)$", query, re.IGNORECASE)
+            company, form = (m.group(1), m.group(2).upper()) if m else (query, "")
+            return await datasets.sec_filings(company, form)
+        if kind not in live.KINDS:
+            raise ValueError(f"unknown kind {kind!r}")
+        return await live.KINDS[kind](query)
+    if what == "social":
+        limit = max(1, min(int(body.get("limit") or 10), 100))
+        if re.match(r"^/?r/\w+/?$", query) or sources.classify(query) == "reddit":
+            return await sources.reddit_fetch(query, sort=body.get("sort") or "hot", limit=limit)
+        return await social.read(query, min(limit, 50))
+    if what == "trends":
+        timespan = {"day": "1d", "week": "1w", "month": "1m", "year": "3m"}.get(body.get("recency"), "1w")
+        return await datasets.news_trends(query, timespan, max(1, min(int(body.get("limit") or 10), 20)))
+    raise ValueError(f"unknown tool {what!r}")
 
 
 def register(mcp, env: dict, fetch_page, media_download, book_download) -> None:
@@ -120,6 +163,24 @@ def register(mcp, env: dict, fetch_page, media_download, book_download) -> None:
             engines = [s for s in chosen if s not in extra]
             if engines or not chosen:  # nothing chosen = the category's default engines
                 jobs.append(searxng(query, "science" if tab == "papers" else category or "general", engines, params))
+        if tab == "news":
+            recency = p.get("recency") if p.get("recency") in RECENCY_DAYS else "week"
+            since = str(date.today() - timedelta(days=RECENCY_DAYS[recency]))
+            engines = [s for s in chosen if s != "google_news"]
+
+            async def news_engines() -> list[dict]:
+                # as news_search: SearXNG drops dated news engines when time_range is set, so ask
+                # unfiltered and keep the articles dated inside the window
+                events = await searxng(query, "news", engines, {})
+                for ev in events:
+                    ev["results"] = [r for r in ev["results"] if r["date"] >= since]
+                    if ev["status"] == "ok" and not ev["results"]:
+                        ev["status"] = "empty"
+                return events
+            if engines or not chosen:
+                jobs.append(news_engines())
+            if not chosen or "google_news" in chosen:
+                jobs.append(_run("google_news", lambda: _google_news(query, recency, limit)))
         if tab == "papers":
             names = [s for s in chosen if s in extra] if chosen else list(extra)
             jobs += [_run(n, lambda f=extra[n]: f(query, limit, 20)) for n in names]
@@ -178,8 +239,21 @@ def register(mcp, env: dict, fetch_page, media_download, book_download) -> None:
             except Exception as e:  # noqa: BLE001
                 return JSONResponse({"error": str(e)}, status_code=502)
             return JSONResponse({"text": text})
+        if action == "tool":
+            start = time.monotonic()
+            try:
+                text = await asyncio.wait_for(_tool(body), SOURCE_TIMEOUT)
+            except Exception as e:  # noqa: BLE001 - shown on the page
+                error = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
+                return JSONResponse({"error": error[:600]}, status_code=502)
+            return JSONResponse({"text": text, "ms": int((time.monotonic() - start) * 1000)})
         if action == "download":
             return JSONResponse(_start_download(body, media_download, book_download))
+        if action == "cancel":
+            task = _job_tasks.get(int(body.get("id") or 0))
+            if task:
+                task.cancel()
+            return JSONResponse({"cancelled": bool(task)})
         return JSONResponse({"error": f"unknown action {action}"}, status_code=404)
 
     async def _sources() -> dict:
@@ -197,6 +271,8 @@ def register(mcp, env: dict, fetch_page, media_download, book_download) -> None:
         names = {f.__name__ for fns in media.SOURCES.values() for f in fns} | set(knowledge.SOURCES) \
             | {f.__name__ for f in papers.EXTRA_SOURCES}
         return {"searxng": engines, "papers": [f.__name__ for f in papers.EXTRA_SOURCES],
+                "news": [*engines.get("news", []), "google_news"], "live": LIVE_KINDS,
+                "social": sorted({*social._HOSTS.values(), "reddit", "mastodon", "tumblr"}),
                 "knowledge": {"all": list(knowledge.SOURCES), "default": knowledge.DEFAULT},
                 "media": {cat: [f.__name__ for f in fns] for cat, fns in media.SOURCES.items()},
                 "catalogs": sorted(media.CATALOGS), "trackers": torrent.TRACKERS,
@@ -207,13 +283,22 @@ def _start_download(body: dict, media_download, book_download) -> dict:
     """Downloads run in the background; the page polls /ui/api/jobs for progress."""
     job = {"id": next(_job_ids), "label": body.get("label") or body.get("url") or body.get("md5"),
            "folder": "~/Downloads/books" if body.get("md5") else "~/Downloads/media",  # the tools' defaults
-           "status": "running", "progress": "", "result": ""}
+           "status": "running", "progress": "", "fraction": None, "result": "", "started": time.time()}
     _jobs[job["id"]] = job
     trim(_jobs, 50)
 
     class Progress:  # stands in for the MCP Context: the tools report progress through it
         async def report_progress(self, done, total, message):
             job["progress"] = message
+            # the tools report "name: 38/120 MB" or "45.2%"; turn either into a fraction for the page's bar
+            part = re.search(r"(\d+(?:\.\d+)?)/(\d+(?:\.\d+)?) [KMG]B", message or "")
+            pct = re.search(r"(\d+(?:\.\d+)?)%", message or "")
+            if total:
+                job["fraction"] = done / total
+            elif part and float(part.group(2)):
+                job["fraction"] = min(1.0, float(part.group(1)) / float(part.group(2)))
+            elif pct:
+                job["fraction"] = float(pct.group(1)) / 100
 
     async def work():
         try:
@@ -223,10 +308,12 @@ def _start_download(body: dict, media_download, book_download) -> dict:
                 job["result"] = await media_download(url=body["url"], format=body.get("format") or "mp4",
                                                      ctx=Progress())
             job["status"] = "done"
+        except asyncio.CancelledError:
+            job["status"], job["result"] = "cancelled", "Cancelled. A partial file may be left in the folder."
         except Exception as e:  # noqa: BLE001
             job["status"], job["result"] = "failed", str(e)
 
     task = asyncio.ensure_future(work())
-    _job_tasks.add(task)
-    task.add_done_callback(_job_tasks.discard)
+    _job_tasks[job["id"]] = task
+    task.add_done_callback(lambda _: _job_tasks.pop(job["id"], None))
     return job
