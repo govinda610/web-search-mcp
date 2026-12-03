@@ -242,8 +242,9 @@ def _logins() -> None:
 
 def _personal() -> None:
     """Placeholders: no adapters yet, so every one is needs_login with the setup steps from R-029."""
-    def one(name, title, unlocks, how, auth="oauth_pkce", value=3, url="", scopes=(), risk=(), steps=""):
-        reg(name, "personal", title, unlocks, how, url, auth=auth, value=value, scopes=scopes, risk=risk, steps=steps)
+    def one(name, title, unlocks, how, auth="oauth_pkce", value=3, url="", scopes=(), risk=(), steps="", env_vars=()):
+        reg(name, "personal", title, unlocks, how, url, auth=auth, value=value, scopes=scopes, risk=risk, steps=steps,
+            env_vars=env_vars)
 
     one("google_account", "Google: Gmail, Calendar, Drive", "Read mail, events and files", "Create a Google Cloud project, "
         "enable Gmail/Calendar/Drive APIs, make a Desktop OAuth client, log in read-only (gws/gwscli/gog)",
@@ -252,14 +253,15 @@ def _personal() -> None:
         risk=["reads_whole_mailbox", "unverified_app_screen"],
         steps="Choose the account; add it as test user if the app is in testing mode; consent to the read-only scopes.")
     one("whatsapp", "WhatsApp (wacli)", "Search and read your chats from a local SQLite mirror",
-        "Install wacli, run `wacli auth`, scan the QR", auth="linked_device", value=4,
-        scopes=["linked device (run wacli with --read-only)"],
+        "wacli 0.26.1 is installed; run `wacli auth` in your terminal and scan the QR under Linked devices",
+        auth="linked_device", value=4, scopes=["linked device, read only (every read runs wacli --read-only)"],
         risk=["unofficial_client", "tos_violation_ban_risk", "whole_account"],
-        steps="Run `wacli auth` and scan the QR under Linked Devices; accept the unofficial-client risk.")
+        steps="Run `wacli auth --history-days 30 --history-max-per-chat 200`, scan the QR under Linked devices; reads only, sending is off.")
     one("telegram", "Telegram (Telethon)", "Read private chats (public channels already work via social_fetch)",
-        "api_id/api_hash from my.telegram.org, then phone number + login code", auth="user_session",
-        url="https://my.telegram.org/apps", risk=["whole_account", "tos_grey", "session_file_is_a_secret"],
-        steps="Create the app, log in with a code; the .session file is a secret and belongs in the keychain.")
+        "api_id/api_hash from my.telegram.org (set-key), then `uv run personal_chat.py telegram-login` in your terminal",
+        auth="user_session", url="https://my.telegram.org/apps", env_vars=("TELEGRAM_API_ID", "TELEGRAM_API_HASH"),
+        risk=["whole_account", "tos_grey", "session_file_is_a_secret"],
+        steps="Create the app, log in with phone + code (+2FA) in your terminal; state/telegram.session is a secret (0600); reads only.")
     one("slack", "Slack", "Search and read workspace messages (read tools only)",
         "Approve the Slack MCP integration (mcp.slack.com/mcp) or install a bot with history scopes",
         url="https://api.slack.com/apps", scopes=["channels:history", "groups:history", "im:history", "files:read"],
@@ -578,7 +580,7 @@ async def _personal_status(name: str, deep: bool) -> tuple[str, str, str]:
                  "chrome_history": personal.chrome_status}.get(name)
         if found is None:
             return "needs_login", "no adapter yet; setup steps are in how_to_get", ""
-        status, detail = found()
+        status, detail = await found(deep) if name in ("whatsapp", "telegram") else found()
         return status, detail, ""
     except Exception as e:  # noqa: BLE001 - any failure is the health check's answer
         return "broken", "", _scrub(f"{type(e).__name__}: {e}")[:200]
