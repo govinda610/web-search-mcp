@@ -52,6 +52,8 @@ CHALLENGE_MARKERS = (
     "<title>error 1015",                          # Cloudflare rate limit
     "<title>sci-hub: are you are robot",         # Sci-Hub captcha
     "<title>making sure you",                    # Anubis proof-of-work (HAL, many open-source sites)
+    "<title>verifying your browser",             # Turnstile gate served with HTTP 200 (OpenReview)
+    "<title>verifying you are human",            # Cloudflare Turnstile interstitial
 )
 RETRYABLE = (401, 403, 429, 503)  # statuses a stealthier fetcher may get past
 BROWSER_SLOTS = asyncio.Semaphore(2)  # each Camoufox instance is a full browser
@@ -75,6 +77,11 @@ def is_unreachable(e: Exception) -> bool:
 
 class FetchError(Exception):
     pass
+
+
+class LoginWall(FetchError):
+    """The site needs a login; a tab is open at its login page in the agent Chrome. Ends the stage
+    chain at once so no later stage's error buries the instruction for the user."""
 
 
 class Page(NamedTuple):
@@ -344,31 +351,24 @@ async def _camoufox_visible(url: str, timeout: int, proxy: str | None = None, de
 
 
 async def _chrome_cdp(url: str, timeout: int, proxy: str | None = None, deadline: float | None = None):
-    """Open the page in a tab of your own running Chrome, with its logins and cookies, over the
-    DevTools protocol. For sites that need an account (Instagram, X, LinkedIn) or reject Firefox.
-    Opt-in: start Chrome with --remote-debugging-port=9222 and set CHROME_CDP_URL=http://127.0.0.1:9222."""
-    endpoint = os.environ.get("CHROME_CDP_URL")
-    if not endpoint:
+    """Open the page in a background tab of the logged-in agent Chrome (started if it is down and
+    CHROME_PROFILE_DIR is set), with its logins and cookies, over the DevTools protocol. For sites
+    that need an account (Instagram, LinkedIn, GitHub) or reject Firefox. Opt-in: CHROME_CDP_URL.
+    A login wall raises LoginWall and leaves the tab open for the user to log in."""
+    if not os.environ.get("CHROME_CDP_URL"):
         raise FetchError("CHROME_CDP_URL not set")
     if proxy:
         raise FetchError("skipped: your Chrome can't be routed through Tor per tab")
-    from playwright.async_api import async_playwright
+    import chrome
 
-    async with async_playwright() as p:
-        browser = await p.chromium.connect_over_cdp(endpoint, timeout=5000)
-        page = await browser.contexts[0].new_page()
-        try:
-            await page.goto(url, wait_until="domcontentloaded", timeout=_cap(timeout, deadline) * 2000)
-            await check_url(page.url)  # a redirect the tab followed could land on a private address
-            try:
-                await page.wait_for_load_state("networkidle", timeout=5000)
-            except Exception:  # noqa: BLE001, S110 - pages with long-polling never go idle; content is fine
-                pass
-            body = (await page.content()).encode()
-        finally:
-            await page.close()  # closes only our tab; browser.close() below just disconnects
-            await browser.close()
-    return 200, "text/html", body
+    try:
+        final_url, html, _ = await chrome.render(url, _cap(timeout, deadline) * 2, 'call again with method="chrome"')
+        await check_url(final_url)  # a redirect the tab followed could land on a private address
+    except chrome.LoginRequired as e:
+        raise LoginWall(str(e)) from e
+    except Exception as e:  # Chrome down, no profile to start it: let the next stage try
+        raise FetchError(str(e)) from e
+    return 200, "text/html", html.encode()
 
 
 STAGES = [("curl_cffi", _curl_cffi), ("camoufox", _camoufox), ("chrome_cdp", _chrome_cdp),
@@ -413,6 +413,13 @@ async def fetch(url: str, timeout: int = 15, interactive: bool = True, on_stage=
     end = time.monotonic() + deadline
     try:
         page = await _live_fetch(url, timeout, interactive, on_stage, end, host)
+    except LoginWall:
+        # A paywalled article often redirects to a login page; its archived copy is the better answer.
+        # Only when there is none does the agent need to ask the user to log in.
+        page = await _paywall_fallback(url, timeout, on_stage)
+        if page:
+            return page
+        raise
     except FetchError:
         page = await _paywall_fallback(url, timeout, on_stage)
         if page:
@@ -543,6 +550,8 @@ async def _escalate(url: str, timeout: int, proxy: str | None, interactive: bool
             await on_stage(name + (" via Tor" if proxy else ""))
         try:
             status, content_type, body = await stage(url, timeout, proxy, deadline=deadline)
+        except LoginWall:
+            raise
         except Exception as e:  # noqa: BLE001 - any stage failure escalates to the next
             if name == "curl_cffi" and is_unreachable(e):
                 # a browser can't get past a cut connection either; skip straight to the Tor retry

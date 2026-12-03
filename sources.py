@@ -1,12 +1,13 @@
-"""Source-specific fetchers: Reddit (public .json), YouTube transcripts. Plus URL routing."""
+"""Source-specific fetchers: Reddit (agent Chrome, Arctic Shift, RSS), YouTube transcripts. Plus URL routing."""
 import asyncio
 import random
 import re
 import time
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import httpx
 
+import chrome
 import transcribe
 from providers import ProviderError
 from store import trim
@@ -73,32 +74,6 @@ async def _reddit_get_locked(url: str, timeout: int) -> str:
         return r.text
 
 
-async def _arctic_post(post_id: str, timeout: int, limit: int = 10):
-    """Post title/body + top comments from the Arctic Shift archive (free, no auth), or None."""
-    async with httpx.AsyncClient(timeout=timeout) as c:
-        post_r, comments_r = await asyncio.gather(
-            c.get(f"{ARCTIC}/posts/ids", params={"ids": post_id}),
-            c.get(f"{ARCTIC}/comments/tree", params={"link_id": post_id, "limit": limit + 2}))
-    post_r.raise_for_status()
-    comments_r.raise_for_status()
-    posts = post_r.json().get("data") or []
-    if not posts:
-        return None
-    post = posts[0]
-    lines = [f"POST: {post.get('title', '')} (r/{post.get('subreddit', '?')}, "
-             f"u/{post.get('author', '?')}, score {post.get('score', '?')})"]
-    if post.get("selftext"):
-        lines.append(post["selftext"][:3000])
-    lines.append("COMMENTS:")
-    for cm in (comments_r.json().get("data") or [])[:limit]:
-        if isinstance(cm, dict) and isinstance(cm.get("data"), dict):
-            cm = cm["data"]  # arctic returns reddit-listing-style {kind, data} wrappers
-        body = (cm.get("body") or "").replace("\n", " ")[:350]
-        if body:
-            lines.append(f"  > [u/{cm.get('author', '?')}] {body}")
-    return "\n".join(lines)
-
-
 REDDIT_HOSTS = ("reddit.com", "redd.it")
 YT_HOSTS = ("youtube.com", "youtu.be")
 
@@ -119,10 +94,10 @@ def classify(url: str) -> str:
     return "generic"
 
 
-async def _reddit_rss(sub: str, sort: str, limit: int, timeout: int) -> str:
-    """Subreddit feed via native RSS (unblocked, free)."""
+async def _reddit_rss(sub: str, sort: str, limit: int, timeout: int, window: str = "") -> str:
+    """Subreddit feed via native RSS (unblocked, free); window is top's time span."""
     text = await _throttled_reddit_get(
-        f"https://www.reddit.com/r/{sub}/{sort}.rss?limit={limit}", timeout)
+        f"https://www.reddit.com/r/{sub}/{sort}.rss?limit={limit}" + (f"&t={window}" if window else ""), timeout)
     out = []
     for e in re.findall(r"<entry>(.*?)</entry>", text, re.S)[:limit]:
         title = re.search(r"<title>(.*?)</title>", e, re.S)
@@ -167,27 +142,312 @@ async def _resolve_share_link(url: str, timeout: int) -> str:
     return url  # not a redirect after all; fall through and let the caller handle it
 
 
-async def reddit_fetch(target: str, sort: str = "hot", limit: int = 15,
-                       timeout: int = 15) -> str:
-    """target: post/permalink URL (Arctic Shift archive -> throttled RSS) or subreddit."""
+# ---- Reddit: several routes, first success wins, every success cached for 5 minutes ----
+_CACHE_TTL = 300.0
+_route_cache: dict = {}
+
+
+def _cache_get(key):
+    hit = _route_cache.get(key)
+    if hit and time.time() - hit[0] < _CACHE_TTL:
+        return hit[1]
+
+
+def _cache_put(key, value):
+    _route_cache[key] = (time.time(), value)
+    trim(_route_cache)
+
+
+def _utc(ts) -> str:
+    """'2026-08-05T16:03:56+0000' or epoch seconds -> '2026-08-05 16:03 UTC'."""
+    if isinstance(ts, (int, float)):
+        return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(ts))
+    if not ts:
+        return "?"
+    return str(ts)[:16].replace("T", " ") + " UTC" if re.match(r"\d{4}-\d\d-\d\dT", str(ts)) else str(ts)
+
+
+def _rows_text(rows: list[dict]) -> str:
+    """Posts in the compact list format: title, url, then author, score, comments, date."""
+    return "\n".join(
+        f"- {r['title']}\n  {r['url']}\n  (u/{r.get('author', '?')}, score {r.get('score', '?')}, "
+        f"{r.get('comments', '?')} comments{'' if r.get('date', '?') == '?' else ', ' + r['date']})" for r in rows)
+
+
+async def _run_routes(key: tuple, routes: list, fallback: list | None = None) -> str:
+    """Try (name, async fn) routes in order; a cached route answers at once. LoginRequired passes through.
+    fallback[0] holds text from a route that answered but was incomplete: used if nothing else works."""
+    for name, _ in routes:
+        hit = _cache_get((name,) + key)
+        if hit:
+            return hit
+    errors = []
+    for name, fn in routes:
+        try:
+            text = await fn()
+        except chrome.LoginRequired:
+            raise
+        except Exception as e:  # noqa: BLE001 - every route may fail; the reasons are reported together
+            errors.append(f"{name}: {str(e) or type(e).__name__}")
+            continue
+        _cache_put((name,) + key, text)
+        return text
+    if fallback:
+        return fallback[0]
+    raise RuntimeError("Reddit unreadable, every route failed: " + "; ".join(errors))
+
+
+# Page readers for the logged-in agent Chrome: DOM attributes only, nothing is clicked or typed.
+_JS_FEED = """() => [...document.querySelectorAll('shreddit-post')].map(p => ({
+  title: p.getAttribute('post-title'), permalink: p.getAttribute('permalink'), score: p.getAttribute('score'),
+  comments: p.getAttribute('comment-count'), author: p.getAttribute('author'),
+  created: p.getAttribute('created-timestamp'), sub: p.getAttribute('subreddit-prefixed-name')}))"""
+_JS_POST = """() => { const p = document.querySelector('shreddit-post');
+  const own = c => [...c.querySelectorAll('[slot=comment]')].find(e => e.closest('shreddit-comment') === c);
+  return {post: p && {title: p.getAttribute('post-title'), author: p.getAttribute('author'),
+    score: p.getAttribute('score'), sub: p.getAttribute('subreddit-prefixed-name'),
+    text: (p.querySelector('[slot=text-body]') || {}).innerText || ''},
+   comments: [...document.querySelectorAll('shreddit-comment')].map(c => ({author: c.getAttribute('author'),
+    score: c.getAttribute('score'), depth: +c.getAttribute('depth') || 0, body: (own(c) || {}).innerText || ''}))} }"""
+_JS_SEARCH = """() => [...document.querySelectorAll('[data-testid^=search-post]')].filter(u => u.querySelector('a[data-testid=post-title]')).map(u => {
+  const a = u.querySelector('a[data-testid=post-title]'), t = u.querySelector('search-telemetry-tracker');
+  let ctx = {}; try { ctx = JSON.parse(t.getAttribute('data-faceplate-tracking-context')); } catch (e) {}
+  const m = u.innerText.match(/([\\d.,]+[kK]?) votes?\\W*([\\d.,]+[kK]?) comments?/);
+  const age = (u.innerText.match(/\\b\\d+\\s?(?:s|min|m|h|d|w|mo|y|yr)\\s+ago/) || [])[0];
+  return {title: a && a.getAttribute('aria-label'), permalink: a && a.getAttribute('href'),
+    author: ctx.profile && ctx.profile.name, sub: ctx.subreddit && 'r/' + ctx.subreddit.name,
+    score: m && m[1], comments: m && m[2], created: age, snippet: ctx.search && ctx.search.snippet}})"""
+
+
+async def _chrome_page(url: str, js: str, count, limit: int, wait_for: str = ""):
+    """Evaluate js on url in a background tab, scrolling a little (up to 4 times) until count(data) >= limit."""
+    if not chrome.endpoint():
+        raise RuntimeError("CHROME_CDP_URL not set")
+    async with chrome.session(url, settle=5) as page:
+        if wait_for:  # content that loads after the page: wait for it, but not forever
+            try:
+                await page.wait_for_selector(wait_for, timeout=8000)
+            except Exception:  # noqa: BLE001, S110 - e.g. a post with no comments
+                pass
+        data = await page.evaluate(js)
+        for _ in range(4):
+            if count(data) >= limit:
+                break
+            await page.mouse.wheel(0, random.randint(1400, 2200))
+            await asyncio.sleep(random.uniform(1.2, 2.6))
+            more = await page.evaluate(js)
+            grew = count(more) > count(data)
+            data = more
+            if not grew:
+                break
+        return data
+
+
+def _chrome_rows(items: list, limit: int) -> list[dict]:
+    rows = []
+    for it in items:
+        if not it.get("title") or not it.get("permalink"):
+            continue
+        link = it["permalink"]
+        rows.append({"title": it["title"], "url": link if link.startswith("http") else "https://www.reddit.com" + link,
+                     "author": it.get("author"), "score": it.get("score"), "comments": it.get("comments"),
+                     "sub": it.get("sub"), "date": _utc(it.get("created")), "snippet": it.get("snippet") or ""})
+    return rows[:limit]
+
+
+async def _chrome_posts(url: str, limit: int, js: str = _JS_FEED) -> list[dict]:
+    rows = _chrome_rows(await _chrome_page(url, js, len, limit), limit)
+    if not rows:
+        raise RuntimeError("the page rendered no posts")
+    return rows
+
+
+async def _chrome_post(url: str, limit: int) -> str:
+    data = await _chrome_page(url, _JS_POST, lambda d: len(d["comments"]), limit, "shreddit-comment")
+    post = data.get("post")
+    if not post:
+        raise RuntimeError("the page rendered no post")
+    lines = [f"POST: {post['title']} ({post['sub']}, u/{post['author']}, score {post['score']})"]
+    if post["text"].strip():
+        lines.append(post["text"].strip()[:3000])
+    lines.append("COMMENTS:")
+    for c in data["comments"][:limit]:
+        body = c["body"].replace("\n", " ").strip()[:350] or "(media or deleted)"
+        lines.append("  " * (c["depth"] + 1) + f"> [u/{c['author']}, {c['score']}] {body}")
+    return "\n".join(lines)
+
+
+async def _arctic_get(path: str, params: dict, timeout: int) -> list:
+    async with httpx.AsyncClient(timeout=timeout, headers={"User-Agent": _REDDIT_UA}) as c:
+        r = await c.get(f"{ARCTIC}/{path}", params=params)
+        r.raise_for_status()
+    data = r.json().get("data")
+    return data if isinstance(data, list) else []
+
+
+def _arctic_rows(posts: list, limit: int) -> list[dict]:
+    return [{"title": p.get("title", "?"), "url": "https://www.reddit.com" + p.get("permalink", ""),
+             "author": p.get("author"), "score": p.get("score"), "comments": p.get("num_comments", 0),
+             "sub": "r/" + p.get("subreddit", "?"), "date": _utc(p.get("created_utc", 0))} for p in posts[:limit]]
+
+
+def _flatten_comments(nodes: list, depth: int = 0) -> list[tuple[int, dict]]:
+    """Arctic's comment tree as (depth, comment) in reading order."""
+    out = []
+    for n in nodes:
+        cm = n["data"] if isinstance(n, dict) and isinstance(n.get("data"), dict) else n
+        if not isinstance(cm, dict):
+            continue
+        out.append((depth, cm))
+        replies = cm.get("replies")
+        if isinstance(replies, dict):
+            out += _flatten_comments((replies.get("data") or {}).get("children") or [], depth + 1)
+    return out
+
+
+async def _arctic_post(post_id: str, timeout: int, limit: int = 10):
+    """(text, comment count, post age in seconds) from the Arctic Shift archive (free, no auth), or None."""
+    async with httpx.AsyncClient(timeout=timeout, headers={"User-Agent": _REDDIT_UA}) as c:
+        post_r, comments_r = await asyncio.gather(
+            c.get(f"{ARCTIC}/posts/ids", params={"ids": post_id}),
+            c.get(f"{ARCTIC}/comments/tree", params={"link_id": post_id, "limit": limit + 2}))
+    post_r.raise_for_status()
+    comments_r.raise_for_status()
+    posts = post_r.json().get("data") or []
+    if not posts:
+        return None
+    post = posts[0]
+    lines = [f"POST: {post.get('title', '')} (r/{post.get('subreddit', '?')}, "
+             f"u/{post.get('author', '?')}, score {post.get('score', '?')})"]
+    if post.get("selftext"):
+        lines.append(post["selftext"][:3000])
+    lines.append("COMMENTS:")
+    found = 0
+    for depth, cm in _flatten_comments(comments_r.json().get("data") or [])[:limit]:
+        body = (cm.get("body") or "").replace("\n", " ")[:350]
+        if body:
+            found += 1
+            lines.append("  " * (depth + 1) + f"> [u/{cm.get('author', '?')}, {cm.get('score', '?')}] {body}")
+    return "\n".join(lines), found, time.time() - post.get("created_utc", 0)
+
+
+async def _arctic_posts(params: dict, limit: int, timeout: int) -> list[dict]:
+    rows = _arctic_rows(await _arctic_get("posts/search", {**params, "limit": min(limit, 100)}, timeout), limit)
+    if not rows:
+        raise RuntimeError("no posts found")
+    return rows
+
+
+async def _arctic_sub(sub: str, limit: int, timeout: int) -> str:
+    """A subreddit's newest posts from the Arctic Shift archive (minutes behind Reddit). Its scores
+    are frozen at ingest, so hot/top order can't be rebuilt; the note says so."""
+    rows = await _arctic_posts({"subreddit": sub, "sort": "desc"}, limit, timeout)
+    return ("(via Arctic Shift archive: newest posts only, scores frozen at ingest; Reddit's own "
+            "hot/top order is unavailable)\n" + _rows_text(rows))
+
+
+_SEARCH_SORT = {"relevance": "relevance", "new": "new", "top": "top", "comments": "comments"}
+
+
+async def reddit_search_rows(query: str, subreddit: str = "", sort: str = "relevance", limit: int = 10,
+                             timeout: int = 15) -> tuple[str, list[dict]]:
+    """(route label, posts) matching query: Chrome search page, then Arctic Shift query search."""
+    sub = subreddit.removeprefix("r/").strip("/")
+    key = ("search", query, sub, sort, limit)
+    chrome_sort = _SEARCH_SORT.get(sort, "relevance")
+    base = f"https://www.reddit.com/r/{sub}/search/" if sub else "https://www.reddit.com/search/"
+    url = f"{base}?q={quote(query)}&sort={chrome_sort}" + ("&restrict_sr=1" if sub else "")
+    # Arctic's query search needs a subreddit and times out on windows over ~30 days; it can't search site-wide.
+    arctic = {"query": query, "sort": "desc", "subreddit": sub,
+              "after": time.strftime("%Y-%m-%d", time.gmtime(time.time() - 30 * 86400))}
+
+    async def via_chrome():
+        return "agent Chrome", await _chrome_posts(url, limit, _JS_SEARCH)
+
+    async def via_arctic():
+        if not sub:
+            raise RuntimeError("Arctic Shift can only search inside one subreddit (last 30 days)")
+        return "Arctic Shift archive, last 30 days only", await _arctic_posts(arctic, limit, timeout)
+
+    return await _run_routes(key, [("chrome", via_chrome), ("arctic", via_arctic)])
+
+
+async def reddit_search(query: str, subreddit: str = "", sort: str = "relevance", limit: int = 10) -> str:
+    """Posts matching query, site-wide or in one subreddit. sort: relevance | new | top | comments."""
+    label, rows = await reddit_search_rows(query, subreddit, sort, limit)
+    return f"(via {label})\n" + _rows_text(rows)
+
+
+async def reddit_fetch(target: str, sort: str = "hot", limit: int = 15, timeout: int = 15,
+                       window: str = "week") -> str:
+    """target: post URL, subreddit (r/x or URL), or user (u/x or URL). Posts: Arctic Shift -> Chrome -> RSS.
+    Subreddit feeds: Chrome -> RSS -> Arctic newest. Users: Arctic -> Chrome. window: top's time span."""
+    target = target.strip()
     if target.startswith(("http://", "https://")):
         target = target.split("?")[0].split("#")[0]
         if re.search(r"/r/[^/]+/s/[A-Za-z0-9]+/?$", target):
             target = await _resolve_share_link(target, timeout)
-        m = re.search(r"/comments/([a-z0-9]+)", target)
-        if m:
-            try:
-                post = await _arctic_post(m.group(1), timeout, limit)
-                if post:
-                    return "(via arctic-shift archive)\n" + post
-            except Exception:
-                pass  # archive lags live reddit; fall through to RSS
-        url = target.rstrip("/")
-        if url.endswith(".json"):
-            url = url[:-5]
-        return _format_post_rss(await _throttled_reddit_get(url + f".rss?limit={limit}", timeout), target, limit)
-    sub = target.removeprefix("r/").strip("/")
-    return await _reddit_rss(sub, sort, limit, timeout)
+        if m := re.search(r"/comments/([a-z0-9]+)", target):
+            return await _reddit_post(target.rstrip("/"), m.group(1), limit, timeout)
+        if m := re.search(r"reddit\.com/(?:user|u)/([\w-]+)", target):
+            return await _reddit_user(m.group(1), limit, timeout)
+        if m := re.search(r"reddit\.com/r/(\w+)(?:/(hot|new|top|best))?/?$", target):
+            return await _reddit_sub(m.group(1), m.group(2) or sort, limit, timeout, window)
+        raise RuntimeError(f"not a Reddit post, subreddit or user URL: {target}")
+    if m := re.match(r"^/?(?:u|user)/([\w-]+)/?$", target):
+        return await _reddit_user(m.group(1), limit, timeout)
+    return await _reddit_sub(target.removeprefix("r/").strip("/"), sort, limit, timeout, window)
+
+
+async def _reddit_post(url: str, post_id: str, limit: int, timeout: int) -> str:
+    fallback = []
+
+    async def via_arctic():
+        found = await _arctic_post(post_id, timeout, limit)
+        if not found:
+            raise RuntimeError("post not in the archive")
+        text, comments, age = found
+        text = "(via Arctic Shift archive)\n" + text
+        if comments == 0 and age < 2 * 86400:  # the archive lags: a fresh post's comments aren't in yet
+            fallback.append(text)
+            raise RuntimeError("archive copy has no comments yet (post is under 2 days old)")
+        return text
+
+    async def via_chrome():
+        return "(via agent Chrome)\n" + await _chrome_post(url, limit)
+
+    async def via_rss():
+        return "(via Reddit RSS)\n" + _format_post_rss(await _throttled_reddit_get(url + f".rss?limit={limit}", timeout), url, limit)
+
+    return await _run_routes(("post", post_id, "", limit), [("arctic", via_arctic), ("chrome", via_chrome),
+                                                            ("rss", via_rss)], fallback)
+
+
+async def _reddit_sub(sub: str, sort: str, limit: int, timeout: int, window: str) -> str:
+    path = f"https://www.reddit.com/r/{sub}/{sort}/" + (f"?t={window}" if sort == "top" else "")
+
+    async def via_chrome():
+        return "(via agent Chrome)\n" + _rows_text(await _chrome_posts(path, limit))
+
+    async def via_rss():
+        return "(via Reddit RSS)\n" + await _reddit_rss(sub, sort, limit, timeout, window if sort == "top" else "")
+
+    async def via_arctic():
+        return await _arctic_sub(sub, limit, timeout)
+
+    return await _run_routes(("sub", sub, f"{sort}/{window}" if sort == "top" else sort, limit),
+                             [("chrome", via_chrome), ("rss", via_rss), ("arctic", via_arctic)])
+
+
+async def _reddit_user(name: str, limit: int, timeout: int) -> str:
+    async def via_arctic():
+        return "(via Arctic Shift archive)\n" + _rows_text(await _arctic_posts({"author": name, "sort": "desc"}, limit, timeout))
+
+    async def via_chrome():
+        return "(via agent Chrome)\n" + _rows_text(await _chrome_posts(f"https://www.reddit.com/user/{name}/submitted/", limit))
+
+    return await _run_routes(("user", name, "", limit), [("arctic", via_arctic), ("chrome", via_chrome)])
+
 
 
 def _yt_id(url: str) -> str:
@@ -222,3 +482,26 @@ def _timed(snippets) -> str:
             next_mark = start + 30
         lines.append(text)
     return " ".join(lines).strip()
+
+
+async def youtube_comments(url: str, limit: int = 20) -> str:
+    """Top comments of a YouTube video via yt-dlp (no download, no key), capped at limit."""
+    import yt_dlp
+
+    vid = _yt_id(url)
+
+    def extract():
+        opts = {"quiet": True, "skip_download": True, "getcomments": True, "socket_timeout": 25, "no_warnings": True,
+                "ignore_no_formats_error": True,
+                "extractor_args": {"youtube": {"max_comments": [str(limit), str(limit), "0", "0"], "comment_sort": ["top"]}}}
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            return ydl.extract_info(f"https://www.youtube.com/watch?v={vid}", download=False)
+
+    info = await asyncio.to_thread(extract)
+    comments = (info.get("comments") or [])[:limit]
+    out = [f"{info.get('title', vid)} · {info.get('comment_count', len(comments))} comments (top {len(comments)})"]
+    for c in comments:
+        indent = "    " if c.get("parent") not in (None, "root") else ""
+        out.append(f"{indent}- {c.get('author', '?')} · {c.get('like_count', 0)} likes: "
+                   f"{(c.get('text') or '').replace(chr(10), ' ')[:500]}")
+    return "\n".join(out) if comments else out[0] + "\n(no comments, or they are disabled)"
