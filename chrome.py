@@ -99,6 +99,21 @@ async def browser():
             await b.close()
 
 
+async def connect():
+    """A playwright connection that stays open until the caller stops it (browser() disconnects on exit).
+    Returns (playwright, browser); call browser.close() then playwright.stop() when done."""
+    from playwright.async_api import async_playwright
+
+    url = await ensure_running()
+    await _ensure_page(url)
+    p = await async_playwright().start()
+    try:
+        return p, await p.chromium.connect_over_cdp(url, timeout=5000)
+    except BaseException:
+        await p.stop()
+        raise
+
+
 async def open_tab(b, url: str = "about:blank"):
     """A new tab opened in the background (context.new_page() raises the window; Target.createTarget
     with background=true does not)."""
