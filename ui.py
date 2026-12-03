@@ -21,6 +21,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 import accounts
+import agent
 import datasets
 import health
 import knowledge
@@ -42,6 +43,7 @@ RECENCY_DAYS = {"day": 1, "week": 7, "month": 31, "year": 366}  # as news_search
 LIVE_KINDS = [*live.KINDS, "places", "sec_filings"]  # live_data's kinds: live.KINDS plus two from datasets
 _jobs: dict[int, dict] = {}
 _job_ids = itertools.count(1)
+_agent_stops: dict[str, asyncio.Event] = {}  # running agent runs, so the page's Stop button can end one
 _job_tasks: dict[int, asyncio.Task] = {}  # keeps running downloads alive, and lets the page cancel them
 
 
@@ -272,6 +274,46 @@ def register(mcp, env: dict, fetch_page, media_download, book_download) -> None:
                 task.cancel()
             return JSONResponse({"cancelled": bool(task)})
         return JSONResponse({"error": f"unknown action {action}"}, status_code=404)
+
+    @mcp.custom_route("/ui/api/agent/{op}", methods=["GET", "POST"], include_in_schema=False)
+    async def agent_api(request: Request) -> Response:
+        """The Agent tab: config + presets, a streamed run (NDJSON), stop, run history, replay of one run."""
+        if not _allowed(request, api=True):
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        op = request.path_params["op"]
+        if op == "config":
+            return JSONResponse(agent.panel_config())
+        if op == "runs":
+            return JSONResponse(agent.history())
+        if op == "replay":
+            events = agent.replay(request.query_params.get("id", ""))
+            return JSONResponse(events) if events else JSONResponse({"error": "no such run"}, status_code=404)
+        if request.method != "POST":
+            return JSONResponse({"error": f"unknown action {op}"}, status_code=404)
+        body = await request.json()
+        if op == "stop":
+            stop = _agent_stops.get(body.get("run_id", ""))
+            if stop:
+                stop.set()
+            return JSONResponse({"stopped": bool(stop)})
+        if op != "run" or not str(body.get("question", "")).strip():
+            return JSONResponse({"error": "send a question to run"}, status_code=400)
+        cfg = agent.load_config(None, **agent.panel_overrides(body.get("config") or {}),
+                                server_url=f"{request.url.scheme}://{request.url.netloc}")
+
+        async def events():
+            stop = asyncio.Event()
+            run_id = ""
+            try:
+                async for ev in agent.run(str(body["question"]).strip(), cfg, stop):
+                    if ev["type"] == "start":
+                        run_id = ev["run_id"]
+                        _agent_stops[run_id] = stop
+                    yield _json(ev) + "\n"
+            finally:
+                stop.set()  # the page went away: stop the model call
+                _agent_stops.pop(run_id, None)
+        return StreamingResponse(events(), media_type="application/x-ndjson")
 
     async def _sources() -> dict:
         engines: dict[str, list] = {}
