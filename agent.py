@@ -1,0 +1,589 @@
+"""A small agent harness for the web-search server: one plain loop, any model, two tool modes.
+
+Standalone on purpose (no server.py import) so Full Control's fine-tuned 0.8B can run the same loop.
+Providers: any OpenAI-compatible /chat/completions or Anthropic-format /v1/messages endpoint, from
+agent.yaml, the CLI or the panel. Tool modes: "mcp" (the /mcp/small tools: find, call, status, lite)
+or "bash-ws" (one bash tool that only runs `ws ...`). Guards: duplicate-call policy
+(D-2026-11-04-04), step budget, observation cap, context compaction, claim check, JSONL transcript.
+
+    uv run agent.py "who won the 2026 world cup?" [--config agent.yaml] [--model NAME] [--mode bash-ws]
+"""
+import argparse
+import asyncio
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+import uuid
+from datetime import date
+from pathlib import Path
+from typing import ClassVar
+
+import httpx
+
+HERE = Path(__file__).parent
+DEFAULTS = {
+    "provider": "llama-server", "base_url": "", "model": "", "api": "", "key_env": "",
+    "mode": "mcp", "server_url": "http://127.0.0.1:8765", "ws_path": str(HERE / "ws"),
+    "max_steps": 8, "obs_cap": 6000, "context_tokens": 8192, "max_tokens": 1024, "temperature": 0.3,
+    "extra_body": None, "llm_timeout": 180, "runs_dir": "state/agent-runs",
+}
+# base_url, api, extra_body per preset; llama.cpp / Qwen templates think unless told not to
+_NO_THINK = {"chat_template_kwargs": {"enable_thinking": False}}
+PRESETS = {
+    "llama-server": {"base_url": "http://127.0.0.1:8080/v1", "api": "openai", "extra_body": _NO_THINK},
+    "ollama": {"base_url": "http://127.0.0.1:11434/v1", "api": "openai"},
+    "lm-studio": {"base_url": "http://127.0.0.1:1234/v1", "api": "openai"},
+    "mlx-lm": {"base_url": "http://127.0.0.1:8080/v1", "api": "openai"},
+    "custom": {"api": "openai"},
+}
+CLOUD = ("zai", "qwen", "minimax")  # llm.py's chain; provider "cloud:zai" resolves like llm.py does
+
+
+def load_config(path: str | None = None, **overrides) -> dict:
+    """DEFAULTS, then the yaml file, then non-empty overrides; the preset fills any blank provider field."""
+    cfg = dict(DEFAULTS)
+    file = Path(path) if path else HERE / "agent.yaml"
+    if file.exists():
+        import yaml  # a transitive dependency (uvicorn/mcp); only needed when a yaml file exists
+        cfg.update(yaml.safe_load(file.read_text()) or {})
+    cfg.update({k: v for k, v in overrides.items() if v not in (None, "")})
+    for k, v in PRESETS.get(cfg["provider"], {}).items():
+        if cfg.get(k) in (None, ""):
+            cfg[k] = v
+    return cfg
+
+
+def resolve_provider(cfg: dict) -> dict:
+    """{base, key, api, model} for the config. cloud:NAME borrows llm.py's keys and endpoints."""
+    if cfg["provider"].startswith("cloud:"):
+        import llm  # only for this: coding-plan endpoints and keys, as llm.ask resolves them
+        name = cfg["provider"].split(":", 1)[1]
+        for n, model, base, key, api in llm._providers():
+            if n == name:
+                return {"base": base, "key": key, "api": "anthropic" if api == "anthropic-messages" else "openai",
+                        "model": cfg["model"] or model}
+        raise RuntimeError(f"cloud provider {name!r} is not configured in pi (see llm.py)")
+    key = os.environ.get(cfg["key_env"], "") if re.fullmatch(r"[A-Z][A-Z0-9_]*", cfg["key_env"] or "") else ""
+    if not cfg["base_url"]:
+        raise RuntimeError("no base_url: pick a provider preset or set base_url")
+    return {"base": cfg["base_url"].rstrip("/"), "key": key, "api": cfg["api"] or "openai", "model": cfg["model"]}
+
+
+def _to_anthropic(messages: list[dict]) -> tuple[str, list[dict]]:
+    """Our OpenAI-shaped history as (system, Anthropic messages); tool results merge into one user turn."""
+    system, out = "", []
+    for m in messages:
+        if m["role"] == "system":
+            system = m["content"]
+        elif m["role"] == "tool":
+            block = {"type": "tool_result", "tool_use_id": m["tool_call_id"], "content": m["content"]}
+            if out and out[-1]["role"] == "user" and isinstance(out[-1]["content"], list):
+                out[-1]["content"].append(block)
+            else:
+                out.append({"role": "user", "content": [block]})
+        elif m["role"] == "assistant" and m.get("tool_calls"):
+            blocks = [{"type": "text", "text": m["content"]}] if m.get("content") else []
+            blocks += [{"type": "tool_use", "id": c["id"], "name": c["function"]["name"],
+                        "input": json.loads(c["function"]["arguments"] or "{}")} for c in m["tool_calls"]]
+            out.append({"role": "assistant", "content": blocks})
+        elif out and out[-1]["role"] == m["role"] == "user" and isinstance(out[-1]["content"], str):
+            out[-1]["content"] += "\n\n" + m["content"]
+        else:
+            out.append({"role": m["role"], "content": m["content"]})
+    return system, out
+
+
+_THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
+
+
+async def _post(c: httpx.AsyncClient, url: str, **kw) -> httpx.Response:
+    """POST; one retry after a pause on rate limits, server errors and the odd transient 400; errors carry the body."""
+    for attempt in (0, 1):
+        r = await c.post(url, **kw)
+        if r.status_code < 400:
+            return r
+        if attempt == 0 and r.status_code not in (401, 403, 404):
+            await asyncio.sleep(2)
+            continue
+        raise RuntimeError(f"HTTP {r.status_code} from {url}: {r.text[:200]}")
+    raise AssertionError  # unreachable
+
+
+async def chat(prov: dict, cfg: dict, messages: list[dict], tools: list[dict]) -> tuple[dict, dict]:
+    """One model call. Returns (assistant message in OpenAI shape, {"in": n, "out": n} token usage)."""
+    async with httpx.AsyncClient(timeout=cfg["llm_timeout"]) as c:
+        if prov["api"] == "anthropic":
+            system, msgs = _to_anthropic(messages)
+            body = {"model": prov["model"], "max_tokens": cfg["max_tokens"], "messages": msgs,
+                    "temperature": cfg["temperature"], **({"system": system} if system else {})}
+            if tools:
+                body["tools"] = [{"name": t["function"]["name"], "description": t["function"]["description"],
+                                  "input_schema": t["function"]["parameters"]} for t in tools]
+            r = await _post(c, f"{prov['base']}/v1/messages", json=body,
+                             headers={"x-api-key": prov["key"], "anthropic-version": "2023-06-01"})
+            data = r.json()
+            text = "".join(b.get("text", "") for b in data.get("content", []) if b["type"] == "text")
+            calls = [{"id": b["id"], "type": "function",
+                      "function": {"name": b["name"], "arguments": json.dumps(b["input"])}}
+                     for b in data.get("content", []) if b["type"] == "tool_use"]
+            u = data.get("usage", {})
+            usage = {"in": u.get("input_tokens", 0), "out": u.get("output_tokens", 0)}
+        else:
+            body = {"model": prov["model"], "messages": messages, "max_tokens": cfg["max_tokens"],
+                    "temperature": cfg["temperature"], **(cfg.get("extra_body") or {})}
+            if tools:
+                body["tools"] = tools
+            r = await _post(c, f"{prov['base']}/chat/completions", json=body,
+                             headers={"Authorization": f"Bearer {prov['key'] or 'none'}"})
+            data = r.json()
+            msg = data["choices"][0]["message"]
+            text, calls = msg.get("content") or "", msg.get("tool_calls") or []
+            u = data.get("usage", {})
+            usage = {"in": u.get("prompt_tokens", 0), "out": u.get("completion_tokens", 0)}
+    text = _THINK.sub("", text).strip()
+    out = {"role": "assistant", "content": text}
+    if calls:
+        out["tool_calls"] = [{"id": k.get("id") or f"call_{uuid.uuid4().hex[:8]}", "type": "function",
+                              "function": {"name": k["function"]["name"],
+                                           "arguments": k["function"].get("arguments") or "{}"}} for k in calls]
+    return out, usage
+
+
+class MCPClient:
+    """Just enough MCP over HTTP (JSON-RPC POST): initialize, tools/list, tools/call."""
+
+    def __init__(self, url: str):
+        self.url, self.session, self.n = url, "", 0
+        self.http = httpx.AsyncClient(timeout=300)
+
+    async def rpc(self, method: str, params: dict | None = None, notify: bool = False):
+        body = {"jsonrpc": "2.0", "method": method, "params": params or {}}
+        if not notify:
+            self.n += 1
+            body["id"] = self.n
+        headers = {"Accept": "application/json, text/event-stream"}
+        if self.session:
+            headers["mcp-session-id"] = self.session
+        r = await self.http.post(self.url, json=body, headers=headers)
+        r.raise_for_status()
+        self.session = r.headers.get("mcp-session-id", self.session)
+        if notify or not r.text.strip():
+            return None
+        text = r.text
+        if "text/event-stream" in r.headers.get("content-type", ""):
+            text = next(line[5:] for line in text.splitlines() if line.startswith("data:"))
+        reply = json.loads(text)
+        if "error" in reply:
+            raise RuntimeError(reply["error"].get("message", str(reply["error"])))
+        return reply["result"]
+
+
+    async def connect(self) -> list[dict]:
+        await self.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                      "clientInfo": {"name": "agent.py", "version": "1"}})
+        await self.rpc("notifications/initialized", notify=True)
+        tools = (await self.rpc("tools/list"))["tools"]
+        return [{"type": "function", "function": {"name": t["name"], "description": t.get("description", ""),
+                                                  "parameters": t.get("inputSchema") or {"type": "object"}}}
+                for t in tools]
+
+    async def call(self, name: str, args: dict) -> tuple[str, bool]:
+        res = await self.rpc("tools/call", {"name": name, "arguments": args})
+        return "\n".join(p.get("text", "") for p in res.get("content", [])), bool(res.get("isError"))
+
+
+class WsBash:
+    """One tool, `bash`, that only runs `ws ...`: no shell is started, so quotes are just arguments."""
+    SCHEMA: ClassVar[dict] = {"type": "function", "function": {
+        "name": "bash", "description": "Run one ws command (the only command allowed), e.g. ws search \"query\".",
+        "parameters": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}}}
+    OPERATORS: ClassVar[set] = {"|", "||", "&&", ";", "&", ">", ">>", "<", "2>&1"}
+
+    def __init__(self, cfg: dict):
+        self.cfg = cfg
+
+    async def call(self, name: str, args: dict) -> tuple[str, bool]:
+        try:
+            words = shlex.split(str(args.get("command", "")))
+        except ValueError as e:
+            return f"error: could not parse the command ({e}). Quote the query.", True
+        if not words or words[0] not in ("ws", "./ws"):
+            return "error: only `ws ...` commands are allowed. Try: ws help", True
+        if any(w in self.OPERATORS for w in words):
+            return "error: one ws command only, no pipes or redirects.", True
+        env = {**os.environ, "MCP_URL": self.cfg["server_url"].rstrip("/") + "/mcp",
+               "WS_MAX_CHARS": str(self.cfg["obs_cap"])}
+        proc = await asyncio.create_subprocess_exec(self.cfg["ws_path"], *words[1:], env=env,
+                                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), 300)
+        except TimeoutError:
+            proc.kill()
+            return "error: ws timed out", True
+        return out.decode(errors="replace"), proc.returncode != 0
+
+
+SYSTEM = {
+    "mcp": ("You answer questions with web tools. Call find(need) to get tool cards, then call(tool, args) to run "
+            "one, or call web_search, fetch_page and the other listed tools directly. Search first, read a page "
+            "when snippets are not enough, then answer in a few sentences with the source URLs you used. Never "
+            "write a URL or number that is not in a tool result."),
+    "bash-ws": ("You answer questions with the bash tool, which only runs ws commands: ws search \"query\", "
+                "ws fetch URL, ws news \"query\", ws papers \"query\", ws find \"need\", ws help TOOL. Search first, "
+                "read a page when snippets are not enough, then answer in a few sentences with the source URLs "
+                "you used. Never write a URL or number that is not in a tool result."),
+}
+
+
+URL_RE = re.compile(r"https?://[^\s<>\"'`\])]+")
+NUM_RE = re.compile(r"\d[\d,]*\.?\d*")
+
+
+def substantive(out: str) -> bool:
+    """D-2026-11-04-04: a result under 200 chars, or one that opens with an error, is a poor result."""
+    return len(out) >= 200 and "error" not in out[:120].lower()
+
+
+def cap_obs(text: str, cap: int, saved: Path) -> str:
+    """Cap one tool result; the full text is kept in a file and the overflow notice says how to continue."""
+    if len(text) <= cap:
+        return text
+    saved.parent.mkdir(parents=True, exist_ok=True)
+    saved.write_text(text)
+    return (text[:cap] + f"\n[truncated: showing {cap} of {len(text)} chars. For a page, call again with "
+            f"start={cap}; or ask for only what you need with query=...]")
+
+
+def find_urls(text: str) -> list[str]:
+    return [u.rstrip(".,;:!?") for u in URL_RE.findall(text)]
+
+
+def _norm(url: str) -> str:
+    return re.sub(r"^https?://(www\.)?", "", url.rstrip(".,;:!?)/")).lower()
+
+
+def claim_check(answer: str, evidence: str) -> tuple[list[str], list[str]]:
+    """(urls in the answer that no tool result or the question contained, numbers likewise).
+    Evidence is everything the model saw. Small numbers (under 10, list markers) are ignored."""
+    known = {_norm(u) for u in find_urls(evidence)}
+    bad_urls = [u for u in dict.fromkeys(find_urls(answer)) if _norm(u) not in known]
+    bare = URL_RE.sub(" ", answer)
+    haystack = evidence.replace(",", "")
+    bad_nums = []
+    for n in dict.fromkeys(NUM_RE.findall(bare)):
+        plain = n.replace(",", "").rstrip(".")
+        if (len(plain) >= 2 or "." in plain) and plain not in haystack:
+            bad_nums.append(n.rstrip(".,"))
+    return bad_urls, bad_nums
+
+
+def est_tokens(messages: list[dict]) -> int:
+    return int(len(json.dumps(messages)) / 3.3)
+
+
+def compact(messages: list[dict], done: list[str]) -> list[dict]:
+    """Over budget: keep the system prompt, the question verbatim, a handoff note of what was already
+    done (so it is not redone) and the latest tool round. Old observations are dropped."""
+    last = max(i for i, m in enumerate(messages) if m["role"] == "assistant")
+    note = "\n\nProgress so far (earlier results were dropped to save space; do not repeat these calls):\n" + \
+        "\n".join(f"- {d}" for d in done[-12:])
+    question = messages[1]["content"].split("\n\nProgress so far")[0]
+    return [messages[0], {**messages[1], "content": question + note}, *messages[last:]]
+
+
+async def call_tool(c, tools, cfg, st, seen, good, done, messages, obs_dir, stop):
+    """Run one tool call under the duplicate-call policy; yields tool_call, guard and observation events
+    and appends the tool message. D-2026-11-04-04: a repeat after a poor result is a retry; a repeat after a
+    substantive result is blocked; the 3rd identical call is blocked whatever the result was."""
+    name, raw = c["function"]["name"], c["function"]["arguments"]
+    st["tool_calls"] += 1
+    try:
+        args = json.loads(raw or "{}")
+        if not isinstance(args, dict):
+            raise TypeError("not an object")
+        bad_args = ""
+    except (ValueError, TypeError):
+        args, bad_args = {}, "error: the arguments were not a valid JSON object. Call the tool again with valid JSON."
+        st["malformed"] += 1
+    sig = name + "|" + json.dumps(args, sort_keys=True)
+    prev = seen.get(sig, 0)
+    seen[sig] = prev + 1
+    yield {"type": "tool_call", "id": c["id"], "name": name, "args": args}
+    t = time.monotonic()
+    if bad_args:
+        out, is_err = bad_args, True
+    elif prev >= 3 or (prev >= 1 and good.get(sig)):
+        st["blocked"] += 1
+        yield {"type": "guard", "kind": "duplicate_blocked", "message": f"{name}: identical call blocked (seen {prev}x)"}
+        out, is_err = BLOCKED, False
+    else:
+        if prev:
+            st["retries"] += 1
+            yield {"type": "guard", "kind": "retry", "message": f"{name}: retry after a poor result"}
+        try:
+            result = await until_stopped(tools.call(name, args), stop)
+            out, is_err = result if result else ("(stopped)", True)
+        except Exception as e:  # noqa: BLE001 - the model gets the error and can adapt
+            out, is_err = f"error: {type(e).__name__}: {e}"[:600], True
+        good[sig] = substantive(out) and not is_err
+        if prev:
+            out = "(retry: the previous identical call returned a poor result)\n" + out
+    shown = cap_obs(out, cfg["obs_cap"], obs_dir / f"{st['tool_calls']}.txt")
+    messages.append({"role": "tool", "tool_call_id": c["id"], "content": shown})
+    done.append(f"{name} {json.dumps(args, ensure_ascii=False)[:90]} -> {len(out)} chars")
+    yield {"type": "observation", "id": c["id"], "text": shown, "chars": len(out), "error": is_err,
+           "truncated": len(out) > len(shown), "ms": int((time.monotonic() - t) * 1000)}
+
+
+async def until_stopped(coro, stop: asyncio.Event):
+    """Await coro, but give up (return None) as soon as stop is set."""
+    task, waiter = asyncio.ensure_future(coro), asyncio.ensure_future(stop.wait())
+    await asyncio.wait({task, waiter}, return_when=asyncio.FIRST_COMPLETED)
+    waiter.cancel()
+    if task.done():
+        return task.result()
+    task.cancel()
+    return None
+
+
+BLOCKED = ("(DUPLICATE CALL BLOCKED) You already made this exact call and got a complete result. "
+           "Do not repeat it: use the result you have, or try a different query or tool.")
+NO_TOOL_NUDGE = "Do not answer from memory. Look it up first: call a tool (search), then answer from its result."
+NUDGE = "(Step budget used up.) Write your final answer now in plain text, from the tool results above. No tool calls."
+
+
+async def run(question: str, cfg: dict, stop: asyncio.Event | None = None):
+    """The agent loop as an async generator of events (also appended to state/agent-runs/ID.jsonl)."""
+    stop = stop or asyncio.Event()
+    runs = Path(cfg["runs_dir"])
+    runs = runs if runs.is_absolute() else HERE / runs
+    runs.mkdir(parents=True, exist_ok=True)
+    run_id = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
+    log = open(runs / f"{run_id}.jsonl", "a")  # noqa: SIM115, ASYNC230 - closed in the finally below
+
+    def emit(**ev) -> dict:
+        ev = {"t": round(time.time(), 2), **ev}
+        log.write(json.dumps(ev) + "\n")
+        log.flush()
+        return ev
+
+    t0 = time.monotonic()
+    st = {"steps": 0, "tool_calls": 0, "retries": 0, "blocked": 0, "malformed": 0, "compactions": 0,
+          "tokens_in": 0, "tokens_out": 0}
+    status, final, flags = "error", "", {}
+    try:
+        prov, prov_error = resolve_provider(cfg), None
+    except Exception as e:  # noqa: BLE001 - reported below, after the start event
+        prov, prov_error = None, e
+    shown_cfg = {k: v for k, v in cfg.items() if k != "extra_body"} | {"model": prov["model"] if prov else cfg["model"]}
+    yield emit(type="start", run_id=run_id, question=question, config=shown_cfg)
+    try:
+        if prov_error:
+            raise prov_error
+        if cfg["mode"] == "bash-ws":
+            tools, schemas = WsBash(cfg), [WsBash.SCHEMA]
+        else:
+            tools = MCPClient(cfg["server_url"].rstrip("/") + "/mcp/small")
+            schemas = await tools.connect()
+    except Exception as e:  # noqa: BLE001 - shown to the user as the run's error
+        yield emit(type="error", message=f"{type(e).__name__}: {e}")
+        yield emit(type="done", status="error", stats=st, seconds=round(time.monotonic() - t0, 1), run_id=run_id)
+        log.close()
+        return
+    budget = int(cfg["max_steps"])
+    system = SYSTEM[cfg["mode"]] + f" Today is {date.today()}. You have at most {budget} steps."
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": question}]
+    seen, good, done, evidence = {}, {}, [], question
+    blocks, nudged, force, last_used, no_tool_nudged = 0, False, False, 0, False
+    try:
+        for step in range(1, budget + 1):
+            if stop.is_set():
+                status = "stopped"
+                break
+            last = step == budget or force
+            if max(est_tokens(messages), last_used) > 0.75 * cfg["context_tokens"] and len(messages) > 3:
+                messages = compact(messages, done)
+                st["compactions"] += 1
+                last_used = 0
+                yield emit(type="guard", kind="compaction", message="context over 75% of budget: old results dropped")
+            if last and not nudged:
+                nudged = True
+                messages.append({"role": "user", "content": NUDGE})
+            st["steps"] = step
+            yield emit(type="step", n=step, of=budget)
+            try:
+                reply = await until_stopped(chat(prov, cfg, messages, [] if last else schemas), stop)
+            except Exception as e:  # noqa: BLE001
+                yield emit(type="error", message=f"model call failed: {type(e).__name__}: {e}"[:400])
+                break
+            if reply is None:
+                status = "stopped"
+                break
+            msg, usage = reply
+            st["tokens_in"] += usage["in"]
+            st["tokens_out"] += usage["out"]
+            last_used = usage["in"] + usage["out"]
+            messages.append(msg)
+            calls = [] if last else msg.get("tool_calls", [])
+            if not calls and not st["tool_calls"] and not last and not no_tool_nudged:
+                no_tool_nudged = True  # small models answer from memory; one push to look it up first
+                messages.pop()
+                messages.append({"role": "user", "content": NO_TOOL_NUDGE})
+                yield emit(type="guard", kind="no_tool", message="answered without any tool call: asked to look it up")
+                continue
+            if not calls:
+                final = msg["content"]
+                if final or last:
+                    status = "answered" if not last else "forced"
+                    break
+                force = True  # an empty reply with no tool call: ask once more, without tools
+                continue
+            if msg["content"]:
+                yield emit(type="text", text=msg["content"])
+            for c in calls:
+                async for ev in call_tool(c, tools, cfg, st, seen, good, done, messages, runs / run_id, stop):
+                    yield emit(**ev)
+                    evidence += ev.get("text", "") if ev["type"] == "observation" else ""
+                    if ev.get("kind") == "duplicate_blocked":
+                        blocks += 1
+                        force = force or blocks >= 2  # nudge once (the blocked result), then force an answer
+            if stop.is_set():
+                status = "stopped"
+                break
+        if not final and status in ("answered", "forced", "error") and not stop.is_set():
+            final = "(no answer was produced)"
+        if final and status != "stopped":
+            bad_urls, bad_nums = claim_check(final, evidence)
+            revised = False
+            if bad_urls:  # one chance to fix it, without tools; then strip what is still unverified
+                messages += [{"role": "user", "content": "These URLs are not in any tool result: " + ", ".join(bad_urls)
+                              + ". Rewrite your answer citing only URLs from the tool results."}]
+                reply = await until_stopped(chat(prov, cfg, messages, []), stop)
+                if reply and reply[0]["content"]:
+                    messages.append(reply[0])
+                    final, revised = reply[0]["content"], True
+                    st["tokens_in"] += reply[1]["in"]
+                    st["tokens_out"] += reply[1]["out"]
+                    bad_urls, bad_nums = claim_check(final, evidence)
+                for u in bad_urls:
+                    final = final.replace(u, "[unverified link removed]")
+            flags = {"urls_unverified": bad_urls, "numbers_unverified": bad_nums[:8], "revised": revised,
+                     "no_tool_calls": not st["tool_calls"]}
+            if bad_urls or bad_nums or revised or flags["no_tool_calls"]:
+                yield emit(type="guard", kind="claim_check", message=_claim_note(flags))
+            cites = list(dict.fromkeys(find_urls(final)))
+            yield emit(type="final", text=final, urls=cites, flags=flags)
+    except Exception as e:  # noqa: BLE001
+        status = "error"
+        yield emit(type="error", message=f"{type(e).__name__}: {e}"[:400])
+    finally:
+        wall = round(time.monotonic() - t0, 1)
+        done_ev = {"t": round(time.time(), 2), "type": "done", "status": status, "stats": st, "seconds": wall,
+                   "run_id": run_id, "flags": flags}
+        names = [s["function"]["name"] for s in schemas]
+        log.write(json.dumps({"type": "messages", "messages": messages, "tools": names}) + "\n")
+        log.write(json.dumps(done_ev) + "\n")
+        log.close()
+        if getattr(tools, "http", None):
+            await tools.http.aclose()
+    yield done_ev
+
+
+def _claim_note(f: dict) -> str:
+    parts = [f"{len(f['urls_unverified'])} unverified link(s)"] if f["urls_unverified"] else []
+    parts += ["answer has no tool evidence"] if f["no_tool_calls"] else []
+    parts += [f"numbers not in any result: {', '.join(f['numbers_unverified'][:5])}"] if f["numbers_unverified"] else []
+    return "; ".join(parts) or "a link in the first draft was not in any tool result; the answer was rewritten once"
+
+
+def history(runs_dir: str = DEFAULTS["runs_dir"], limit: int = 30) -> list[dict]:
+    """Past runs, newest first: id, question, model, mode, status, steps, seconds (from each transcript)."""
+    d = Path(runs_dir)
+    d = d if d.is_absolute() else HERE / d
+    out = []
+    for f in sorted(d.glob("*.jsonl"), reverse=True)[:limit]:
+        row = {"run_id": f.stem}
+        for line in f.read_text().splitlines():
+            ev = json.loads(line)
+            if ev["type"] == "start":
+                row |= {"question": ev["question"], "model": ev["config"].get("model"), "mode": ev["config"]["mode"]}
+            elif ev["type"] == "done":
+                row |= {"status": ev["status"], "steps": ev["stats"]["steps"], "seconds": ev["seconds"]}
+        out.append(row)
+    return out
+
+
+PANEL_KEYS = ("provider", "model", "base_url", "api", "key_env", "mode", "max_steps")
+
+
+def panel_overrides(body: dict) -> dict:
+    """The few settings the panel may send; types are checked, anything else is ignored."""
+    out = {k: str(body[k]).strip() for k in PANEL_KEYS if k != "max_steps" and body.get(k)}
+    if str(body.get("max_steps", "")).isdigit():
+        out["max_steps"] = min(int(body["max_steps"]), 20)
+    if out.get("mode") not in (None, "mcp", "bash-ws") or out.get("api") not in (None, "openai", "anthropic"):
+        raise ValueError("unknown mode or api")
+    return out
+
+
+def panel_config() -> dict:
+    """Defaults, presets and the cloud providers that are configured (names only, never keys)."""
+    try:
+        import llm
+        cloud = [{"name": f"cloud:{n}", "model": m} for n, m, *_ in llm._providers()]
+    except Exception:  # noqa: BLE001 - the panel still works with local servers
+        cloud = []
+    return {"defaults": load_config(), "presets": PRESETS, "cloud": cloud}
+
+
+def replay(run_id: str) -> list[dict]:
+    """The events of one past run (without the training-data messages line); [] for an unknown id."""
+    if not re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{4}", run_id):
+        return []
+    runs = Path(DEFAULTS["runs_dir"])
+    f = (runs if runs.is_absolute() else HERE / runs) / f"{run_id}.jsonl"
+    events = [json.loads(line) for line in f.read_text().splitlines()] if f.exists() else []
+    return [e for e in events if e["type"] != "messages"]
+
+
+async def cli(args) -> int:
+    cfg = load_config(args.config, provider=args.provider, model=args.model, mode=args.mode,
+                      base_url=args.base_url, max_steps=args.steps, server_url=args.server_url)
+    stop = asyncio.Event()
+    async for ev in run(args.question, cfg, stop):
+        k = ev["type"]
+        if k == "step":
+            print(f"\n[step {ev['n']}/{ev['of']}]")
+        elif k == "tool_call":
+            print(f"  -> {ev['name']} {json.dumps(ev['args'], ensure_ascii=False)[:160]}")
+        elif k == "observation":
+            print(f"     {ev['chars']} chars{' (truncated)' if ev['truncated'] else ''}: "
+                  f"{' '.join(ev['text'].split())[:140]}")
+        elif k in ("guard", "error"):
+            print(f"  !! {ev.get('kind', 'error')}: {ev['message']}")
+        elif k == "text":
+            print(f"  .. {ev['text'][:200]}")
+        elif k == "final":
+            print(f"\n{ev['text']}")
+        elif k == "done":
+            s = ev["stats"]
+            print(f"\n{ev['status']} | {s['steps']} steps, {s['tool_calls']} calls, {s['retries']} retries, "
+                  f"{s['blocked']} blocked | {s['tokens_in']}+{s['tokens_out']} tokens | {ev['seconds']}s | {ev['run_id']}")
+    return 0
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("question")
+    ap.add_argument("--config")
+    ap.add_argument("--provider", help=f"{', '.join(PRESETS)}, or cloud:{'|'.join(CLOUD)}")
+    ap.add_argument("--model")
+    ap.add_argument("--base-url")
+    ap.add_argument("--mode", choices=["mcp", "bash-ws"])
+    ap.add_argument("--steps", type=int)
+    ap.add_argument("--server-url", help="the web-search server (default http://127.0.0.1:8765)")
+    sys.exit(asyncio.run(cli(ap.parse_args())))

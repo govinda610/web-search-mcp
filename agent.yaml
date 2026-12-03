@@ -1,0 +1,14 @@
+# Defaults for agent.py and the panel's Agent tab. Anything here can be overridden on the CLI or in the panel.
+provider: llama-server     # llama-server | ollama | lm-studio | mlx-lm | custom | cloud:zai | cloud:qwen | cloud:minimax
+model: ""                  # blank: the server's loaded model (llama-server); cloud:* use llm.py's default model
+base_url: ""               # blank: the preset's URL; required for "custom"
+api: ""                    # openai (/v1/chat/completions) | anthropic (/v1/messages); blank: the preset's
+key_env: ""                # name of an environment variable holding the API key (never the key itself)
+mode: mcp                  # mcp: the /mcp/small tools   |   bash-ws: one bash tool that only runs `ws ...`
+server_url: http://127.0.0.1:8765   # the web-search server the tools talk to
+max_steps: 8               # model calls per run; the last one is made without tools
+obs_cap: 6000              # characters of one tool result shown to the model
+context_tokens: 8192       # compaction starts at 75% of this
+max_tokens: 1024
+temperature: 0.3
+runs_dir: state/agent-runs # one JSONL transcript per run (also usable as training data)
