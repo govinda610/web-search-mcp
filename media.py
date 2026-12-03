@@ -909,9 +909,15 @@ async def openlibrary(query: str, limit: int, category: str = "") -> list[dict]:
 
 async def goodreads(query: str, limit: int, category: str = "") -> list[dict]:
     """Goodreads public search: title, author, community rating and rating count."""
-    r = await http(f"https://www.goodreads.com/search?q={quote(query)}", timeout=20)
+    url = f"https://www.goodreads.com/search?q={quote(query)}"
+    text = (await http(url, timeout=20)).text
+    if 'data-testid="book-item-content">' not in text and os.environ.get("CHROME_CDP_URL"):
+        import chrome  # Goodreads answers bots with an AWS WAF page (HTTP 202); a real browser passes
+        _, text, _ = await chrome.render(url, 30, settle=3)
+    if 'data-testid="book-item-content">' not in text and "No results" not in text:
+        raise RuntimeError("Goodreads returned a bot-check page instead of results")
     out = []
-    for card in r.text.split('data-testid="book-item-content">')[1:limit + 1]:
+    for card in text.split('data-testid="book-item-content">')[1:limit + 1]:
         title = re.search(r'data-testid="book-item-title"><a href="([^"]+)">(.*?)</a>', card)
         if not title:
             continue

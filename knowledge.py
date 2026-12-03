@@ -414,12 +414,13 @@ async def openfda(query: str, limit: int) -> list[dict]:
 
 
 async def courtlistener(query: str, limit: int) -> list[dict]:
-    """US case law search. COURTLISTENER_TOKEN (free account) raises the rate limit; unset,
-    search still works."""
+    """US case law search. Needs COURTLISTENER_TOKEN (free account at courtlistener.com): since late 2026
+    the search API refuses anonymous requests."""
     headers = {"Accept": "application/json"}  # DRF serves an HTML browsable page for Chrome's default Accept
     token = os.environ.get("COURTLISTENER_TOKEN")
-    if token:
-        headers["Authorization"] = f"Token {token}"
+    if not token:
+        raise RuntimeError("needs COURTLISTENER_TOKEN (free at courtlistener.com/sign-in; setup_connect courtlistener)")
+    headers["Authorization"] = f"Token {token}"
     r = await http(f"https://www.courtlistener.com/api/rest/v4/search/?q={quote(query)}&type=o",
                    headers=headers, timeout=20)
     out = []
