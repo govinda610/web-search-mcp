@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""ws: a small command-line front end for the web-search MCP server.
+
+The agent runs `ws search "..."` in bash instead of calling an MCP tool. Standard library only,
+so it runs anywhere python3 exists. Output is the MCP's text, unchanged, except when it is
+longer than WS_MAX_CHARS: then the first WS_MAX_CHARS characters are printed, followed by one
+notice line, and the full text is saved to a file the agent can explore with grep/sed/head.
+Every server tool is reachable: `ws tools`, `ws help TOOL`, `ws find "need"`, `ws call TOOL '{json}'`.
+
+Env: MCP_URL (default http://127.0.0.1:8765/mcp), WS_MAX_CHARS (6000), WS_OUT_DIR (/tmp/ws).
+"""
+import json
+import os
+import sys
+import urllib.request
+from pathlib import Path
+
+MCP_URL = os.environ.get("MCP_URL", "http://127.0.0.1:8765/mcp")
+MAX_CHARS = int(os.environ.get("WS_MAX_CHARS", "6000"))
+OUT_DIR = Path(os.environ.get("WS_OUT_DIR", "/tmp/ws"))
+
+HELP = """ws: web tools. Run with the bash tool, e.g. bash: ws search "query". Long output is saved to a file; the notice says where.
+  ws search QUERY [-n 5]                web search
+  ws fetch URL [--start N] [--query Q]  read a page; Q returns only matching passages
+  ws news QUERY [-n 5] [--days d]       recent news; d = day|week|month|year
+  ws papers QUERY | ws paper-fetch ID   research papers; read one (arXiv id, DOI)
+  ws knowledge QUERY [--sites a,b]      wikipedia github stackoverflow hackernews...
+  ws live KIND QUERY                    stock currency crypto weather flights sports economy
+  ws reviews KIND QUERY                 ratings: product place film tv book game app employer
+  ws social URL                         reddit, x, bluesky, telegram
+  ws tools | ws help TOOL | ws find "need"   list tools, one tool's card, search
+  ws call TOOL '{"arg": "value"}'       run any tool (browser, media...)
+Quote special characters. Page output ending "start=N": use --start N."""
+
+def die(message: str):
+    print(f"ws: {message}", file=sys.stderr)
+    sys.exit(2)
+
+
+def post(body: dict, session: str = "") -> tuple[dict | None, str]:
+    """One JSON-RPC POST. Returns (reply or None, session id)."""
+    headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+    if session:
+        headers["mcp-session-id"] = session
+    request = urllib.request.Request(MCP_URL, json.dumps(body).encode(), headers)
+    with urllib.request.urlopen(request, timeout=300) as response:
+        raw = response.read().decode()
+        return (json.loads(raw) if raw.strip() else None), response.headers.get("mcp-session-id", session)
+
+
+def call_tool(name: str, arguments: dict) -> tuple[str, bool]:
+    """MCP handshake (initialize, initialized), then tools/call. Returns (text, is_error)."""
+    try:
+        _, session = post({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "ws", "version": "1"}}})
+        post({"jsonrpc": "2.0", "method": "notifications/initialized"}, session)
+        reply, _ = post({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                         "params": {"name": name, "arguments": arguments}}, session)
+    except OSError as error:
+        die(f"cannot reach the search server at {MCP_URL}: {error}")
+    if "error" in reply:
+        return reply["error"].get("message", str(reply["error"])), True
+    result = reply["result"]
+    text = "\n".join(part.get("text", "") for part in result.get("content", []))
+    return text, bool(result.get("isError"))
+
+
+def print_capped(text: str):
+    """Print text; if too long print the head plus one notice line and save everything to a file."""
+    if len(text) <= MAX_CHARS:
+        print(text)
+        return
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    number = len(list(OUT_DIR.glob("*.txt"))) + 1
+    while True:  # mode "x" fails if the file exists, so two parallel calls never share a name
+        path = OUT_DIR / f"{number:04d}.txt"
+        try:
+            with open(path, "x") as out:
+                out.write(text)
+            break
+        except FileExistsError:
+            number += 1
+    print(text[:MAX_CHARS])
+    print(f"[full output: {len(text)} chars saved to {path} — explore with grep -n, sed -n 'A,Bp', head/tail]")
+
+
+def parse(argv: list[str], flags: dict[str, str]) -> tuple[list[str], dict]:
+    """Split argv into positional words and --flags. flags maps a flag (or alias) to its option name."""
+    words, options, i = [], {}, 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg in flags:
+            if i + 1 >= len(argv):
+                die(f"{arg} needs a value")
+            options[flags[arg]] = argv[i + 1]
+            i += 2
+        else:
+            words.append(arg)
+            i += 1
+    return words, options
+
+
+def budget() -> int:
+    """max_chars to ask the MCP for, leaving room for its header, fences and paging line, so
+    ordinary results fit under WS_MAX_CHARS and the overflow-to-file rule is for real outliers."""
+    return max(1000, MAX_CHARS - 250)
+
+
+def as_int(options: dict, key: str):
+    if key in options:
+        try:
+            options[key] = int(options[key])
+        except ValueError:
+            die(f"{key} must be a number, got {options[key]!r}")
+
+
+TOOL_OF = {"search": "web_search", "fetch": "fetch_page", "news": "news_search", "papers": "paper_search",
+           "paper-fetch": "paper_fetch", "knowledge": "knowledge_search", "live": "live_data", "reviews": "reviews",
+           "social": "social_fetch", "media": "media_search", "youtube": "youtube_transcript", "deep": "deep_research",
+           "browse": "browser_open"}  # `ws help search` shows web_search's card
+WINDOWED = {"web_search", "fetch_page", "paper_fetch"}  # tools with a max_chars argument
+# ws browse SUBCOMMAND ...: the browser tools; the words after the subcommand fill these arguments in order
+BROWSE = {"open": ("browser_open", ["url"]), "state": ("browser_state", ["find"]), "click": ("browser_click", ["ref"]),
+          "type": ("browser_type", ["ref", "text"]), "select": ("browser_select", ["ref", "value"]),
+          "press": ("browser_press", ["key"]), "scroll": ("browser_scroll", ["amount"]),
+          "wait": ("browser_wait", ["what", "value"]), "close": ("browser_close", []),
+          "shot": ("browser_screenshot", []), "downloads": ("browser_downloads", [])}
+
+
+BROWSE_HELP = """ws browse open URL | state [--find WORD] | click REF | type REF TEXT [--enter] | select REF VALUE
+  | press KEY | scroll [PIXELS] | wait load|ms|text|selector [VALUE] | shot | downloads | close
+REF is the [number] shown by open/state. Several fields at once: ws call browser_form '{"fields": [...]}'. Close the tab when done."""
+
+
+def request_for(command: str, rest: list[str]) -> tuple[str, dict]:
+    """Turn `ws COMMAND ...` into (tool name, arguments). Exits with a usage message when words are missing."""
+    # A query may be given unquoted: "ws search how tall is Everest" works (words are joined).
+    if command == "search":
+        words, o = parse(rest, {"-n": "num_results"})
+        tool, args, needed = "web_search", {"query": " ".join(words), "max_chars": budget(), **o}, bool(words)
+    elif command == "fetch":
+        words, o = parse(rest, {"--start": "start", "--query": "query", "-q": "query"})
+        if len(words) > 1:  # an unquoted multi-word --query: the URL is the first word, the rest belongs to the query
+            o["query"] = (o.get("query", "") + " " + " ".join(words[1:])).strip()
+        tool, args, needed = "fetch_page", {"url": words[0] if words else "", "max_chars": budget(), **o}, bool(words)
+    elif command == "news":
+        words, o = parse(rest, {"-n": "num_results", "--days": "recency"})
+        tool, args, needed = "news_search", {"query": " ".join(words), **o}, bool(words)
+    elif command == "papers":
+        words, o = parse(rest, {"-n": "num_results"})
+        tool, args, needed = "paper_search", {"query": " ".join(words), **o}, bool(words)
+    elif command == "paper-fetch":
+        words, o = parse(rest, {"--start": "start"})
+        tool, args, needed = "paper_fetch", {"ref": " ".join(words), "max_chars": budget(), **o}, bool(words)
+    elif command == "knowledge":
+        words, o = parse(rest, {"--sites": "sites", "-n": "num_results"})
+        if "sites" in o:
+            o["sites"] = [s.strip() for s in o["sites"].split(",") if s.strip()]
+        tool, args, needed = "knowledge_search", {"query": " ".join(words), **o}, bool(words)
+    elif command in ("live", "reviews"):
+        words, o = parse(rest, {"-n": "num_results"} if command == "reviews" else {})
+        tool = "live_data" if command == "live" else "reviews"
+        args, needed = {"kind": words[0] if words else "", "query": " ".join(words[1:]), **o}, len(words) > 1
+    elif command == "social":
+        words, o = parse(rest, {"-n": "num_results", "--sort": "sort", "--window": "window"})
+        tool, args, needed = "social_fetch", {"target": " ".join(words), **o}, bool(words)
+    elif command == "tools":
+        tool, args, needed = "find", {"need": "tools"}, True
+    elif command == "find":
+        words, o = parse(rest, {"-n": "num_results"})
+        tool, args, needed = "find", {"need": " ".join(words), **o}, bool(words)
+    elif command == "help":
+        topic = " ".join(rest)
+        tool, args, needed = "find", {"need": TOOL_OF.get(topic, topic)}, bool(rest)
+    elif command == "call":
+        if not rest:
+            die("usage: ws call TOOL '{\"arg\": \"value\"}'")
+        raw = " ".join(rest[1:]).strip() or "{}"
+        try:
+            args = json.loads(raw)
+        except ValueError:
+            die(f"the arguments must be one JSON object, e.g. ws call web_search '{{\"query\": \"x\"}}'. Got: {raw[:80]}")
+        if not isinstance(args, dict):
+            die("the arguments must be a JSON object, e.g. {\"query\": \"x\"}")
+        tool, needed = rest[0], True
+        if tool in WINDOWED:
+            args.setdefault("max_chars", budget())
+    elif command == "browse":
+        if not rest or rest[0] not in BROWSE:
+            die(f"usage: ws browse {'|'.join(BROWSE)} [words]. Run: ws help browse")
+        words, o = parse(rest[1:], {"--find": "find", "--start": "start"})
+        tool, names = BROWSE[rest[0]]
+        args = {**dict(zip(names, words[:len(names)])), **o}
+        if "--enter" in words:
+            args["enter"] = True
+        if len(words) > len(names):  # unquoted text for browser_type: the rest belongs to the last argument
+            args[names[-1]] = " ".join(w for w in words[len(names) - 1:] if w != "--enter")
+        for key in ("ref", "amount", "start"):
+            if str(args.get(key, "")).lstrip("-").isdigit():
+                args[key] = int(args[key])
+        needed = all(n in args for n in names if n not in ("find", "amount", "value"))
+    else:
+        die(f"unknown command {command!r}. Run: ws --help")
+    if not needed:
+        die("missing argument. Run: ws --help")
+    for key in ("num_results", "start"):
+        as_int(args, key)
+    return tool, args
+
+
+def main():
+    argv = sys.argv[1:]
+    if not argv or argv[0] in ("-h", "--help") or argv == ["help"]:
+        print(HELP)
+        return
+    if argv[:2] == ["help", "browse"]:
+        print(BROWSE_HELP)
+        return
+    tool, args = request_for(argv[0], argv[1:])
+    text, is_error = call_tool(tool, args)
+    print_capped(text)
+    sys.exit(1 if is_error else 0)
+
+
+if __name__ == "__main__":
+    main()

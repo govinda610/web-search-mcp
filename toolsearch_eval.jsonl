@@ -1,0 +1,240 @@
+{"need": "what is the weather in Pune this weekend", "tool": "live_data", "hard_negative": "web_search", "split": "dev"}
+{"need": "current price of NVIDIA stock", "tool": "live_data", "hard_negative": "news_search", "split": "dev"}
+{"need": "convert 250 US dollars to Indian rupees", "tool": "live_data", "hard_negative": "web_search", "split": "dev"}
+{"need": "who won the India vs Australia cricket match last night", "tool": "live_data", "hard_negative": "news_search", "split": "dev"}
+{"need": "is flight AI 101 on time", "tool": "live_data", "hard_negative": "web_search", "split": "dev"}
+{"need": "bitcoin price right now", "tool": "live_data", "hard_negative": "knowledge_search", "split": "dev"}
+{"need": "find cafes near Indiranagar Bangalore", "tool": "live_data", "hard_negative": "reviews", "split": "dev"}
+{"need": "latest 10-K filing for Tesla", "tool": "live_data", "hard_negative": "fetch_page", "split": "dev"}
+{"need": "is the Sony WH-1000XM5 worth buying", "tool": "reviews", "hard_negative": "web_search", "split": "dev"}
+{"need": "ratings and complaints for the Ola S1 scooter", "tool": "reviews", "hard_negative": "news_search", "split": "dev"}
+{"need": "how good is the movie Dune Part Two according to critics", "tool": "reviews", "hard_negative": "knowledge_search", "split": "dev"}
+{"need": "what do employees say about working at Infosys", "tool": "reviews", "hard_negative": "web_search", "split": "dev"}
+{"need": "is the Toit brewpub in Bangalore good", "tool": "reviews", "hard_negative": "live_data", "split": "dev"}
+{"need": "pros and cons of the Notion app from users", "tool": "reviews", "hard_negative": "web_search", "split": "dev"}
+{"need": "best way to learn rust programming", "tool": "web_search", "hard_negative": "knowledge_search", "split": "dev"}
+{"need": "how does a transformer attention layer work", "tool": "web_search", "hard_negative": "paper_search", "split": "dev"}
+{"need": "who is the CEO of Stripe", "tool": "web_search", "hard_negative": "knowledge_search", "split": "dev"}
+{"need": "compare postgres and mysql for analytics", "tool": "web_search", "hard_negative": "deep_research", "split": "dev"}
+{"need": "tell me about the history of the Roman empire", "tool": "web_search", "hard_negative": "knowledge_search", "split": "dev"}
+{"need": "breaking news about the election results", "tool": "news_search", "hard_negative": "web_search", "split": "dev"}
+{"need": "what happened in the markets today", "tool": "news_search", "hard_negative": "live_data", "split": "dev"}
+{"need": "latest headlines about ISRO launches this week", "tool": "news_search", "hard_negative": "web_search", "split": "dev"}
+{"need": "any announcements from OpenAI in the last day", "tool": "news_search", "hard_negative": "web_search", "split": "dev"}
+{"need": "stack overflow answer for ModuleNotFoundError numpy", "tool": "knowledge_search", "hard_negative": "web_search", "split": "dev"}
+{"need": "wikipedia article on photosynthesis", "tool": "knowledge_search", "hard_negative": "web_search", "split": "dev"}
+{"need": "github issues about a memory leak in httpx", "tool": "knowledge_search", "hard_negative": "web_search", "split": "dev"}
+{"need": "find an npm package for parsing csv", "tool": "knowledge_search", "hard_negative": "web_search", "split": "dev"}
+{"need": "clinical trials for semaglutide", "tool": "knowledge_search", "hard_negative": "paper_search", "split": "dev"}
+{"need": "hacker news discussion about SQLite", "tool": "knowledge_search", "hard_negative": "social_fetch", "split": "dev"}
+{"need": "search reddit for the best budget mechanical keyboard", "tool": "knowledge_search", "hard_negative": "social_fetch", "split": "dev"}
+{"need": "read this reddit thread https://www.reddit.com/r/LocalLLaMA/comments/abc123/test", "tool": "social_fetch", "hard_negative": "fetch_page", "split": "dev"}
+{"need": "show me the latest posts from the subreddit r/india", "tool": "social_fetch", "hard_negative": "knowledge_search", "split": "dev"}
+{"need": "read this tweet and its replies https://x.com/user/status/123", "tool": "social_fetch", "hard_negative": "fetch_page", "split": "dev"}
+{"need": "what is on this bluesky profile bsky.app/profile/someone.bsky.social", "tool": "social_fetch", "hard_negative": "fetch_page", "split": "dev"}
+{"need": "get the messages from this telegram channel t.me/durov", "tool": "social_fetch", "hard_negative": "fetch_page", "split": "dev"}
+{"need": "papers about sparse autoencoders for interpretability", "tool": "paper_search", "hard_negative": "knowledge_search", "split": "dev"}
+{"need": "recent arxiv research on diffusion language models", "tool": "paper_search", "hard_negative": "web_search", "split": "dev"}
+{"need": "find studies on intermittent fasting from pubmed", "tool": "paper_search", "hard_negative": "web_search", "split": "dev"}
+{"need": "read the full text of arxiv 1706.03762", "tool": "paper_fetch", "hard_negative": "fetch_page", "split": "dev"}
+{"need": "get the pdf text for DOI 10.1038/nature14539", "tool": "paper_fetch", "hard_negative": "fetch_page", "split": "dev"}
+{"need": "open this article and summarize it https://example.com/blog/post", "tool": "fetch_page", "hard_negative": "web_search", "split": "dev"}
+{"need": "read the pdf at https://example.com/report.pdf", "tool": "fetch_page", "hard_negative": "paper_fetch", "split": "dev"}
+{"need": "extract the pricing from this web page url", "tool": "fetch_page", "hard_negative": "crawl_site", "split": "dev"}
+{"need": "pages similar to linear.app", "tool": "similar_pages", "hard_negative": "web_search", "split": "dev"}
+{"need": "alternatives to Notion as websites", "tool": "similar_pages", "hard_negative": "reviews", "split": "dev"}
+{"need": "list all the pages in the sitemap of docs.astral.sh", "tool": "site_map", "hard_negative": "crawl_site", "split": "dev"}
+{"need": "read the whole documentation site and find what it says about lockfiles", "tool": "crawl_site", "hard_negative": "fetch_page", "split": "dev"}
+{"need": "show old versions of example.com/pricing from the wayback machine", "tool": "page_history", "hard_negative": "fetch_page", "split": "dev"}
+{"need": "what did this page look like in 2019", "tool": "page_history", "hard_negative": "fetch_page", "split": "dev"}
+{"need": "get the transcript of this youtube video https://youtu.be/dQw4w9WgXcQ", "tool": "youtube_transcript", "hard_negative": "media_download", "split": "dev"}
+{"need": "what did they say in this podcast episode rss feed", "tool": "podcast_transcript", "hard_negative": "youtube_transcript", "split": "dev"}
+{"need": "write a detailed cited report comparing vector databases from many sources", "tool": "deep_research", "hard_negative": "web_search", "split": "dev"}
+{"need": "thorough multi-source investigation of the pros and cons of microservices", "tool": "deep_research", "hard_negative": "web_search", "split": "dev"}
+{"need": "find the epub of Dune by Frank Herbert", "tool": "media_search", "hard_negative": "book_download", "split": "dev"}
+{"need": "where can I watch the anime Frieren", "tool": "media_search", "hard_negative": "reviews", "split": "dev"}
+{"need": "find the soundtrack album for Interstellar", "tool": "media_search", "hard_negative": "web_search", "split": "dev"}
+{"need": "download the book with this md5 0123456789abcdef0123456789abcdef", "tool": "book_download", "hard_negative": "media_search", "split": "dev"}
+{"need": "download this youtube video as mp3", "tool": "media_download", "hard_negative": "youtube_transcript", "split": "dev"}
+{"need": "save the magnet link files to disk", "tool": "media_download", "hard_negative": "media_search", "split": "dev"}
+{"need": "tell me when this pricing page changes", "tool": "page_watch", "hard_negative": "page_history", "split": "dev"}
+{"need": "notify me when the new Spider-Man movie is released in WEB-DL quality", "tool": "release_watch", "hard_negative": "page_watch", "split": "dev"}
+{"need": "find photos of a red panda", "tool": "image_search", "hard_negative": "web_search", "split": "dev"}
+{"need": "log into the website and click the sign in button", "tool": "browser_open", "hard_negative": "fetch_page", "split": "dev"}
+{"need": "fill in the checkout form with my address", "tool": "browser_form", "hard_negative": "browser_type", "split": "dev"}
+{"need": "type my search into the search box on the page", "tool": "browser_type", "hard_negative": "browser_form", "split": "dev"}
+{"need": "press the submit button on the page", "tool": "browser_click", "hard_negative": "browser_press", "split": "dev"}
+{"need": "what buttons and links are on the open page", "tool": "browser_state", "hard_negative": "browser_open", "split": "dev"}
+{"need": "scroll down to load more results on the page", "tool": "browser_scroll", "hard_negative": "browser_wait", "split": "dev"}
+{"need": "wait until the page finishes loading", "tool": "browser_wait", "hard_negative": "browser_scroll", "split": "dev"}
+{"need": "choose India in the country dropdown", "tool": "browser_select", "hard_negative": "browser_type", "split": "dev"}
+{"need": "attach my resume file to the upload field", "tool": "browser_upload", "hard_negative": "browser_form", "split": "dev"}
+{"need": "take a screenshot of the page", "tool": "browser_screenshot", "hard_negative": "browser_state", "split": "dev"}
+{"need": "close the browser tab I opened", "tool": "browser_close", "hard_negative": "browser_open", "split": "dev"}
+{"need": "press the Escape key", "tool": "browser_press", "hard_negative": "browser_click", "split": "dev"}
+{"need": "which api keys and logins are configured", "tool": "setup_status", "hard_negative": "server_status", "split": "dev"}
+{"need": "how much of my monthly search quota is used", "tool": "server_status", "hard_negative": "setup_status", "split": "dev"}
+{"need": "connect my github account as a source", "tool": "setup_connect", "hard_negative": "setup_status", "split": "dev"}
+{"need": "re-check whether the zlibrary login works now", "tool": "setup_test", "hard_negative": "setup_status", "split": "dev"}
+{"need": "will it rain in Mumbai tomorrow", "tool": "live_data", "hard_negative": "news_search", "split": "dev"}
+{"need": "USD to EUR rate today", "tool": "live_data", "hard_negative": "web_search", "split": "dev"}
+{"need": "live score of the Chennai Super Kings game", "tool": "live_data", "hard_negative": "news_search", "split": "dev"}
+{"need": "what is Apple's share price", "tool": "live_data", "hard_negative": "reviews", "split": "dev"}
+{"need": "Reliance annual report filed with the SEC", "tool": "live_data", "hard_negative": "fetch_page", "split": "dev"}
+{"need": "people's opinions on the iPhone 16 battery life", "tool": "reviews", "hard_negative": "web_search", "split": "dev"}
+{"need": "is the Netflix show Wednesday any good", "tool": "reviews", "hard_negative": "media_search", "split": "dev"}
+{"need": "Glassdoor style feedback about Google as an employer", "tool": "reviews", "hard_negative": "web_search", "split": "dev"}
+{"need": "is the Kindle Paperwhite worth the money", "tool": "reviews", "hard_negative": "web_search", "split": "dev"}
+{"need": "explain how vector databases index embeddings", "tool": "web_search", "hard_negative": "deep_research", "split": "dev"}
+{"need": "who invented the telephone", "tool": "web_search", "hard_negative": "knowledge_search", "split": "dev"}
+{"need": "what is the latest news on the Mars mission", "tool": "news_search", "hard_negative": "web_search", "split": "dev"}
+{"need": "today's big stories in tech", "tool": "news_search", "hard_negative": "web_search", "split": "dev"}
+{"need": "error: cannot find module 'react' fix", "tool": "knowledge_search", "hard_negative": "web_search", "split": "dev"}
+{"need": "look up the definition of entropy on wikipedia", "tool": "knowledge_search", "hard_negative": "web_search", "split": "dev"}
+{"need": "find a Hugging Face model for speech recognition", "tool": "knowledge_search", "hard_negative": "paper_search", "split": "dev"}
+{"need": "what is the status of this bug in the pytorch github repo", "tool": "knowledge_search", "hard_negative": "fetch_page", "split": "dev"}
+{"need": "read what people wrote in this reddit post https://reddit.com/r/python/comments/x1/y", "tool": "social_fetch", "hard_negative": "knowledge_search", "split": "dev"}
+{"need": "show recent tweets from this x.com account", "tool": "social_fetch", "hard_negative": "news_search", "split": "dev"}
+{"need": "read the instagram profile https://instagram.com/nasa", "tool": "social_fetch", "hard_negative": "fetch_page", "split": "dev"}
+{"need": "survey papers on retrieval augmented generation", "tool": "paper_search", "hard_negative": "web_search", "split": "dev"}
+{"need": "give me the text of this paper 2305.14314", "tool": "paper_fetch", "hard_negative": "fetch_page", "split": "dev"}
+{"need": "go to this link and tell me what it says", "tool": "fetch_page", "hard_negative": "browser_open", "split": "dev"}
+{"need": "what does this page say about shipping https://shop.example.com/faq", "tool": "fetch_page", "hard_negative": "similar_pages", "split": "dev"}
+{"need": "sites that are like stripe.com", "tool": "similar_pages", "hard_negative": "reviews", "split": "dev"}
+{"need": "what URLs does example.org publish", "tool": "site_map", "hard_negative": "crawl_site", "split": "dev"}
+{"need": "follow the links on this docs site and read the relevant pages", "tool": "crawl_site", "hard_negative": "site_map", "split": "dev"}
+{"need": "how did this website look five years ago", "tool": "page_history", "hard_negative": "page_watch", "split": "dev"}
+{"need": "captions of the lecture on youtube", "tool": "youtube_transcript", "hard_negative": "fetch_page", "split": "dev"}
+{"need": "transcript of the latest episode of this podcast feed", "tool": "podcast_transcript", "hard_negative": "youtube_transcript", "split": "dev"}
+{"need": "deep dive report with sources on the state of battery technology", "tool": "deep_research", "hard_negative": "news_search", "split": "dev"}
+{"need": "get me the pdf of the novel Neuromancer", "tool": "media_search", "hard_negative": "web_search", "split": "dev"}
+{"need": "grab the mp4 of this clip from the url", "tool": "media_download", "hard_negative": "youtube_transcript", "split": "dev"}
+{"need": "monitor this job listings page for changes", "tool": "page_watch", "hard_negative": "release_watch", "split": "dev"}
+{"need": "alert me when the movie shows up in bluray quality", "tool": "release_watch", "hard_negative": "page_watch", "split": "dev"}
+{"need": "open the checkout page and fill out the shipping form", "tool": "browser_form", "hard_negative": "browser_open", "split": "dev"}
+{"need": "click the third link on the page", "tool": "browser_click", "hard_negative": "browser_state", "split": "dev"}
+{"need": "which files did the page download", "tool": "browser_downloads", "hard_negative": "browser_state", "split": "dev"}
+{"need": "which sources are currently failing or skipped", "tool": "server_status", "hard_negative": "setup_status", "split": "dev"}
+{"need": "is my Chrome logged in to Amazon yet", "tool": "setup_status", "hard_negative": "setup_test", "split": "dev"}
+{"need": "show me wallpapers of the Himalayas", "tool": "image_search", "hard_negative": "web_search", "split": "dev"}
+{"need": "what's the temperature in Delhi right now", "tool": "live_data", "hard_negative": "web_search", "split": "dev2"}
+{"need": "how many rupees is 100 pounds", "tool": "live_data", "hard_negative": "web_search", "split": "dev2"}
+{"need": "did Manchester United win yesterday", "tool": "live_data", "hard_negative": "news_search", "split": "dev2"}
+{"need": "Ethereum price", "tool": "live_data", "hard_negative": "knowledge_search", "split": "dev2"}
+{"need": "latest US unemployment rate", "tool": "live_data", "hard_negative": "news_search", "split": "dev2"}
+{"need": "are users happy with the Samsung Galaxy S24", "tool": "reviews", "hard_negative": "web_search", "split": "dev2"}
+{"need": "customer opinions on the Bose QuietComfort headphones", "tool": "reviews", "hard_negative": "knowledge_search", "split": "dev2"}
+{"need": "is Starbucks on MG Road any good", "tool": "reviews", "hard_negative": "live_data", "split": "dev2"}
+{"need": "what do players think of Elden Ring", "tool": "reviews", "hard_negative": "social_fetch", "split": "dev2"}
+{"need": "how do I set up a python virtual environment", "tool": "web_search", "hard_negative": "knowledge_search", "split": "dev2"}
+{"need": "why is the sky blue", "tool": "web_search", "hard_negative": "knowledge_search", "split": "dev2"}
+{"need": "what was announced at Apple's event this morning", "tool": "news_search", "hard_negative": "web_search", "split": "dev2"}
+{"need": "newest developments in the Ukraine war", "tool": "news_search", "hard_negative": "deep_research", "split": "dev2"}
+{"need": "pandas dataframe KeyError when merging", "tool": "knowledge_search", "hard_negative": "web_search", "split": "dev2"}
+{"need": "what does the rust crate serde do", "tool": "knowledge_search", "hard_negative": "web_search", "split": "dev2"}
+{"need": "mentions of this drug in FDA adverse event data", "tool": "knowledge_search", "hard_negative": "paper_search", "split": "dev2"}
+{"need": "read the comments on this thread https://www.reddit.com/r/programming/comments/zz9/x", "tool": "social_fetch", "hard_negative": "knowledge_search", "split": "dev2"}
+{"need": "what is this person posting on mastodon https://mastodon.social/@someone", "tool": "social_fetch", "hard_negative": "fetch_page", "split": "dev2"}
+{"need": "transformer architecture papers from 2024", "tool": "paper_search", "hard_negative": "knowledge_search", "split": "dev2"}
+{"need": "open the pdf for DOI 10.1145/3292500.3330701 and read it", "tool": "paper_fetch", "hard_negative": "fetch_page", "split": "dev2"}
+{"need": "here is a link, give me the main points https://blog.example.com/2025/launch", "tool": "fetch_page", "hard_negative": "similar_pages", "split": "dev2"}
+{"need": "other companies like Figma, as sites", "tool": "similar_pages", "hard_negative": "web_search", "split": "dev2"}
+{"need": "enumerate every url on a website", "tool": "site_map", "hard_negative": "crawl_site", "split": "dev2"}
+{"need": "go through all the pages of this documentation and collect mentions of authentication", "tool": "crawl_site", "hard_negative": "fetch_page", "split": "dev2"}
+{"need": "what did their homepage say back in 2016", "tool": "page_history", "hard_negative": "fetch_page", "split": "dev2"}
+{"need": "text of this video's captions https://www.youtube.com/watch?v=abc123", "tool": "youtube_transcript", "hard_negative": "fetch_page", "split": "dev2"}
+{"need": "transcribe the newest episode of this podcast, here is the feed url", "tool": "podcast_transcript", "hard_negative": "media_search", "split": "dev2"}
+{"need": "exhaustive sourced report on the economics of nuclear power", "tool": "deep_research", "hard_negative": "web_search", "split": "dev2"}
+{"need": "where can I get the pdf of Sapiens by Harari", "tool": "media_search", "hard_negative": "book_download", "split": "dev2"}
+{"need": "find me the anime Steins Gate episodes", "tool": "media_search", "hard_negative": "reviews", "split": "dev2"}
+{"need": "save this song from youtube to my disk as flac", "tool": "media_download", "hard_negative": "youtube_transcript", "split": "dev2"}
+{"need": "let me know if this competitor's pricing page is updated", "tool": "page_watch", "hard_negative": "page_history", "split": "dev2"}
+{"need": "tell me when Dune Part Three comes out in good quality", "tool": "release_watch", "hard_negative": "news_search", "split": "dev2"}
+{"need": "navigate to the page and press the login link", "tool": "browser_open", "hard_negative": "browser_click", "split": "dev2"}
+{"need": "put my name and email into the signup fields in one go", "tool": "browser_form", "hard_negative": "browser_type", "split": "dev2"}
+{"need": "enter my query in the text field with ref 4", "tool": "browser_type", "hard_negative": "browser_form", "split": "dev2"}
+{"need": "pick 'Large' from the size menu", "tool": "browser_select", "hard_negative": "browser_click", "split": "dev2"}
+{"need": "how far down am I on the page, scroll a bit more", "tool": "browser_scroll", "hard_negative": "browser_wait", "split": "dev2"}
+{"need": "did the click download anything", "tool": "browser_downloads", "hard_negative": "browser_screenshot", "split": "dev2"}
+{"need": "add my API key for tavily", "tool": "setup_connect", "hard_negative": "setup_status", "split": "dev2"}
+{"need": "is it going to be sunny in Chennai on Saturday", "tool": "live_data", "hard_negative": "news_search", "split": "dev3"}
+{"need": "Tesla stock today", "tool": "live_data", "hard_negative": "reviews", "split": "dev3"}
+{"need": "how much is a euro in yen", "tool": "live_data", "hard_negative": "web_search", "split": "dev3"}
+{"need": "live scores for the Premier League", "tool": "live_data", "hard_negative": "news_search", "split": "dev3"}
+{"need": "what is Zomato's market price", "tool": "live_data", "hard_negative": "news_search", "split": "dev3"}
+{"need": "would you recommend the Dyson V15 vacuum", "tool": "reviews", "hard_negative": "web_search", "split": "dev3"}
+{"need": "people's experiences staying at the Taj Palace hotel", "tool": "reviews", "hard_negative": "live_data", "split": "dev3"}
+{"need": "is Cyberpunk 2077 worth playing now", "tool": "reviews", "hard_negative": "knowledge_search", "split": "dev3"}
+{"need": "how does garbage collection work in Java", "tool": "web_search", "hard_negative": "knowledge_search", "split": "dev3"}
+{"need": "best things to do in Lisbon", "tool": "web_search", "hard_negative": "news_search", "split": "dev3"}
+{"need": "what is the capital of Australia", "tool": "web_search", "hard_negative": "knowledge_search", "split": "dev3"}
+{"need": "new government announcement on fuel prices today", "tool": "news_search", "hard_negative": "web_search", "split": "dev3"}
+{"need": "what happened at the climate summit this week", "tool": "news_search", "hard_negative": "web_search", "split": "dev3"}
+{"need": "TypeError undefined is not a function in node", "tool": "knowledge_search", "hard_negative": "web_search", "split": "dev3"}
+{"need": "look up this PyPI library and its latest release", "tool": "knowledge_search", "hard_negative": "fetch_page", "split": "dev3"}
+{"need": "open source repos for vector search on github", "tool": "knowledge_search", "hard_negative": "web_search", "split": "dev3"}
+{"need": "what are people saying in this X post https://x.com/someone/status/42", "tool": "social_fetch", "hard_negative": "knowledge_search", "split": "dev3"}
+{"need": "latest threads on the subreddit r/MachineLearning", "tool": "social_fetch", "hard_negative": "knowledge_search", "split": "dev3"}
+{"need": "studies comparing LoRA and full fine-tuning", "tool": "paper_search", "hard_negative": "web_search", "split": "dev3"}
+{"need": "get the contents of arXiv:2106.09685", "tool": "paper_fetch", "hard_negative": "fetch_page", "split": "dev3"}
+{"need": "what's on this page https://docs.python.org/3/library/asyncio.html", "tool": "fetch_page", "hard_negative": "crawl_site", "split": "dev3"}
+{"need": "sites comparable to Hacker News", "tool": "similar_pages", "hard_negative": "knowledge_search", "split": "dev3"}
+{"need": "show me the sitemap entries for stripe.com", "tool": "site_map", "hard_negative": "crawl_site", "split": "dev3"}
+{"need": "spider this blog and pull out everything about pricing", "tool": "crawl_site", "hard_negative": "site_map", "split": "dev3"}
+{"need": "older snapshots of twitter.com's homepage", "tool": "page_history", "hard_negative": "page_watch", "split": "dev3"}
+{"need": "get the closed captions from https://www.youtube.com/watch?v=xyz", "tool": "youtube_transcript", "hard_negative": "media_download", "split": "dev3"}
+{"need": "I want the transcript of the Lex Fridman podcast episode from the rss feed", "tool": "podcast_transcript", "hard_negative": "youtube_transcript", "split": "dev3"}
+{"need": "write me a well-sourced briefing on solid state batteries, take your time", "tool": "deep_research", "hard_negative": "news_search", "split": "dev3"}
+{"need": "locate the manga One Piece volumes", "tool": "media_search", "hard_negative": "reviews", "split": "dev3"}
+{"need": "torrent for the movie Oppenheimer", "tool": "media_search", "hard_negative": "release_watch", "split": "dev3"}
+{"need": "pull down this soundcloud track as mp3", "tool": "media_download", "hard_negative": "book_download", "split": "dev3"}
+{"need": "fetch the file for this libgen md5 hash", "tool": "book_download", "hard_negative": "media_download", "split": "dev3"}
+{"need": "ping me if this changelog gets a new entry", "tool": "page_watch", "hard_negative": "release_watch", "split": "dev3"}
+{"need": "watch for a bluray rip of the new Batman film", "tool": "release_watch", "hard_negative": "page_watch", "split": "dev3"}
+{"need": "go to amazon.in in the browser and search", "tool": "browser_open", "hard_negative": "fetch_page", "split": "dev3"}
+{"need": "enter 'Jane Doe' into the name box", "tool": "browser_type", "hard_negative": "browser_form", "split": "dev3"}
+{"need": "tick the 'remember me' box", "tool": "browser_select", "hard_negative": "browser_click", "split": "dev3"}
+{"need": "list the interactive elements containing the word Submit", "tool": "browser_state", "hard_negative": "browser_click", "split": "dev3"}
+{"need": "pause two seconds then continue", "tool": "browser_wait", "hard_negative": "browser_scroll", "split": "dev3"}
+{"need": "how many calls have I used on Tavily this month", "tool": "server_status", "hard_negative": "setup_status", "split": "dev3"}
+{"need": "current gold price", "tool": "live_data", "hard_negative": "news_search", "split": "holdout"}
+{"need": "temperature forecast for Goa this week", "tool": "live_data", "hard_negative": "web_search", "split": "holdout"}
+{"need": "convert 5000 yen to dollars", "tool": "live_data", "hard_negative": "web_search", "split": "holdout"}
+{"need": "what are flights from Delhi to Dubai doing right now", "tool": "live_data", "hard_negative": "web_search", "split": "holdout"}
+{"need": "Infosys quarterly filing with the SEC", "tool": "live_data", "hard_negative": "fetch_page", "split": "holdout"}
+{"need": "is the Pixel 9 camera as good as people say", "tool": "reviews", "hard_negative": "web_search", "split": "holdout"}
+{"need": "reviews of the restaurant Karavalli in Bangalore", "tool": "reviews", "hard_negative": "live_data", "split": "holdout"}
+{"need": "is the book Atomic Habits worth reading", "tool": "reviews", "hard_negative": "media_search", "split": "holdout"}
+{"need": "what do workers think about Amazon as a place to work", "tool": "reviews", "hard_negative": "social_fetch", "split": "holdout"}
+{"need": "what is the difference between TCP and UDP", "tool": "web_search", "hard_negative": "knowledge_search", "split": "holdout"}
+{"need": "who painted the Mona Lisa", "tool": "web_search", "hard_negative": "knowledge_search", "split": "holdout"}
+{"need": "what is in the news about the stock market crash", "tool": "news_search", "hard_negative": "live_data", "split": "holdout"}
+{"need": "reports from this morning about the earthquake", "tool": "news_search", "hard_negative": "web_search", "split": "holdout"}
+{"need": "segfault when calling a C extension from python", "tool": "knowledge_search", "hard_negative": "web_search", "split": "holdout"}
+{"need": "find wikidata entry for Marie Curie", "tool": "knowledge_search", "hard_negative": "web_search", "split": "holdout"}
+{"need": "court cases about data privacy", "tool": "knowledge_search", "hard_negative": "web_search", "split": "holdout"}
+{"need": "read the replies under this bluesky post https://bsky.app/profile/x.bsky.social/post/3k", "tool": "social_fetch", "hard_negative": "knowledge_search", "split": "holdout"}
+{"need": "see what this telegram channel posted lately https://t.me/s/example", "tool": "social_fetch", "hard_negative": "fetch_page", "split": "holdout"}
+{"need": "literature on chain of thought prompting", "tool": "paper_search", "hard_negative": "web_search", "split": "holdout"}
+{"need": "download and read arxiv paper 2201.11903", "tool": "paper_fetch", "hard_negative": "fetch_page", "split": "holdout"}
+{"need": "what does the content at this address say https://example.net/about", "tool": "fetch_page", "hard_negative": "browser_open", "split": "holdout"}
+{"need": "which websites resemble Substack", "tool": "similar_pages", "hard_negative": "web_search", "split": "holdout"}
+{"need": "produce an index of all links in the sitemap of nytimes.com", "tool": "site_map", "hard_negative": "crawl_site", "split": "holdout"}
+{"need": "walk through the documentation site and gather every page mentioning rate limits", "tool": "crawl_site", "hard_negative": "fetch_page", "split": "holdout"}
+{"need": "how has this company's about page changed over the years", "tool": "page_history", "hard_negative": "page_watch", "split": "holdout"}
+{"need": "extract the spoken text of this video https://youtu.be/abc", "tool": "youtube_transcript", "hard_negative": "fetch_page", "split": "holdout"}
+{"need": "get the show notes and transcript for the latest episode of this podcast rss", "tool": "podcast_transcript", "hard_negative": "youtube_transcript", "split": "holdout"}
+{"need": "compile a long cited analysis of remote work productivity from many sources", "tool": "deep_research", "hard_negative": "web_search", "split": "holdout"}
+{"need": "looking for the audiobook of Project Hail Mary", "tool": "media_search", "hard_negative": "reviews", "split": "holdout"}
+{"need": "get me a download for the game Hades", "tool": "media_search", "hard_negative": "media_download", "split": "holdout"}
+{"need": "rip this video to mkv at 720p", "tool": "media_download", "hard_negative": "youtube_transcript", "split": "holdout"}
+{"need": "download book file for md5 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tool": "book_download", "hard_negative": "media_download", "split": "holdout"}
+{"need": "track whether the terms of service page gets edited", "tool": "page_watch", "hard_negative": "page_history", "split": "holdout"}
+{"need": "tell me when the series premiere is available in web-dl", "tool": "release_watch", "hard_negative": "page_watch", "split": "holdout"}
+{"need": "visit the site in chrome so I can log in and click around", "tool": "browser_open", "hard_negative": "fetch_page", "split": "holdout"}
+{"need": "click the blue Buy now button, ref 17", "tool": "browser_click", "hard_negative": "browser_type", "split": "holdout"}
+{"need": "fill out name, address and phone in this form", "tool": "browser_form", "hard_negative": "browser_type", "split": "holdout"}
+{"need": "choose 'Express' in the shipping method select box", "tool": "browser_select", "hard_negative": "browser_click", "split": "holdout"}
+{"need": "snapshot the page as an image file", "tool": "browser_screenshot", "hard_negative": "browser_state", "split": "holdout"}
+{"need": "I'm done with the browser", "tool": "browser_close", "hard_negative": "browser_open", "split": "holdout"}
+{"need": "did the zlibrary login work after I signed in", "tool": "setup_test", "hard_negative": "setup_status", "split": "holdout"}
