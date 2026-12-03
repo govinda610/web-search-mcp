@@ -13,8 +13,8 @@ import asyncio
 import html as htmllib
 import os
 import re
-from xml.etree import ElementTree
 from urllib.parse import quote, urlencode, urljoin
+from xml.etree import ElementTree
 
 import httpx
 
@@ -110,10 +110,16 @@ async def core(query: str, n: int, timeout: int, year_from: int = 0, year_to: in
     return out
 
 
+_ARXIV_STOP = {"a", "an", "the", "is", "are", "all", "of", "for", "to", "in", "on", "and", "or", "you", "we", "it",
+               "with", "by", "be", "as", "at", "from", "that", "this", "what", "how", "need"}
+
+
 async def arxiv(query: str, n: int, timeout: int, year_from: int = 0, year_to: int = 0) -> list[dict]:
     """arXiv's own API: SearXNG's arXiv engine misses recent papers whose title words are rare."""
-    words = re.findall(r"[\w-]+", query)[:8]
-    terms = " AND ".join(f"all:{w}" for w in words)
+    words = [w for w in re.findall(r"[\w-]+", query) if w.lower() not in _ARXIV_STOP][:8] or re.findall(r"[\w-]+", query)[:8]
+    # an exact-title match first (a famous title is often all stopwords), then every content word anywhere
+    terms = f'(ti:"{" ".join(re.findall(r"[\w-]+", query)[:12])}" OR ({" AND ".join(f"all:{w}" for w in words)}))'
+
     if year_from or year_to:  # submittedDate takes YYYYMMDDHHMM bounds
         terms += f" AND submittedDate:[{year_from or 1991}01010000 TO {year_to or 9999}12312359]"
     r = await http(f"{ARXIV_API}?{urlencode({'search_query': terms, 'max_results': n * 3})}", timeout=timeout,
@@ -158,7 +164,8 @@ def _openalex_abstract(inverted: dict | None) -> str:
 
 async def openalex(query: str, n: int, timeout: int, year_from: int = 0, year_to: int = 0) -> list[dict]:
     params = {"search": query, "per-page": n,
-              "select": "title,publication_year,doi,authorships,primary_location,open_access,abstract_inverted_index"}
+              "select": "title,publication_year,doi,authorships,primary_location,open_access,abstract_inverted_index,"
+                        "cited_by_count"}
     if year_from or year_to:
         params["filter"] = f"publication_year:{year_from or ''}-{year_to or ''}"
     if os.environ.get("OPENALEX_API_KEY"):  # optional: anonymous search is sometimes paused under load
@@ -169,13 +176,15 @@ async def openalex(query: str, n: int, timeout: int, year_from: int = 0, year_to
     out = []
     for it in r.json().get("results", []):
         doi = (it.get("doi") or "").replace("https://doi.org/", "")
+        cited = it.get("cited_by_count") or 0
         loc = it.get("primary_location") or {}
         out.append({"title": it.get("title") or "", "year": it.get("publication_year") or 0,
                     "url": f"https://doi.org/{doi}" if doi else loc.get("landing_page_url") or "",
                     "authors": [(a.get("author") or {}).get("display_name", "") for a in it.get("authorships") or []],
                     "venue": ((loc.get("source") or {}).get("display_name")) or "", "doi": doi,
                     "pdf": (it.get("open_access") or {}).get("oa_url") or "", "note": "",
-                    "abstract": _openalex_abstract(it.get("abstract_inverted_index")), "engines": {"openalex"}})
+                    "abstract": _openalex_abstract(it.get("abstract_inverted_index")), "engines": {"openalex"},
+                    "citations": cited})
     return out
 
 
@@ -213,6 +222,7 @@ async def search(query: str, n: int, searxng_url: str, timeout: int, year_from: 
                 seen["venue"] = seen["venue"] or e["venue"]
                 seen["abstract"] = seen["abstract"] or e["abstract"]
                 seen["engines"] |= e["engines"]
+                seen["citations"] = max(seen.get("citations") or 0, e.get("citations") or 0)
                 continue
             papers[key] = e
 
@@ -255,7 +265,12 @@ def _rank(query: str, found: list[dict]) -> list[dict]:
     bm25 = {text: score for score, text in rerank._bm25(query, texts, len(texts))}
     order = sorted(range(len(found)), key=lambda i: -bm25[texts[i]])
     bm25_rank = {i: r for r, i in enumerate(order)}
-    fused = sorted(range(len(found)), key=lambda i: -(1 / (60 + i) + 1 / (60 + bm25_rank[i])))
+    # A well-cited paper is usually the one meant (e.g. the 2017 "Attention Is All You Need" over its many
+    # namesakes): a bounded third signal, rank by citations, worth as much as the other two only at the top.
+    cite_order = sorted(range(len(found)), key=lambda i: -(found[i].get("citations") or 0))
+    cite_rank = {i: r if found[i].get("citations") else len(found) for r, i in enumerate(cite_order)}
+    fused = sorted(range(len(found)), key=lambda i: -(1 / (60 + i) + 1 / (60 + bm25_rank[i])
+                                                      + 1 / (60 + cite_rank[i])))
     ranked = [found[i] for i in fused]
     on_topic = [p for i, p in zip(fused, ranked) if bm25[texts[i]] > 0]
     return on_topic if len(on_topic) >= 3 else ranked
@@ -265,7 +280,8 @@ def format_results(papers: list[dict]) -> str:
     lines = []
     for i, p in enumerate(papers, 1):
         authors = ", ".join(p["authors"][:4]) + (" et al." if len(p["authors"]) > 4 else "")
-        head = f"{i}. {p['title']} ({p['year'] or 'n.d.'})"
+        cites = f", cited {p['citations']:,}" if p.get("citations") else ""
+        head = f"{i}. {p['title']} ({p['year'] or 'n.d.'}{cites})"
         meta = " | ".join(s for s in (authors, p["venue"], p["note"]) if s)
         links = " | ".join(s for s in (p["url"], p["pdf"] and f"pdf: {p['pdf']}",
                                         p["doi"] and f"doi: {p['doi']}") if s)

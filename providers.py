@@ -39,7 +39,8 @@ async def search_searxng(query: str, n: int, env: dict, timeout: int, opts=None)
                    "snippet": (x.get("content") or "")[:300], "published": (x.get("publishedDate") or "")[:10],
                    **({"img_src": x["img_src"], "thumbnail": x.get("thumbnail_src", "")}
                       if x.get("img_src") else {})}
-                  for x in data.get("results", [])[:n])
+                  for x in data.get("results", [])[:n]
+                  if urllib.parse.urlsplit(x.get("url", "")).hostname)  # Brave's /go/v1/ wrapper reaches us with no host
     answers = [a.get("answer", "") if isinstance(a, dict) else str(a) for a in data.get("answers") or []]
     out.extras = {"suggestions": [s for s in data.get("suggestions") or [] if isinstance(s, str)],
                   "corrections": [c for c in data.get("corrections") or [] if isinstance(c, str)],
