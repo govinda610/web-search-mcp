@@ -2,95 +2,199 @@
 
 Self-owned web search + fetch MCP server. Any MCP-capable coding agent (pi, Claude Code,
 Cursor, Codex CLI) can use it. Runs fully locally: self-hosted SearXNG for search, local
-extraction for pages and PDFs, a stealth browser for bot-protected sites. Cloud search APIs
-are optional fallbacks, used only when local search fails, and every one is quota-tracked.
+extraction for pages and PDFs, a stealth browser for bot-protected sites, and a Chrome of your
+own (logged in once) for sites that need an account. Cloud search APIs are optional fallbacks,
+used only when local search fails, and every one is quota-tracked.
 
 ## Tools
 
+24 tools; 23 are advertised (`fetch_pages` still works but is hidden, see below). Parameters
+shown are the ones agents see.
+
 | Tool | What it does |
 |---|---|
-| `web_search(query, num_results, strategy, include_domains, exclude_domains, recency, depth, more_queries, filetype, page, language, safesearch, max_chars, answer, similar_to)` | `fallback` (local first) / `merge` / `exhaustive` (all providers parallel, interleaved, deduped by URL and by title + snippet). Domain lists, recency, file type, result page, language or region (`en-IN`) and safe-search filters. `more_queries`: up to 9 extra phrasings run in parallel. `depth="advanced"`: reads the top 5 pages and adds their most relevant passages. `max_chars`: output budget; results past it are counted, not shown. `answer`: LLM synthesis with [n] citations. `similar_to`: pages like a given URL, from other sites (its title and key terms searched, reranked against its opening text). Results are numbered, with publish dates when known |
+| `web_search(query, num_results, include_domains, recency, depth, more_queries)` | Local SearXNG first, other providers only when it fails. `include_domains`: only these sites (subdomains count). `recency`: `day`/`week`/`month`/`year`. `more_queries`: up to 9 extra phrasings run in parallel. `depth="advanced"`: reads the top 5 pages and adds their most relevant passages. Results are numbered, with publish dates when known, reranked by a small local cross-encoder, and de-duplicated by URL, by title and by arXiv id / DOI. SearXNG's own extras are shown when it has them: `Did you mean:` corrections, a `Direct answer:`, and `Related searches:`. **Accepted but not advertised** (to save context): `strategy` (`fallback` / `merge` / `exhaustive`), `exclude_domains`, `filetype` (`pdf`, `pptx`, `csv`: the operator is sent and the URLs are checked too, since several engines ignore it), `page`, `language` (`en`, `en-IN`), `safesearch`, `max_chars` (output budget), `answer` (LLM synthesis with [n] citations), `similar_to` |
+| `similar_pages(url, query, num_results)` | Pages like a given URL, from other sites: its title and key terms are searched, then reranked against its opening text. `query` narrows the topic |
 | `news_search(query, num_results, recency, trends)` | Recent news from SearXNG's news engines and Google News in parallel (Google's redirect links resolved to the publisher's URL), Tavily as fallback. `trends`: daily coverage volume plus articles from GDELT |
 | `image_search(query, num_results)` | Image results via SearXNG image vertical |
-| `knowledge_search(query, sites, num_results)` | Straight from the sources' own APIs, in parallel: Wikipedia, Hacker News, Stack Overflow, GitHub repos, OpenReview, Hugging Face papers and models, Lemmy, Wikidata (structured facts), packages (npm, crates.io, PyPI), code (grep.app, across ~1M GitHub repos), Wiktionary, ClinicalTrials.gov, openFDA drug labels, CourtListener (US case law), Federal Register, YouTube video search, US patents (needs `USPTO_ODP_API_KEY`), and `history`: every page this server has fetched, from a local SQLite full-text index |
-| `live_data(kind, query)` | Stock quotes incl. NSE/BSE (Yahoo Finance), exchange rates (ECB via Frankfurter), crypto (CoinGecko), weather + 4-day forecast (Open-Meteo), economic indicators (`India GDP growth`, `US inflation`; World Bank, plus `mospi India CPI`, `IMF`, `OECD`, `Eurostat`, `fred` series ids; `FRED_API_KEY` adds FRED search by name), places (`cafe near Koramangala, Bangalore`, OpenStreetMap), SEC filings (`AAPL 10-K`, EDGAR, needs `SEC_USER_AGENT`) |
+| `knowledge_search(query, sites, num_results)` | Sites that web search indexes poorly, asked through their own APIs in parallel. 36 sources, listed below. Default: wikipedia, hackernews, stackoverflow, github, openreview, huggingface_papers |
+| `live_data(kind, query)` | Current numbers: stocks, currency, crypto, weather, economy, places, SEC filings, flights, sports, weather alerts, Spotify, Twitch. Kinds listed below |
+| `reviews(kind, query, num_results)` | Ratings, counts and 1-4 review excerpts per source, labelled positive or negative, from several review sites at once. Kinds listed below. A source that found a different thing says "no matching result" and the others still count. If the first line is `LOGIN NEEDED: ...`, log in in the agent Chrome and call again |
 | `paper_search(query, num_results, year_from, year_to)` | Papers from arXiv, Semantic Scholar, Google Scholar, PubMed, EuropePMC, OpenAIRE (via SearXNG), plus direct arXiv, Semantic Scholar (`SEMANTIC_SCHOLAR_API_KEY` optional) and OpenAlex (`OPENALEX_API_KEY` optional) APIs, Crossref, bioRxiv/medRxiv and CORE (with `CORE_API_KEY`) in parallel, merged by title: authors, venue, citations, DOI, PDF link |
 | `paper_fetch(ref, save_dir, max_chars, start)` | arXiv id / DOI / URL → full text. DOIs resolve to open-access copies via OpenAlex, then Unpaywall, then Anna's Archive SciDB and LibGen. Optionally saves the PDF |
-| `fetch_page(url, max_chars, start, query, extract, max_age, method, as_of)` | Page or PDF → markdown. Reddit/YouTube/X/Bluesky/Telegram/Instagram auto-route. `query`: only the most relevant passages, ranked by a small local cross-encoder. `extract`: LLM pulls structured JSON. `max_age`: oldest cached copy to accept in seconds (`0` = live). `method`: force one stage (`plain`, `browser`, `chrome`, `tor`, `archive`). `as_of` (`2019`, `2019-06`, `2019-06-01`): the Wayback Machine copy closest to that date. Long documents are paged with `start` |
-| `fetch_pages(urls, max_chars, query, extract, concurrency)` | Up to 20 pages concurrently; a failed page shows why without sinking the batch. `extract` pulls the same fields out of every page |
-| `site_map(url, num_results, path_filter)` | A site's pages from its sitemaps (robots.txt, sitemap.xml, nested indexes, .gz), or its front-page links when it has none, topped up from Common Crawl's URL index when those are few |
-| `crawl_site(url, query, num_pages, max_depth, path_filter, max_chars_each)` | Reads up to 100 pages of one site (sitemap first, then links, breadth-first, staying under the start path) and returns each page's passages most relevant to `query` |
+| `fetch_page(url, max_chars, start, query, extract, method, as_of, urls)` | Page or PDF → markdown. Reddit, YouTube and social URLs auto-route. `query`: only the most relevant passages, ranked by a small local cross-encoder. `extract`: LLM pulls structured JSON. `method`: force one stage (`plain`, `browser`, `chrome`, `tor`, `archive`). `as_of` (`2019`, `2019-06`, `2019-06-01`): the Wayback Machine copy closest to that date. `urls`: up to 20 pages at once instead of `url`, one section each, a failed page shows why without sinking the batch. Long documents are paged with `start`. Also accepted, not advertised: `max_age` (oldest cached copy to accept in seconds, `0` = live) |
+| `fetch_pages(urls, max_chars, query, extract, concurrency)` | Hidden: `fetch_page(urls=[...])` does the same. Up to 20 pages concurrently, never opens a visible browser window, 45 seconds per page |
+| `site_map(url, num_results, path_filter, start)` | A site's pages from its sitemaps (robots.txt, sitemap.xml, nested indexes, .gz), or its front-page links when it has none, topped up from Common Crawl's URL index when those are few. Paged with `start` |
+| `crawl_site(url, query, num_pages, max_depth, path_filter, max_chars_each)` | Reads up to 100 pages of one site (sitemap first, then links, most relevant first, staying under the start path) and returns each page's passages most relevant to `query` |
 | `page_history(url, num_results, year_from, year_to)` | A page's Wayback Machine snapshots, newest first, one per distinct version |
-| `page_watch(action, url, query)` | `check` a page: the first call saves it, later calls show a diff of what changed. `list` and `forget` |
-| `youtube_transcript(url, lang, max_chars, start)` | Captions/auto-generated transcripts with [m:ss] marks, paged; with no captions, the audio is transcribed locally with whisper.cpp (needs `brew install whisper-cpp` and a ggml model, see `WHISPER_MODEL`) |
-| `social_fetch(target, num_results, sort)` | Public posts and profiles without login. Reddit posts + comments via the Arctic Shift archive and subreddit feeds (`r/name`) via throttled RSS, ban-safe; X/Twitter (fxtwitter, X embed API), Bluesky, Telegram channels, Instagram |
-| `media_search(query, category, num_results, sites)` | Books, comics, manga/manhwa, anime, movies, TV/K-drama, games, audiobooks, music, podcasts, software, subtitles. Parallel across sources; returns what the title is and where to get it (magnets with seeders, md5s, direct downloads) |
-| `book_download(md5, save_dir)` | Downloads a book/comic/paper by md5: LibGen, then Z-Library with a free account |
+| `page_watch(action, url, query)` | `check` a page: the first call saves it, later calls show a diff of what changed. `query` limits the watch to paragraphs with those words. `list` and `forget` |
+| `youtube_transcript(url, lang, max_chars, start, comments)` | Captions/auto-generated transcripts with [m:ss] marks, paged; with no captions, the audio is transcribed locally with whisper.cpp (needs `brew install whisper-cpp` and a ggml model, see `WHISPER_MODEL`). `comments=N` adds the video's top N comments (up to 100) |
+| `podcast_transcript(feed, episode, max_chars, start)` | A podcast episode's transcript with [m:ss] marks. `feed`: the RSS URL (`knowledge_search(sites=["podcasts"])` gives it) or an Apple Podcasts episode link; `episode`: words from its title, empty = newest. Uses the feed's own `<podcast:transcript>` (VTT, SRT, JSON, HTML, text) when it has one, otherwise whisper.cpp (slow: about 5 s per minute of audio, 90 minutes at most) |
+| `social_fetch(target, num_results, sort, window)` | Posts, profiles, channels and feeds. Reddit (post, `r/name`, `u/name`, `search: words`, `r/name search: words`; `sort` hot/new/top/best, `window` hour to all for `sort=top`), X/Twitter, Bluesky, Mastodon (any instance), Telegram (`t.me/s/<channel>?q=word` searches a channel), Tumblr, Pinterest, TikTok, Instagram, Threads, LinkedIn, Facebook, Quora, and Discord channels. The first line of a Reddit answer names the route used. See Fetching and Reddit below for which need the agent Chrome |
+| `deep_research(question, depth, sub_questions, report)` | Multi-round research: plans sub-queries (or takes yours in `sub_questions`), searches, reads the best pages, notes gaps, searches again, then writes a report citing every claim as [n]. `report=False` returns the sources and their best passages without the write-up, for an agent that writes its own. `standard` ~4 min / 8 sources, `deep` ~8 min / 16 |
+| `media_search(query, category, num_results, sites)` | Books, comics, magazines, manga/manhwa, anime, movies, TV/K-drama, games, audiobooks, music, podcasts, software, subtitles. Parallel across sources; returns what the title is and where to get it: magnets with seeders (`media_download`), md5s (`book_download`), install commands for packages and app stores, direct links. Sources per category below |
+| `book_download(md5, save_dir)` | Downloads a book/comic/paper by md5: LibGen, then Z-Library with a free account, then Anna's Archive through the agent Chrome. Every file is checked against its md5 |
 | `media_download(url, format, max_height, save_dir, playlist, subtitles)` | Video or audio from YouTube and ~1800 other sites (yt-dlp + ffmpeg): mp4 (H.264, plays everywhere), mkv, webm, or audio only as mp3, m4a, opus, flac, wav. Resolution cap, playlists (first 50 items), embedded English subtitles, progress notifications. A magnet link from `media_search` downloads the torrent with aria2c, adding public trackers so peers are found, without seeding afterwards; one that stalls for 5 minutes is abandoned |
 | `release_watch(action, query, category, min_quality)` | Watches for a movie/show/anime release at or above a quality (`WEB-DL` by default, so cam copies don't count) and sends a macOS notification when one appears. Checked every `WATCH_INTERVAL_HOURS` (6) by the HTTP server, or on `action="check"` |
-| `deep_research(question, depth, sub_questions, report)` | Multi-round research: plans sub-queries (or takes yours in `sub_questions`), searches, reads the best pages, notes gaps, searches again, then writes a report citing every claim as [n]. `report=False` returns the sources and their best passages without the write-up, for an agent that writes its own. `standard` ~4 min / 8 sources, `deep` ~8 min / 16 |
-| `server_status(check_new_sources)` | Monthly usage per search provider, LLM call counts, current working mirror per site, sources skipped after repeated failures. `check_new_sources`: what's new or moved in Prowlarr's indexer list and FMHY's starred sites since the last check |
+| `server_status(check_new_sources)` | Monthly usage per search provider, LLM call counts, current working mirror per site, download folder sizes, sources skipped after repeated failures. `check_new_sources`: what's new or moved in Prowlarr's indexer list and FMHY's starred sites since the last check |
+
+### `knowledge_search` sources
+
+Pass names in `sites`. Each result has its URL, date and signals (stars, score, downloads, answers).
+
+| Area | Sources |
+|---|---|
+| Reference | `wikipedia`, `wikidata` (structured facts), `wiktionary`, `devdocs` (MDN plus Read the Docs sites), `suggest` (search-box completions) |
+| Code and packages | `github` (repos), `github_issues` (issues and PRs, GitHub query syntax works), `github_releases` (`owner/repo`), `code` (grep.app, across public GitHub repos), `packages` (npm, crates.io, Maven Central, Docker Hub, Go, and PyPI on an exact name) |
+| Q&A and forums | `stackoverflow`, `stackexchange` (ten sites by default, or `site:dba query`), `hackernews`, `hackernews_comments`, `lobsters`, `lemmy`, `discourse` (`forum.example.com query`, else nine big forums), `fourchan` (ten boards, about 10 s), `reddit` (posts matching the words through the agent Chrome's search page; `r/rust async` searches one subreddit) |
+| Writing and products | `medium` (`tag:x`, `@user`, or search), `substack` (`name.substack.com words`, or search), `producthunt` |
+| ML and papers | `openreview`, `huggingface_papers`, `huggingface_models` |
+| Media | `youtube` (video search through yt-dlp), `podcasts` (episode search; the feed URL goes to `podcast_transcript`) |
+| Health, law, government | `clinicaltrials`, `openfda` (drug labels), `courtlistener` (US case law), `federalregister`, `patents` (US, needs `USPTO_ODP_API_KEY`), `indiankanoon` (Indian case law), `datagovin` (India's open data catalogue), `rbi` (RBI press releases and notifications) |
+| Local | `history`: every page this server has fetched, from a local SQLite full-text index, offline |
+
+### `live_data` kinds
+
+| Kind | Query | Source |
+|---|---|---|
+| `stock` | ticker or company: `RELIANCE.NS`, `AAPL`, `nvidia`, `reliance NSE`, `nifty 50` (`.NS` = NSE, `.BO` = BSE) | Yahoo Finance |
+| `currency` | `USD INR`, `100 EUR to USD` | ECB via Frankfurter |
+| `crypto` | coin name or symbol | CoinGecko |
+| `weather` | place name; current plus 4-day forecast | Open-Meteo |
+| `weather_alerts` | place; active warnings in the US, India and Europe | NWS, IMD, MeteoAlarm |
+| `economy` | `India GDP growth`, `US inflation`, `world population` (gdp, gdp growth, inflation/cpi, unemployment, population, debt). Name a source for others: `mospi India CPI`, `IMF Brazil gdp growth`, `OECD Japan inflation`, `Eurostat Germany unemployment`, `fred fed funds rate` or a series id. `FRED_API_KEY` adds FRED search by name | World Bank, MoSPI, IMF, OECD, Eurostat, FRED |
+| `places` | `cafe near Koramangala, Bangalore` | OpenStreetMap |
+| `sec_filings` | `AAPL 10-K`, `tesla 8-K`; needs `SEC_USER_AGENT` | EDGAR |
+| `flights` | `BLR to DEL 2026-12-20`, `Bangalore to Goa next friday`, optional `return 2026-12-27` and `2 adults`; prices in INR. A flight number (`6E 2131`, `AI101 status`) gives live status | Google Flights, then Amadeus (test environment, with `AMADEUS_*`), then the agent Chrome; Flightradar24 for status |
+| `sports` | `IPL`, `india vs australia`, `today`, `IPL table`, `premier league table`, `champions league fixtures`, `nba scores`, `nfl`, `f1 standings` | Cricbuzz, ESPN, Jolpica |
+| `spotify` | a Spotify URL (track, album, playlist, artist, show, episode) or `track bohemian rhapsody` | Spotify's web pages and search; the official API when `SPOTIFY_*` are set |
+| `twitch` | a channel (`lck`, `xqc videos`, `lck clips`) or a game (`top streams just chatting`) | Twitch's public GraphQL; the Helix API when `TWITCH_*` are set |
+
+### `reviews` kinds
+
+| Kind | Sources |
+|---|---|
+| `product` | Amazon.in, Amazon.com, Flipkart. Amazon shows price and a mix of negative and positive excerpts |
+| `place` | OpenStreetMap, Google Maps, TripAdvisor, Yelp. Put the city in the query. `GOOGLE_PLACES_API_KEY` and `YELP_API_KEY` switch Google Maps and Yelp to their official APIs |
+| `film`, `tv` | IMDb, Rotten Tomatoes, Letterboxd |
+| `book` | Goodreads |
+| `game` | Steam |
+| `app` | App Store, Google Play |
+| `employer` | Glassdoor, AmbitionBox |
+
+Pages are fetched with plain HTTP first; when a site shows a bot check, or for Google Maps and
+Glassdoor, the agent Chrome renders them (one page at a time).
 
 ## How fetching works
 
 1. **curl_cffi** with a Chrome TLS fingerprint (plain HTTP clients get 403s from Wikipedia, Medium, …)
 2. **Camoufox** stealth Firefox, only when step 1 is blocked (401/403/429/503 or a challenge
    page) or gets a JavaScript app shell. Solves Cloudflare's JS challenge.
-3. **Your own Chrome over the DevTools protocol**, only if `CHROME_CDP_URL` is set. The page
-   opens in a new tab of a Chrome you started, with its logins, then the tab closes. Use it for
-   sites that need an account (Instagram, X, LinkedIn) or reject Firefox. Start Chrome with a
-   dedicated profile (Chrome refuses remote debugging on your default profile), log in once:
-   ```bash
-   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
-     --remote-debugging-port=9333 --user-data-dir="$HOME/.web-search-chrome"
-   # .env: CHROME_CDP_URL=http://127.0.0.1:9333
-   ```
-   Optional extras, each only when its env var is set: **Crawl4AI** (`CRAWL4AI_URL`, a local
-   container that renders JS pages; also used by `crawl_site`).
-4. **Camoufox in a visible window**, only when everything before it was blocked.
+3. **The agent Chrome**, only if `CHROME_CDP_URL` is set. See below.
+4. **Crawl4AI**, only if `CRAWL4AI_URL` is set: a local container that renders JS pages (also
+   used by `crawl_site`).
+5. **Camoufox in a visible window**, only when everything before it was blocked.
    DataDome (e.g. G2) detects headless browsers but lets a real window through. If the site
    shows a check that needs a person (DDoS-Guard's captcha on Anna's Archive, an "I'm not a
    robot" box), the window waits up to 2 minutes for you to solve it. The cookies it earns are
    saved to `state/browser-cookies.json` and reused by every later browser fetch, so each
    site's check is solved once. Set `FETCH_VISIBLE_BROWSER=0` to turn this stage off.
-5. **Firecrawl scrape** (paid, 1 credit a page) if `FIRECRAWL_API_KEY` is set, then the **Jina reader** if `JINA_API_KEY` is set.
-6. **archive.today, then the Wayback Machine**, when every live stage fails or the page is a
+6. **Firecrawl scrape** (paid, 1 credit a page) if `FIRECRAWL_API_KEY` is set, then the **Jina reader** if `JINA_API_KEY` is set.
+7. **archive.today, then the Wayback Machine**, when every live stage fails or the page is a
    paywall teaser (a short page with "subscribe to continue reading" or similar).
 
 `fetch_page(method=...)` runs one of these on its own when you know what a site needs:
-`plain` (1), `browser` (2 and 4), `chrome` (3), `tor` (1 through Tor), `archive` (6).
+`plain` (1), `browser` (2, 4 and 5), `chrome` (3), `tor` (1 through Tor), `archive` (7).
 
 If the connection itself fails (how an ISP block looks: timeouts, resets, DNS failures), the
 whole chain runs again through Tor and the site is remembered as Tor-only for the session.
 
 HTML → markdown with title/author/date metadata via trafilatura; PDF → text via pymupdf.
 Real 404s and unresolvable domains fail immediately instead of escalating. Challenge pages
-are never returned as content. Extracted text is cached for an hour in `state/cache/`
+(Cloudflare, Turnstile, Anubis, captchas) are never returned as content. Extracted text is cached for an hour in `state/cache/`
 (`max_age` narrows that per call) and added to a full-text index, `state/index.db` (SQLite
 FTS5, newest 20,000 pages), which `knowledge_search(sites=["history"])` searches offline.
+
+### The agent Chrome
+
+A real Chrome with its own profile, logged in once to the sites you want an agent to read
+(Instagram, LinkedIn, Facebook, X, Quora, Discord, GitHub, Glassdoor…). It is read-only: pages
+are rendered and read, never posted to, liked or followed.
+
+```bash
+# .env
+CHROME_CDP_URL=http://127.0.0.1:9333
+CHROME_PROFILE_DIR=~/.web-search-chrome
+```
+
+- **Starts itself.** If nothing answers at `CHROME_CDP_URL` and `CHROME_PROFILE_DIR` is set, the
+  server launches Chrome with that profile and debugging port, without taking focus (macOS, local
+  addresses only). Chrome refuses remote debugging on your default profile, so use a dedicated one.
+  To log in the first time, start it yourself: `open -na "Google Chrome" --args --user-data-dir="$HOME/.web-search-chrome" --remote-debugging-port=9333`.
+- **Background tabs.** Pages open in new tabs that don't raise the window and close when read.
+  Loads on one site are 2.5 to 5 seconds apart.
+- **Login wall.** When a page lands on a login screen, the tab stays open at it, in front, and the
+  call fails with `Not logged in to <site>. A tab is open at its login page in the agent Chrome:
+  ask the user to log in there, then call again`. `reviews` starts with `LOGIN NEEDED:` and still
+  returns the sources that worked. Log in in that tab and repeat the call. A repeat reuses the
+  waiting tab: one login tab per site.
+- **Paywalls.** A paywalled article that redirects to a login page tries archive.today and the
+  Wayback Machine first; the login request comes only when there is no archived copy.
+- **Who uses it.** `fetch_page(method="chrome")` and the `chrome` stage of the chain;
+  `social_fetch` for LinkedIn, Facebook, Quora, Discord, Instagram/Threads/TikTok/Pinterest when
+  their public routes fail; Reddit feeds and search; `reviews` for Google Maps, Glassdoor and
+  bot-checked shops; `live_data(kind="flights")` as a last resort.
+
+## Reddit
+
+Anonymous Reddit is walled: RSS answers 429 or 404 and `.json` answers 403, and the server never
+scrapes it directly. `fetch_page` and `social_fetch` send every Reddit URL through these routes
+instead, first success wins, the first line of the answer names the route, and each result is
+cached for 5 minutes.
+
+| Ask for | Routes in order |
+|---|---|
+| Post and comments | Arctic Shift archive, agent Chrome, RSS. A post under 2 days old with no comments in the archive is kept as a last resort and Chrome is tried first |
+| Subreddit feed (`r/name`, `sort`, `window`) | Agent Chrome (the real hot / new / top / best ranking), RSS, Arctic Shift (newest only) |
+| User (`u/name`) | Arctic Shift, agent Chrome |
+| Search (`search: words`, `r/name search: words`) | Agent Chrome's search page (relevance, or `sort` top/new), Arctic Shift (one subreddit, last 30 days only) |
+
+RSS is throttled to one request a minute with backoff on 429. Share links (`/r/x/s/...`) are resolved first.
+`knowledge_search(sites=["reddit"])` uses the same search routes.
 
 ## Media search
 
 | Category | Sources |
 |---|---|
-| books | LibGen, Anna's Archive, Z-Library, Open Library, Project Gutenberg, Knaben (ebook torrents) |
+| books | Goodreads (ratings), LibGen, Anna's Archive, Z-Library, Open Library, Project Gutenberg, Knaben (ebook torrents), 1337x |
 | comics | LibGen comics, GetComics, Anna's Archive, Z-Library |
+| magazines | LibGen, Anna's Archive |
 | manga | AniList, MangaUpdates, MangaDex, WeebCentral, Nyaa, LibGen |
-| anime | AniList, SubsPlease, AnimeTosho, Nyaa, Knaben, TorrentGalaxy, Torlock, AniLibria |
-| movies | IMDb (what the title is, runtime, where it's streaming), YTS, Knaben, The Pirate Bay, Torrents-CSV, LimeTorrents, 1337x, TorrentGalaxy, Torlock, Torrentio, your Prowlarr/Jackett |
-| tv | IMDb, TVmaze, MyDramaList (Kuryana), EZTV (episodes: "show s01e02"), Kisskh, Knaben, The Pirate Bay, Torrents-CSV, LimeTorrents, 1337x, TorrentGalaxy, Torlock, Torrentio, your Prowlarr/Jackett |
+| anime | AniList, SubsPlease, AnimeTosho, Nyaa, Knaben, Torlink, TorrentGalaxy, Torlock, AniLibria |
+| movies | IMDb (what the title is, runtime, where it's streaming), YTS, Knaben, The Pirate Bay, Torrents-CSV, LimeTorrents, 1337x, TorrentGalaxy, Torlock, Torrentio, Torlink, your Prowlarr/Jackett |
+| tv | IMDb, TVmaze, MyDramaList (Kuryana), EZTV (episodes: "show s01e02"), Kisskh, Knaben, The Pirate Bay, Torrents-CSV, LimeTorrents, 1337x, TorrentGalaxy, Torlock, Torrentio (needs an episode), Torlink, your Prowlarr/Jackett |
 | subtitles | OpenSubtitles |
 | audiobooks | iTunes, Internet Archive (incl. every LibriVox recording), AudioBookBay |
-| music | iTunes, Internet Archive, Knaben, LimeTorrents, TorrentGalaxy, Torlock |
+| music | iTunes, Internet Archive, Knaben, LimeTorrents, 1337x, TorrentGalaxy, Torlock |
 | podcasts | iTunes |
-| games | FitGirl, Xatab, Online-Fix (repackers; Xatab and Online-Fix give a .torrent link, no magnet) and Internet Archive only: games run code on your machine, so no random uploaders |
-| software | Internet Archive |
+| games | Steam (price, review summary), FitGirl, Xatab, Online-Fix (repackers; Xatab and Online-Fix give a .torrent link, no magnet), Internet Archive, Torlink, and the general torrent indexes: Knaben, The Pirate Bay, Torrents-CSV, Nyaa, LimeTorrents, 1337x, TorrentGalaxy, Torlock, your Prowlarr/Jackett |
+| software | Internet Archive, the general torrent indexes (as games), and package catalogs with a copyable install command: Homebrew (`brew install`), winget, Chocolatey, F-Droid, Flathub (`flatpak install`), Snapcraft, the App Store and Mac App Store (iTunes), Google Play, APKMirror |
 | torrents | Knaben, The Pirate Bay, Torrents-CSV, Nyaa, LimeTorrents, 1337x, TorrentGalaxy, Torlock, your Prowlarr/Jackett |
+| hentai | Knaben, Sukebei (adult anime and manga torrents) |
+
+Games run code on your machine, so any game or software torrent that doesn't come from FitGirl,
+Xatab or Online-Fix is flagged "unverified game/software torrent: scan it and prefer an
+official/store download", and flagged rows sort below clean ones.
+
+**Torlink** (`npx -y torlnk@1.11.1`, pinned) merges several torrent sites with tracker-ready
+magnets. It needs Node.js (`npx` on `PATH`; the first search downloads it), serves movies, TV,
+anime and games only, and gives up after 40 seconds.
 
 Each source uses the site's lightest endpoint (JSON API, RSS, or its search page): one
 request per search, at most one request per second per host, results cached for an hour.
 Sites your ISP blocks are retried through Tor (`brew install tor && brew services start tor`;
-`TOR_PROXY` overrides the default `socks5h://127.0.0.1:9050`).
+`TOR_PROXY` overrides the default `socks5h://127.0.0.1:9050`). A source that fails twice in a row is skipped for a
+while, and `media_search` says so.
 
 **Domains that move.** Shadow libraries and trackers change domains often. `mirrors.py`
 remembers which domain last worked and tries it first. When every known domain fails, it
@@ -108,6 +212,8 @@ look-alike clones are rejected. State lives in `state/mirrors.json`.
 picks against the last check (`state/discovery.json`) and lists additions, removals and sites
 whose domains changed.
 
+**Anna's Archive downloads.** Free, no account: `book_download` opens a "slow partner server" page in the agent Chrome (it needs a real browser for DDoS-Guard), waits out the countdown (about a minute), and downloads the file, resuming when the partner server drops the connection (common; a 5 MB book can take ten minutes). Faster, optional: a membership is a one-time donation that lasts its period (from a month), with a daily fast-download quota. Set its account key as `ANNAS_SECRET_KEY` and the members' API is tried first; when it is unset, expired or over quota, the free route still runs. Anna's search also falls back to the agent Chrome when DDoS-Guard blocks the plain fetch.
+
 **Z-Library.** Search works without an account. Downloads need a free account: set
 `ZLIB_EMAIL` and `ZLIB_PASSWORD` in `.env`. The login is cached in `state/zlibrary-login.json`
 (readable only by you) because Z-Library rate-limits logins.
@@ -118,7 +224,7 @@ whose domains changed.
 uv sync                                   # creates .venv, installs deps
 uv run python -m camoufox fetch           # one-time: downloads the stealth browser
 cp deploy/searxng/settings.yml.example deploy/searxng/settings.yml   # set secret_key
-docker compose -f deploy/docker-compose.yml up -d   # SearXNG on 127.0.0.1:8888
+docker compose -f deploy/docker-compose.yml up -d searxng   # SearXNG on 127.0.0.1:8888
 cp .env.example .env                      # SEARXNG_URL is the only required value
 ```
 
@@ -126,54 +232,76 @@ SearXNG's defaults leave general search depending on DuckDuckGo alone. The examp
 enable Google, Bing, Yahoo, Mojeek, Yep and Mwmbl too, so one upstream throttling you doesn't
 take search down, plus Crossref, OpenAlex and Open Library for papers and books.
 
-Optional keys in `.env`: `EXA_API_KEY`, `TAVILY_API_KEY`, `FIRECRAWL_API_KEY`, `JINA_API_KEY`.
-Missing keys are skipped. Also optional: `ZLIB_EMAIL`/`ZLIB_PASSWORD` (Z-Library downloads),
-`UNPAYWALL_EMAIL` (a contact address Unpaywall asks for; finds more open-access papers), `SEC_USER_AGENT`
-(`"Your Name you@example.com"`, which EDGAR requires), `WATCH_COUNTRY` (where `media_search` checks
-legal streaming, default `IN`), `WATCH_INTERVAL_HOURS`, the Prowlarr/Jackett pairs above, and free
-keys that each switch on one source: `FRED_API_KEY`, `USPTO_ODP_API_KEY`, `COURTLISTENER_TOKEN`
-(higher rate limit only), `CORE_API_KEY`.
-`media_download` needs `ffmpeg` (`brew install ffmpeg`), and `aria2` for magnet links. LLM features (`answer`, `extract`, `deep_research`) read coding-plan
-credentials from `~/.pi/agent/models.json` (zai → qwen → minimax chain); if none respond,
-searches return plain result lists.
+Other things to install, each only for the feature that needs it:
+
+| Needs | For |
+|---|---|
+| Node.js (`npx`) | Torlink in `media_search` (movies, TV, anime, games) |
+| `ffmpeg` (`brew install ffmpeg`), `aria2` | `media_download` (video/audio; magnet links) |
+| `whisper-cpp` and a ggml model (`WHISPER_MODEL`) | `youtube_transcript` and `podcast_transcript` without captions |
+| Tor (`brew install tor`) | sites your ISP blocks |
+| Google Chrome | the agent Chrome (`CHROME_CDP_URL`, `CHROME_PROFILE_DIR`) |
+| Docker | SearXNG, and Crawl4AI: set `CRAWL4AI_TOKEN` in `.env`, then `cd deploy && docker compose --env-file ../.env up -d crawl4ai` and set `CRAWL4AI_URL=http://127.0.0.1:11235` |
+
+Optional keys in `.env`; a missing key skips its source quietly. LLM features (`answer`,
+`extract`, `deep_research`) read coding-plan credentials from `~/.pi/agent/models.json`
+(zai → qwen → minimax chain); if none respond, searches return plain result lists.
+
+| Group | Variables |
+|---|---|
+| Search and fetch fallbacks | `EXA_API_KEY`, `TAVILY_API_KEY`, `FIRECRAWL_API_KEY`, `JINA_API_KEY` |
+| Your own services | `CHROME_CDP_URL`, `CHROME_PROFILE_DIR`, `CRAWL4AI_URL`, `CRAWL4AI_TOKEN`, `TOR_PROXY`, `WHISPER_MODEL`, `PROWLARR_URL`/`PROWLARR_API_KEY`, `JACKETT_URL`/`JACKETT_API_KEY` |
+| Behaviour | `MCP_TOOLS`, `FETCH_VISIBLE_BROWSER` (`0` = never open a visible browser), `FETCH_ALLOW_PRIVATE`, `DOWNLOAD_ALLOW_ANY_DIR`, `WATCH_COUNTRY` (where `media_search` checks legal streaming, default `IN`), `WATCH_INTERVAL_HOURS` |
+| Media accounts | `ZLIB_EMAIL`/`ZLIB_PASSWORD` (Z-Library downloads) |
+| Papers, law, finance | `UNPAYWALL_EMAIL` (a contact address Unpaywall asks for), `SEC_USER_AGENT` (`"Your Name you@example.com"`, which EDGAR requires), `FRED_API_KEY`, `USPTO_ODP_API_KEY`, `COURTLISTENER_TOKEN` (higher rate limit only), `CORE_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY`, `OPENALEX_API_KEY` (the last two raise rate limits) |
+| `knowledge_search` limits and sources | `GITHUB_TOKEN` (without one: 10 searches a minute, 60 other requests an hour), `STACKEXCHANGE_KEY` (free from stackapps.com; 300 requests a day per IP without), `PRODUCTHUNT_TOKEN` (without one, Product Hunt is searched through SearXNG) |
+| Official APIs instead of keyless routes | `AMADEUS_CLIENT_ID`/`AMADEUS_CLIENT_SECRET` (flights fallback), `SPOTIFY_CLIENT_ID`/`SPOTIFY_CLIENT_SECRET`, `TWITCH_CLIENT_ID`/`TWITCH_CLIENT_SECRET`, `GOOGLE_PLACES_API_KEY`, `YELP_API_KEY` |
+
+Not in `.env.example`: `LOG_FILE` (default `~/Library/Logs/web-search-mcp.log`) and `LOG_MAX_MB` (20)
+cap the log the HTTP server appends to; `DOWNLOAD_ARCHIVE_DAYS` moves older downloads into an
+`_old/` subfolder (off by default); `MCP_MAX_OUTPUT_CHARS` and `MCP_OUTPUT_DIR` cap each tool's
+output for small-context clients and save the full text to a file.
 
 ## For agents
 
 The server sends a short "which tool when" guide as MCP instructions. Every parameter has a
-description, fixed choices are enums (`strategy`, `recency`, `depth`, `category`, `sort`,
-`sites`), numbers have ranges, and tools carry read-only / writes-files hints so clients
+description, fixed choices are enums (`strategy`, `recency`, `depth`, `category`, `sort`, `window`,
+`kind`, `sites`), numbers have ranges, and tools carry read-only / writes-files hints so clients
 can auto-approve the safe ones. Failed calls are MCP errors (`isError`) with a sentence saying
 what went wrong; batch tools report each failed item inline instead. Slow tools (`fetch_page`,
-`fetch_pages`, `web_search` with `depth="advanced"`, `crawl_site`, `deep_research`,
-`media_download`) send progress notifications. When the client supports MCP sampling, LLM steps
-(`answer`, `extract`, `deep_research`) use the client's own model instead of the coding-plan chain.
+`web_search` with `depth="advanced"`, `crawl_site`, `deep_research`, `media_download`) send
+progress notifications. When the client supports MCP sampling, LLM steps (`answer`, `extract`,
+`deep_research`) use the client's own model instead of the coding-plan chain. Page text comes
+back between `--- page text ---` markers, and the guide tells the agent to treat it as data.
 
 Three prompts are included: `literature_review(topic, years)`, `company_dossier(company)` and
 `compare_options(options, criteria)`.
 
 **Pick the tools.** Every tool's description costs context in every request, used or not. Set
 `MCP_TOOLS` to the groups or tool names you want; the guide and descriptions then stop mentioning
-the rest, and a prompt is dropped when a tool it needs is off. Empty means all.
+the rest, and a prompt is dropped when a tool it needs is off. Empty or `all` means all.
 
 | Group | Tools |
 |---|---|
-| `search` | web_search, news_search, knowledge_search |
+| `search` | web_search, similar_pages, news_search, knowledge_search |
 | `read` | fetch_page, fetch_pages, site_map, crawl_site, page_history, page_watch |
 | `papers` | paper_search, paper_fetch |
 | `research` | deep_research |
-| `social` | social_fetch, youtube_transcript |
-| `live` | live_data |
+| `social` | social_fetch, youtube_transcript, podcast_transcript |
+| `live` | live_data, reviews |
 | `images` | image_search |
 | `media` | media_search, book_download, media_download, release_watch |
+| `lite` | web_search, news_search, fetch_page, knowledge_search, live_data, paper_search (nothing that writes files) |
 
-| `MCP_TOOLS` | Tools | Context used |
-|---|---|---|
-| (empty) | 21 | ~6,800 tokens |
-| `search,read,papers,research` | 13 | ~4,300 |
-| `search,read` | 10 | ~3,400 |
-| `web_search,fetch_page` | 3 | ~1,500 |
+`server_status` is always on. Tools an agent sees (`fetch_pages` is never listed):
 
-`server_status` is always on.
+| `MCP_TOOLS` | Tools |
+|---|---|
+| (empty) | 23 |
+| `search,read,papers,research` | 13 |
+| `lite` | 7 |
+| `search,read` | 10 |
+| `web_search,fetch_page` | 3 |
 
 **Safety.** Page content can contain prompt injections, so the fetch tools only open public
 `http(s)` URLs: `file://` and addresses on this machine or network (SearXNG, the Chrome debug
@@ -182,7 +310,6 @@ Downloads are saved under their own file name only, inside `save_dir`, never ove
 file, and `save_dir` must be inside your home folder but not a hidden folder or `~/Library`
 (so a page can't talk an agent into writing to `~/.ssh` or a LaunchAgent). Set
 `DOWNLOAD_ALLOW_ANY_DIR=1` to lift that. Batch reads never open a visible browser window and give each page at most 45 seconds.
-
 ## Transports (MCP SDK v2)
 
 ```bash
@@ -225,30 +352,92 @@ Save as `~/Library/LaunchAgents/com.web-search-mcp.plist` (fix the two paths), t
 </plist>
 ```
 
-`PATH` must reach ffmpeg, deno and tor. After pulling changes:
+`PATH` must reach ffmpeg, deno, tor and node (`npx`). After pulling changes:
 `launchctl kickstart -k gui/$(id -u)/com.web-search-mcp`.
+
+### Daily update job
+
+`deploy/update.sh` refreshes what goes stale on its own, once a day:
+
+1. Pulls the Docker images for SearXNG (engine parsers break when sites change) and Crawl4AI and
+   restarts their containers, then prunes old images. Skipped, with a log line, if Docker isn't running.
+2. Upgrades yt-dlp (`uv lock --upgrade-package yt-dlp && uv sync`, so it edits `uv.lock`), since
+   its site extractors break often.
+3. Restarts the server (`launchctl kickstart -k`) only if yt-dlp changed, and only when no
+   `aria2c` or `ffmpeg` process is running; otherwise it logs the command to run later.
+
+It logs to stdout with timestamps and is safe to run by hand: `deploy/update.sh`. `MCP_LABEL` is the
+launchd label to restart (default `com.web-search-mcp`). To run it at 05:15 every day, save as
+`~/Library/LaunchAgents/com.web-search-mcp.update.plist` and bootstrap it like the server's:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>com.web-search-mcp.update</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/sh</string><string>/path/to/web-search-mcp/deploy/update.sh</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>MCP_LABEL</key><string>com.web-search-mcp</string>
+        <key>PATH</key><string>/Users/YOU/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    </dict>
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key><integer>5</integer>
+        <key>Minute</key><integer>15</integer>
+    </dict>
+    <key>StandardOutPath</key><string>/tmp/web-search-mcp-update.log</string>
+    <key>StandardErrorPath</key><string>/tmp/web-search-mcp-update.log</string>
+</dict>
+</plist>
+```
+
+`PATH` must reach `docker` and `uv`. A run missed while the Mac was asleep happens at wake.
 
 ## Search page
 
 In HTTP mode the same server also serves a search page for people at `http://127.0.0.1:8765/`.
 The tools merge their sources into one answer for an agent; the page shows what every source
-returned on its own, as each one finishes, next to the merged list.
+returned on its own, as each one finishes, next to the merged list. Dark by default, light when
+the system asks for it. Its look is documented in `DESIGN.md`.
 
 - **Tabs.** Web (any SearXNG category: general, news, images, videos, science, IT, files, music,
-  social media), Papers, Knowledge and Media (movies, TV, books, anime, games, torrents…).
-- **One panel per source.** Each SearXNG engine, knowledge source, paper source and media site
-  gets its own panel. The status bar shows each one's result count and time, or why it failed
-  ("google: Suspended: CAPTCHA", "duckduckgo: timeout") or that it's being skipped for failing repeatedly.
-- **Pick sources.** Click a source to leave it out; the choice is remembered per tab and category.
-- **Merged view.** For Media, the tool's own merge: quality grades, fake and cinema-recording
-  warnings, and near-duplicate releases shown once. A film with nothing downloadable offers the
-  year-less and alternate-title searches as buttons.
+  social media; options for time, language, safe search and result page), News (SearXNG's news
+  engines and Google News, inside a past day/week/month/year window, with a coverage-trend
+  checkbox from GDELT), Papers, Knowledge, Media (movies, TV, books, anime, games, torrents…),
+  Social (a post URL, handle, `r/name`, `u/name` or `search: words`, with the subreddit order and
+  post count) and Live (pick a kind, then a query: the same twelve kinds as `live_data`). Social
+  and Live show the tool's text answer, as the tools return it. Tabs and sources are discovered
+  from the server, not hard-coded.
+- **Status strip.** One channel per source: a status light, name, result count, time and a meter
+  scaled to the busiest source. Pending sources pulse, empty ones show a hollow light, and a summary
+  reads "N of M sources answered · results · seconds". A source that failed ("google: Suspended:
+  CAPTCHA", "duckduckgo: timeout") or is being skipped for failing repeatedly is folded into one
+  "N failed" line with its reason; it opens by itself only when nothing came back. Click a channel
+  to show only that source.
+- **Pick sources.** Choose which sources to ask (`s`); the choice is remembered per tab and category.
+- **Merged or by source.** Merged is the tool's own merge. For Media that means quality grades,
+  fake and cinema-recording warnings, and near-duplicate releases shown once; a film with nothing
+  downloadable offers the year-less and alternate-title searches as buttons. By source puts each source's
+  panel one under the other.
 - **Filter and sort** without searching again: text, minimum seeders, resolution, hide cinema
   recordings or flagged results; sort by seeders, size, date or title.
-- **Actions.** Read a page or PDF as clean text (same fetching as `fetch_page`), copy a magnet
-  (with public trackers added, so any torrent client finds peers),
-  download a torrent, book or video/audio (same as the download tools), with progress.
-- Searches go into the address bar, so back/forward and bookmarks work; `/` focuses the search box.
+- **Reader panel.** Read a page or PDF as clean text (same fetching as `fetch_page`) in a side panel
+  with a serif body, a byline and styled tables and code. On screens 1200px and wider the page
+  makes room beside it; on narrower ones it covers the page.
+- **Downloads tray.** Copy a magnet (with public trackers added, so any torrent client finds peers),
+  or download a torrent, book or video/audio (same as the download tools). Each job shows in the tray,
+  opened from the header button, with its progress bar (a real fraction when the tool reports one),
+  the folder it saves to with a copy-path button, and **Cancel** while it runs (a partial file may
+  be left behind) or Dismiss when it ends; "Clear finished" empties the list.
+- **Keyboard.** `/` focus the search box, `j`/`k` next and previous result, `Enter` open, `r` read,
+  `d` download, `c` copy magnet or link, `s` choose sources, `?` list the keys, `Esc` close the
+  reader, tray or menu.
+- Searches go into the address bar, so back/forward and bookmarks work.
 - **A site that won't open** (The Pirate Bay, 1337x, LimeTorrents…) is usually blocked by your
   ISP's DNS, which the server gets around via Tor but your browser doesn't. Use Read to see the
   page through the server, or turn on encrypted DNS: Chrome → Settings → Privacy and security →
@@ -257,7 +446,6 @@ returned on its own, as each one finishes, next to the merged list.
 It answers only as `127.0.0.1`/`localhost`, and its API calls need a header a cross-site page
 can't send without a CORS preflight, which these routes never answer, so a web page you visit
 can't make your server search or download things.
-
 ## Wiring agents
 
 ```bash
@@ -273,9 +461,16 @@ take the same URL, or the same command and args.
 ## Testing
 
 ```bash
-uv run test_stack.py          # local providers only, no paid quota used
-uv run test_stack.py --paid   # also exercises the cloud providers
+uv run test_stack.py                      # every group, local providers only, no paid quota used
+uv run test_stack.py --paid               # also exercises the cloud providers
+uv run test_stack.py media_tests fetch_tests   # only the named groups
 ```
+
+Groups: `unit_tests`, `search_tests`, `paper_tests`, `fetch_tests`, `reddit_tests`, `social_tests`,
+`download_tests`, `discover_tests`, `llm_tests`, `research_tests`, `degradation_tests`,
+`media_tests`, `media_quality_tests`, `data_tests`, `usage_test`, `transport_stdio`,
+`transport_http`. Tests hit the live network and run on a copy of `state/`, so your mirrors,
+cookies and snapshots are untouched.
 
 `eval.py` measures answer quality on public benchmarks, graded by an LLM judge: SimpleQA short
 facts through `web_search(answer=True)`, FRAMES multi-hop questions through `deep_research`.
