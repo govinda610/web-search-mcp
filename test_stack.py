@@ -1871,6 +1871,21 @@ async def alerts_tests():
 
 
 async def searchquality_tests():
+    # Brave cloaks result links as /go/v1/<token>; its continue page gives the real address (offline: fake fetch)
+    async def fake_target(path, timeout):
+        return {"/go/v1/" + "a" * 40: "https://example.org/real"}.get(path)
+    real_target = providers._brave_target
+    providers._brave_target = fake_target
+    try:
+        rows = [{"title": "Kept from another engine", "url": "https://other.example/x", "snippet": ""},
+                {"title": "Kept from another engine", "url": "http:///go/v1/" + "b" * 40, "snippet": ""},
+                {"title": "Only Brave had it", "url": "http:///go/v1/" + "a" * 40, "snippet": ""},
+                {"title": "Unresolvable", "url": "http:///go/v1/" + "c" * 40, "snippet": ""}]
+        out = await providers._resolve_brave(rows, 5)
+    finally:
+        providers._brave_target = real_target
+    ok("searchquality: Brave links resolved, duplicates and dead ones dropped",
+       [r["url"] for r in out] == ["https://other.example/x", "https://example.org/real"], str(out))
     """Relevance floor, thin-result rule and the keyed providers. Offline except one free TinyFish call."""
     good = [{"title": "Astana - Wikipedia", "snippet": "Astana is the capital of Kazakhstan."},
             {"title": "Capital of Kazakhstan | Interesting fact", "snippet": "Nur-Sultan was renamed Astana again in 2022."},
