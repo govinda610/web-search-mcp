@@ -17,6 +17,7 @@ dependencies = [
     "rank-torrent-name>=1.11.1",
     "googlenewsdecoder>=0.2.1",
     "rapidfuzz>=3.14.6",
+    "telethon==1.46.0",
 ]
 
 [tool.uv]

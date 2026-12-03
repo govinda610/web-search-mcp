@@ -136,8 +136,18 @@ def main() -> int:
     sub.add_parser("test").add_argument("source")
     sub.add_parser("set-key").add_argument("name", metavar="ENV_NAME")
     sub.add_parser("open-chrome").add_argument("site")
+    sub.add_parser("telegram-login", help="log in to Telegram (phone, code, 2FA) in this terminal; read-only use")
+    args = p.parse_args()
+    if args.cmd == "telegram-login":  # runs its own event loop, so it must not be inside run()
+        import personal_chat
+        try:
+            personal_chat.telegram_login()
+        except (PermissionError, RuntimeError, KeyboardInterrupt) as e:
+            print(f"error: {e}" if str(e) else "", file=sys.stderr)
+            return 2
+        return 0
     try:
-        return asyncio.run(run(p.parse_args()))
+        return asyncio.run(run(args))
     except (ValueError, KeyboardInterrupt) as e:
         print(f"error: {e}" if str(e) else "", file=sys.stderr)
         return 2
