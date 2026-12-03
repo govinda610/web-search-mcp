@@ -30,6 +30,7 @@ MAX_PAGES = 20  # OCR pages per document (cached ones included) ...
 MAX_SECONDS = 60  # ... and this much OCR time, whichever limit comes first
 MIN_TEXT_CHARS = 50  # below this many usable characters a page counts as having no text layer ...
 MIN_IMAGE_COVERAGE = 0.5  # ... provided an image covers this share of the page (else nothing to OCR)
+MIN_VECTOR_PATHS = 300  # a page with no text but this many vector paths is text drawn as outlines (OCR it)
 _IMAGES = ("image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp", "image/tiff")
 _MAGIC = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")  # PNG, JPEG: servers that send images as octet-stream
 _JUNK = re.compile(r"[\s\uf000-\uf0ff\x00-\x08\x0e-\x1f]+")  # whitespace, private-use glyphs (broken font), control chars
@@ -159,17 +160,29 @@ def _page_text(page) -> str:
     return _recognise(_page_image(page), MAX_SECONDS)
 
 
-def _is_scanned(text: str, page) -> bool:
-    """No usable text layer (under MIN_TEXT_CHARS characters, or mostly a broken font's private-use
-    glyphs) and an image covering most of the page: a scan. A page with a text layer is never OCRed."""
+def _usable(text: str) -> int:
+    """Characters that are real text: no whitespace, control characters or a broken font's private-use glyphs,
+    and 0 when under 30% of what is left is letters (symbol soup)."""
     chars = _JUNK.sub("", text)
-    if len(chars) >= MIN_TEXT_CHARS and sum(c.isalpha() for c in chars) >= 0.3 * len(chars):
+    return len(chars) if sum(c.isalpha() for c in chars) >= 0.3 * len(chars) else 0
+
+
+def _is_scanned(text: str, page) -> bool:
+    """A page to OCR: (a) an image covers most of it and less than MIN_TEXT_CHARS of usable text lies over
+    that image (a digital header or page number beside a scan does not count; a scan that already carries
+    an OCR text layer does, and keeps it), or (b) it has no usable text but hundreds of vector paths: text
+    converted to outlines."""
+    rects = [r for image in page.get_images(full=True) for r in page.get_image_rects(image[0])]
+    area = page.rect.width * page.rect.height
+    if sum(r.width * r.height for r in rects) >= MIN_IMAGE_COVERAGE * area:
+        over = " ".join(w[4] for w in page.get_text("words") if any(r.intersects(w[:4]) for r in rects))
+        return _usable(over) < MIN_TEXT_CHARS
+    if _usable(text) >= MIN_TEXT_CHARS:
         return False
-    covered = 0.0
-    for image in page.get_images(full=True):
-        for rect in page.get_image_rects(image[0]):  # page coordinates, rotation included
-            covered += rect.width * rect.height
-    return covered >= MIN_IMAGE_COVERAGE * page.rect.width * page.rect.height
+    try:  # only reached for near-empty pages, so the path count stays cheap overall
+        return len(page.get_drawings()) >= MIN_VECTOR_PATHS
+    except Exception:  # noqa: BLE001 - a malformed content stream: treat as no outlined text
+        return False
 
 
 def _cached(key: str) -> dict[int, str]:
@@ -210,7 +223,9 @@ def pdf_text(body: bytes) -> str:
             except Exception as e:  # noqa: BLE001 - no swiftc, a decode error, a timeout: the page stays unread
                 failure = str(e)[:120] or type(e).__name__
                 break
-    parts = [f"[page {i + 1}: OCR]\n{done[i]}" if i in done else layers[i] for i in range(len(layers))]
+    # OCR reads the rendered page, digital text included; keep the text layer when OCR found less
+    parts = [f"[page {i + 1}: OCR]\n{done[i]}" if i in done and _usable(done[i]) >= _usable(layers[i]) else layers[i]
+             for i in range(len(layers))]
     if ENGINE == "none":
         footer = f"[OCR: off (OCR_ENGINE=none); {_count(len(scanned), 'scanned page')} left unread]" if scanned else ""
     elif scanned:

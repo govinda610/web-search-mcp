@@ -363,6 +363,19 @@ async def ocr_tests():
     t = time.perf_counter()
     ok("ocr: cached per (pdf sha, page)", ocr.pdf_text(scanned) == first and time.perf_counter() - t < 0.5,
        f"{1000 * (time.perf_counter() - t):.0f} ms on the second read")
+    with pymupdf.open() as mixed:  # a scan under a digital header; the same page as vector outlines; a digital page
+        w, h = 612, 792
+        p = mixed.new_page(width=w, height=h)
+        p.insert_image(pymupdf.Rect(0, 60, w, h), stream=images[0])
+        p.insert_text((40, 40), "Government of India - scanned annexure (specimen copy), page one")
+        p2 = mixed.new_page(width=w, height=h)
+        for i in range(400):  # glyph outlines: many small filled paths, no text
+            p2.draw_rect(pymupdf.Rect(40 + (i % 40) * 12, 60 + (i // 40) * 14, 48 + (i % 40) * 12, 70 + (i // 40) * 14),
+                         fill=(0, 0, 0))
+        mixed.new_page(width=w, height=h).insert_text((40, 40), legacy[:400])
+        flagged = [i + 1 for i, page in enumerate(mixed) if ocr._is_scanned(page.get_text(), page)]
+    ok("ocr: scan under a digital header and outlined text are OCRed, digital page not", flagged == [1, 2],
+       str(flagged))
     limit, ocr.MAX_PAGES = ocr.MAX_PAGES, 1
     try:
         shutil.rmtree(ocr._CACHE, ignore_errors=True)
