@@ -20,6 +20,7 @@ import httpx
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
+import accounts
 import datasets
 import health
 import knowledge
@@ -229,9 +230,25 @@ def register(mcp, env: dict, fetch_page, media_download, book_download) -> None:
             return JSONResponse(await _sources())
         if action == "jobs":
             return JSONResponse(sorted(_jobs.values(), key=lambda j: -j["id"]))
+        if action == "accounts" and request.method == "GET":
+            q = request.query_params
+            return JSONResponse(await accounts.status(q.get("group", ""), refresh=q.get("refresh") == "1",
+                                                      deep=q.get("deep") == "1"))
         if request.method != "POST":
             return JSONResponse({"error": f"unknown action {action}"}, status_code=404)
         body = await request.json()
+        if action == "accounts":
+            op, source = body.get("op"), body.get("source", "")
+            try:
+                if op == "set_key":  # the value comes from a password input and is never echoed back
+                    return JSONResponse(accounts.set_key(body["env"], body["value"]))
+                if op == "connect":
+                    return JSONResponse(await accounts.begin_connect(source))
+                if op == "test":
+                    return JSONResponse(await accounts.test(source))
+            except (ValueError, KeyError) as e:
+                return JSONResponse({"error": str(e)}, status_code=400)
+            return JSONResponse({"error": f"unknown op {op}"}, status_code=400)
         if action == "read":
             try:
                 text = await fetch_page(url=body["url"], max_chars=int(body.get("max_chars") or 60000),

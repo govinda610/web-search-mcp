@@ -413,7 +413,98 @@ body.reading .tray { right: calc(min(620px, 100vw) + var(--s4)); }
 .coverage h2 { margin: 0; font-size: var(--t-md); font-weight: 600; display: flex; flex-wrap: wrap; gap: var(--s2); align-items: baseline; }
 .coverage h2 .dim { font-weight: 400; }
 
+/* accounts: a guided setup list */
+.acct-chip { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 10px; border-radius: var(--r-sm);
+             color: var(--ink-2); font-size: var(--t-sm); text-decoration: none; white-space: nowrap; }
+.acct-chip:hover, .acct-chip[aria-current="page"] { background: var(--raise); color: var(--ink); }
+.acct-chip .i { width: 18px; height: 18px; }
+.acct-chip .led { background: var(--warn); }
+.acct-chip.clear .led { background: var(--ok); }
+.acct-chip.idle .led { display: none; }
+body[data-mode="accounts"] .ask, body[data-mode="accounts"] .opts, body[data-mode="accounts"] .strip,
+body[data-mode="accounts"] #main, body[data-mode="accounts"] #tools { display: none; }
+body[data-mode="accounts"] .tab[aria-selected="true"]::after { display: none; }
+body[data-mode="accounts"] .tab[aria-selected="true"] { color: var(--ink-3); }
+.acct { padding-bottom: var(--s7); }
+.acct-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2) var(--s4); padding: var(--s5) 0 var(--s2); max-width: 800px; }
+.acct-head h1 { margin: 0; font-size: var(--t-2xl); font-weight: 620; letter-spacing: -.015em; }
+.acct-sum { flex: 1 1 100%; order: 3; margin: 0; color: var(--ink-3); font-size: var(--t-sm); }
+.acct-sum b { color: var(--ink); font-weight: 600; }
+.acct-head .recheck { margin-left: auto; }
+.abtn { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border: 1px solid var(--line);
+        border-radius: var(--r-sm); background: none; color: var(--ink); font-size: var(--t-sm); text-decoration: none; white-space: nowrap; }
+.abtn:hover { border-color: var(--ink-3); background: var(--panel); }
+.abtn:disabled { opacity: .55; cursor: default; border-color: var(--line); background: none; }
+.abtn .i { width: 15px; height: 15px; }
+.abtn.quiet { border-color: transparent; color: var(--ink-2); }
+.abtn.quiet:hover { background: var(--raise); color: var(--ink); }
+.abtn.go { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); font-weight: 560; }
+.abtn.go:hover { filter: brightness(1.07); background: var(--accent); }
+.abtn.go:disabled { filter: none; border-color: var(--accent); background: var(--accent); }
+.spin .i { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.acct-chip .cnt { display: none; }
+.acct-head h1:focus { outline: none; }
+.next { display: flex; align-items: center; gap: var(--s4); max-width: 800px; margin: var(--s4) 0 0; padding: var(--s4) var(--s5);
+        border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--panel); }
+.next > div { flex: 1; min-width: 0; }
+.next h2 { margin: 0; font-size: var(--t-xl); font-weight: 560; letter-spacing: -.006em; line-height: 1.35; }
+.next p { margin: 2px 0 0; color: var(--ink-2); font-size: var(--t-sm); }
+.ag { max-width: 800px; margin-top: var(--s6); }
+.ag-head { display: flex; align-items: baseline; gap: var(--s3); padding-bottom: var(--s2); }
+.ag-head h2 { margin: 0; font-size: var(--t-lg); font-weight: 600; }
+.ag-head .dim { font-size: var(--t-sm); }
+.ag-why { margin: 0 0 var(--s2); color: var(--ink-3); font-size: var(--t-sm); }
+.alist { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line-soft); }
+.ar { border-bottom: 1px solid var(--line-soft); }
+.ar h3 { margin: 0; font: inherit; }
+.ar-t { display: grid; grid-template-columns: 7px 1fr auto 16px; align-items: start; gap: 2px var(--s3); width: 100%;
+        min-height: 52px; padding: 11px var(--s2); border: 0; border-radius: var(--r-sm); background: none; text-align: left; }
+.ar-t:hover { background: var(--panel); }
+.ar-t .led { margin-top: 7px; }
+.ar-t .nm { font-weight: 560; }
+.ar-t .un { display: block; color: var(--ink-3); font-size: var(--t-sm); }
+.ar-t .st { color: var(--ink-2); font-size: var(--t-sm); white-space: nowrap; padding-top: 1px; }
+.ar-t .i { width: 16px; height: 16px; margin-top: 3px; color: var(--ink-3); transition: transform .2s var(--ease); }
+.ar-t[aria-expanded="true"] .i { transform: rotate(180deg); }
+.ar.t-soon .led, .ar.t-off .led { background: none; box-shadow: inset 0 0 0 1.5px var(--ink-3); animation: none; }
+.ar.t-warn .led { background: var(--warn); }
+.ar.t-bad .led { background: var(--bad); }
+.ar.t-wait .led { background: var(--warn); animation: pulse 1.2s ease-in-out infinite; }
+.ar-b { padding: 0 var(--s2) var(--s4) calc(var(--s2) + 7px + var(--s3)); display: grid; gap: var(--s3); }
+.ar-b p { margin: 0; color: var(--ink-2); }
+.ar-b .meta { color: var(--ink-3); font-size: var(--t-sm); }
+.ar-b .meta .num { color: var(--ink-2); }
+.ar-err { margin: 0; padding: var(--s2) var(--s3); border-radius: var(--r-sm); background: var(--bad-soft);
+          color: var(--ink-2); font: var(--t-xs)/1.5 var(--mono); overflow-wrap: anywhere; white-space: pre-wrap; }
+.ar-err b { font-family: var(--font); font-weight: 600; color: var(--bad); }
+.flags { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: var(--t-sm); color: var(--ink-2); }
+.flags li { display: flex; gap: var(--s2); }
+.flags .i { color: var(--warn); width: 15px; height: 15px; margin-top: 3px; }
+.kf { display: grid; gap: var(--s2); }
+.kf label { display: grid; gap: 4px; font-size: var(--t-xs); color: var(--ink-3); }
+.kf label span { font-family: var(--mono); }
+.kf label em { font-style: normal; font-family: var(--font); color: var(--ok); }
+.kf input { height: 32px; width: min(100%, 380px); padding: 0 var(--s3); border: 1px solid var(--line); border-radius: var(--r-sm);
+            background: var(--panel); font-size: var(--t-sm); }
+.kf input:hover { border-color: var(--ink-3); }
+.arow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.arow .msg { color: var(--ink-2); font-size: var(--t-sm); }
+.arow .msg.ok { color: var(--ok); }
+.more { margin: var(--s2) 0 0; }
+.more .abtn { color: var(--ink-2); margin-left: calc(-1 * var(--s2)); }
+.soon-tag { font-size: var(--t-sm); color: var(--ink-2); }
 @media (max-width: 760px) {
+  .next { flex-direction: column; align-items: stretch; padding: var(--s4); }
+  .next .abtn { align-self: flex-start; }
+  .acct-chip .full { display: none; }
+  .ar-t { grid-template-columns: 7px 1fr 16px; }
+  .ar-t .st { grid-column: 2; grid-row: 2; }
+  .ar-t .tx { grid-column: 2; grid-row: 1; }
+  .acct-chip .cnt { display: inline; }
+  .ar-t .i { grid-column: 3; grid-row: 1; }
+  .abtn { height: 36px; }
+  .kf input { height: 36px; width: 100%; }
   .wrap { padding: 0 var(--s4); }
   .topbar { gap: var(--s3); }
   .mark span { display: none; }
@@ -471,6 +562,7 @@ body.reading .tray { right: calc(min(620px, 100vw) + var(--s4)); }
   <symbol id="i-retry" viewBox="0 0 24 24"><path d="M20 11.5A8 8 0 1 0 17.7 17M20 5v6.5h-6.5"/></symbol>
   <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></symbol>
   <symbol id="i-dot" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20c.6-4 3.6-6 7.5-6s6.9 2 7.5 6"/></symbol>
   <symbol id="i-stop" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M9 9l6 6M15 9l-6 6"/></symbol>
 </svg>
 <a class="skip" href="#results">Skip to results</a>
@@ -480,6 +572,7 @@ body.reading .tray { right: calc(min(620px, 100vw) + var(--s4)); }
       <div class="mark"><svg class="i"><use href="#i-mark"/></svg><span>web-search</span></div>
       <nav class="tabs" id="tabs" role="tablist" aria-label="What to search"></nav>
       <div class="topend">
+        <a class="acct-chip" id="acctBtn" href="?view=accounts" aria-label="Accounts and keys"><svg class="i" aria-hidden="true"><use href="#i-user"/></svg><span class="led" aria-hidden="true"></span><span class="full">Accounts</span><span class="cnt"></span></a>
         <button class="icon-btn" id="trayBtn" type="button" aria-label="Downloads" aria-expanded="false" aria-controls="tray">
           <svg class="i"><use href="#i-download"/></svg><span class="badge" id="trayCount" hidden></span></button>
         <button class="icon-btn" type="button" popovertarget="keys" aria-label="Keyboard shortcuts">
@@ -530,6 +623,9 @@ body.reading .tray { right: calc(min(620px, 100vw) + var(--s4)); }
     </div>
     <div class="results" id="results"></div>
   </div>
+</main>
+<main class="acct" id="acct" hidden>
+  <div class="wrap" id="acctBody"></div>
 </main>
 <aside class="reader" id="reader" aria-label="Reader" hidden>
   <div class="reader-head">
@@ -1373,13 +1469,287 @@ function jobHtml(j) {
 }
 
 // ---------- events ----------
+// ---------- accounts: a guided setup ----------
+const AGROUPS = [
+  ["logins", "Logins", "Sites the agent Chrome stays signed in to, for pages that need an account."],
+  ["keys", "API keys", "Keys lift rate limits or switch on a source. They are saved to .env on this Mac and never shown again."],
+  ["infra", "Local services", "What this server runs on or calls: search, crawler, Tor, Docker, Chrome."],
+  ["llm", "Models", "Language-model providers found in pi's configuration."],
+  ["personal", "Personal accounts", "Mail, chats and notes. Read-only, and not built yet."]];
+const ASTATE = { ready: ["ok", "Ready"], needs_key: ["warn", "Needs a key"], needs_login: ["warn", "Not signed in"],
+  waiting_for_user: ["wait", "Waiting for you"], broken: ["bad", "Broken"], disabled: ["off", "Off"], unknown: ["off", "Not checked"] };
+const RISK = { whole_account: "Reaches everything in the account, not only what you ask for",
+  unofficial_client: "Uses an unofficial client", tos_violation_ban_risk: "Breaks the service's terms; the account can be banned",
+  tos_grey: "Sits in a grey area of the service's terms", official_server_has_write_tools: "The official server can also write, not only read",
+  official_server_can_write: "The official server can also write, not only read", credentials_in_env_file: "The key sits in plain text in .env",
+  session_file_is_a_secret: "The session file is a secret; keep it out of git and backups", admin_approval_needed: "A workspace admin may have to approve it",
+  unverified_app_screen: "Google shows an unverified-app warning during sign-in", highly_sensitive: "Holds very private data",
+  reads_whole_mailbox: "Can read the whole mailbox", locked_while_chrome_runs: "Its files are locked while Chrome is open",
+  session_cookies_in_agent_profile: "Your login cookies stay in the agent Chrome profile" };
+const acct = { recs: null, loading: false, error: "", open: new Set(), more: new Set(), busy: new Map(), polls: new Map(), notes: new Map() };
+const inAccounts = () => document.body.dataset.mode === "accounts";
+const isSoon = r => r.group === "personal" && /no adapter/i.test(r.detail || "");
+const isOptional = r => r.status === "needs_key" && /optional/i.test(r.detail || "");
+function akind(r) {
+  if (isSoon(r)) return "soon";
+  if (r.status === "ready") return "ready";
+  return isOptional(r) ? "optional" : "attention";
+}
+const eff = r => acct.polls.has(r.source) ? "waiting_for_user" : r.status;
+function alabel(r) {
+  if (isSoon(r)) return "Coming soon";
+  if (isOptional(r)) return "Not set";
+  if (r.status === "needs_key" && r.group !== "keys") return "Not set up";
+  return (ASTATE[eff(r)] || ASTATE.unknown)[1];
+}
+function atone(r) {
+  if (isSoon(r)) return "soon";
+  return (ASTATE[eff(r)] || ASTATE.unknown)[0] === "off" ? "off" : (ASTATE[eff(r)] || ASTATE.unknown)[0];
+}
+const byValue = (a, b) => b.value - a.value || a.title.localeCompare(b.title);
+const maskTxt = m => !m ? "" : m.startsWith("...") ? "…" + m.slice(3) : m;
+const attention = () => (acct.recs || []).filter(r => akind(r) === "attention");
+function acctChip() {
+  const el = $("acctBtn"), n = acct.recs ? attention().length : -1;
+  el.classList.toggle("idle", n < 0);
+  el.classList.toggle("clear", n === 0);
+  const txt = n < 0 ? "Accounts" : n === 0 ? "All set" : `${n} need${n === 1 ? "s" : ""} attention`;
+  el.querySelector(".full").textContent = txt;
+  el.querySelector(".cnt").textContent = n > 0 ? n : "";
+  el.setAttribute("aria-label", n < 0 ? "Accounts and keys" : `Accounts and keys: ${txt}`);
+}
+const SECRET = /KEY|TOKEN|SECRET|PASSWORD/;
+function keyForm(r) {
+  const note = acct.notes.get(r.source);
+  const fields = r.env.map(e => `<label><span>${esc(e.name)} ${e.set ? `<em>saved ${esc(maskTxt(e.value))}</em>` : ""}</span>
+    <input type="${SECRET.test(e.name) ? "password" : "text"}" data-env="${esc(e.name)}" autocomplete="off" spellcheck="false"
+      placeholder="${e.set ? "Paste a new value to replace it" : "Paste the value"}" aria-label="${esc(e.name)}"></label>`).join("");
+  return `<div class="kf">${fields}<div class="arow"><button class="abtn go" type="button" data-ac="save" data-src="${esc(r.source)}" disabled>Save and test</button>
+    ${note ? `<span class="msg ${note.ok ? "ok" : ""}" role="status">${esc(note.text)}</span>` : ""}</div></div>`;
+}
+function loginActions(r) {
+  const waiting = acct.polls.has(r.source), note = acct.notes.get(r.source);
+  return `<div class="arow">${r.status === "ready" ? "" : waiting
+    ? `<button class="abtn quiet" type="button" data-ac="stop" data-src="${esc(r.source)}">Stop waiting</button>`
+    : `<button class="abtn go" type="button" data-ac="connect" data-src="${esc(r.source)}">Log in</button>`}
+    ${waiting ? "" : `<button class="abtn" type="button" data-ac="test" data-src="${esc(r.source)}">Check</button>`}
+    ${waiting ? `<span class="msg" role="status">Waiting for you: sign in in the agent Chrome window. Checking every 4 s for up to 3 min.</span>`
+      : note ? `<span class="msg ${note.ok ? "ok" : ""}" role="status">${esc(note.text)}</span>` : ""}</div>`;
+}
+function rowBody(r) {
+  const kind = akind(r), parts = [];
+  const why = r.last_error ? "" : r.detail && kind !== "ready" && kind !== "soon" ? `<p class="meta">${esc(r.detail)}</p>` : "";
+  if (kind === "soon") parts.push(`<p class="soon-tag">Coming soon: there is no adapter for this yet, so nothing can connect. These are the steps for when there is one.</p>`);
+  parts.push(why);
+  if (r.last_error) parts.push(`<p class="ar-err"><b>Last error</b>\n${esc(r.last_error)}</p>`);
+  if (r.how_to_get) parts.push(`<p>${esc(r.how_to_get)}</p>`);
+  if (r.steps) parts.push(`<p>${esc(r.steps)}</p>`);
+  const flags = (r.risk_flags || []).map(f => `<li>${icon("alert")}<span>${esc(RISK[f] || f.replace(/_/g, " "))}</span></li>`).join("");
+  if (flags) parts.push(`<ul class="flags" aria-label="Risks">${flags}</ul>`);
+  const meta = [`Cost: <span class="num">${esc(r.cost || "free")}</span>`, r.credential_ref ? `Stored in: <span class="mono">${esc(r.credential_ref)}</span>` : "",
+    r.last_check_at && kind !== "soon" ? `Checked <span class="num">${esc(r.last_check_at.replace("T", " ").slice(0, 16))}</span>` : ""].filter(Boolean);
+  parts.push(`<p class="meta">${meta.join(" · ")}</p>`);
+  const act = [];
+  if (r.signup_url) act.push(`<a class="abtn" href="${esc(safeUrl(r.signup_url))}" target="_blank" rel="noopener noreferrer">${icon("external")}<span>${r.group === "logins" ? "Open the login page" : "Open sign-up page"}</span></a>`);
+  if (kind !== "soon" && r.group !== "logins") act.push(`<button class="abtn" type="button" data-ac="test" data-src="${esc(r.source)}">Check</button>`);
+  if (r.group === "keys" || (r.group === "infra" && r.env.length)) parts.push(keyForm(r));
+  if (r.group === "logins") parts.push(loginActions(r));
+  if (act.length) parts.push(`<div class="arow">${act.join("")}${r.group !== "logins" && acct.notes.get(r.source) && !r.env.length ? `<span class="msg">${esc(acct.notes.get(r.source).text)}</span>` : ""}</div>`);
+  return parts.join("");
+}
+function rowHtml(r) {
+  const open = acct.open.has(r.source), busy = acct.busy.get(r.source), id = "ab-" + r.source.replace(/\W/g, "_");
+  return `<li class="ar t-${atone(r)}" data-row="${esc(r.source)}"><h3><button class="ar-t" type="button" data-ac="toggle" data-src="${esc(r.source)}" aria-expanded="${open}" aria-controls="${id}">
+    <span class="led" aria-hidden="true"></span><span class="tx"><span class="nm">${esc(r.title)}</span><span class="un">${esc(r.what_it_unlocks)}</span></span>
+    <span class="st">${busy ? esc(busy) : esc(alabel(r))}</span>${icon("chev")}</button></h3>
+    <div class="ar-b" id="${id}" ${open ? "" : "hidden"}>${open ? rowBody(r) : ""}</div></li>`;
+}
+function groupHtml([key, title, why], recs) {
+  if (!recs.length) return "";
+  const att = recs.filter(r => akind(r) === "attention").sort(byValue), opt = recs.filter(r => akind(r) === "optional").sort(byValue);
+  const ok = recs.filter(r => akind(r) === "ready").sort(byValue), soon = recs.filter(r => akind(r) === "soon").sort(byValue);
+  const fold = (id, label, list) => !list.length ? "" : acct.more.has(id)
+    ? list.map(rowHtml).join("") + `<li class="more"><button class="abtn quiet" type="button" data-ac="more" data-src="${id}">Hide ${esc(label)}</button></li>`
+    : `<li class="more"><button class="abtn quiet" type="button" data-ac="more" data-src="${id}">Show ${list.length} ${esc(label)}</button></li>`;
+  const head = att.length ? `${att.length} to fix` : ok.length && !opt.length ? "all ready" : opt.length ? `${opt.length} optional` : "";
+  return `<section class="ag" aria-labelledby="ag-${key}"><div class="ag-head"><h2 id="ag-${key}">${esc(title)}</h2><span class="dim num">${head}</span></div>
+    <p class="ag-why">${esc(why)}</p><ul class="alist">${att.map(rowHtml).join("")}${fold(key + ":opt", "optional, not set", opt)}
+    ${fold(key + ":ok", "ready", ok)}${soon.map(rowHtml).join("")}</ul></section>`;
+}
+function nextCard() {
+  const todo = attention().sort(byValue);
+  const r = todo[0] || (acct.recs || []).filter(x => akind(x) === "optional").sort(byValue)[0];
+  if (!r) return "";
+  return `<div class="next"><div><h2>${todo[0] ? "Next: " : "Worth adding: "}${esc(r.title)}</h2><p>${esc(r.what_it_unlocks)}</p></div>
+    <button class="abtn go" type="button" data-ac="next" data-src="${esc(r.source)}">Set it up</button></div>`;
+}
+function renderAccounts() {
+  const box = $("acctBody"), keep = {}, act = document.activeElement;
+  box.querySelectorAll("input[data-env]").forEach(i => { if (i.value) keep[i.dataset.env] = i.value; });
+  const focus = act?.dataset?.ac && act.dataset.src ? `[data-ac="${act.dataset.ac}"][data-src="${CSS.escape(act.dataset.src)}"]` : act?.id ? "#" + act.id : "";
+  if (!acct.recs) {
+    box.innerHTML = acct.error ? notice("bad", "alert", `Couldn't load accounts: ${esc(acct.error)}`, "Is the server still running?",
+        `<button class="act" type="button" data-ac="recheck">${icon("retry")}<span>Try again</span></button>`)
+      : `<p class="ag-why" role="status" style="padding-top:var(--s5)">Checking every source…</p>`;
+    return;
+  }
+  const n = { ok: 0, att: attention().length, opt: 0, soon: 0 };
+  acct.recs.forEach(r => { const k = akind(r); if (k === "ready") n.ok++; else if (k === "optional") n.opt++; else if (k === "soon") n.soon++; });
+  const bits = [`<b class="num">${n.ok}</b> ready`, `<b class="num">${n.att}</b> need${n.att === 1 ? "s" : ""} attention`,
+    n.opt ? `<span class="num">${n.opt}</span> optional not set` : "", n.soon ? `<span class="num">${n.soon}</span> coming soon` : ""].filter(Boolean);
+  const rc = acct.loading;
+  box.innerHTML = `<div class="acct-head"><h1 tabindex="-1">Accounts</h1>
+      <button class="abtn recheck ${rc ? "spin" : ""}" id="recheckBtn" type="button" data-ac="recheck" ${rc ? "disabled" : ""}>${icon("retry")}<span>${rc ? "Checking…" : "Re-check all"}</span></button>
+      <p class="acct-sum" aria-live="polite">${bits.join(" · ")}</p></div>${nextCard()}${AGROUPS.map(g => groupHtml(g, acct.recs.filter(r => r.group === g[0]))).join("")}`;
+  box.querySelectorAll("input[data-env]").forEach(i => { if (keep[i.dataset.env]) { i.value = keep[i.dataset.env]; i.closest(".kf").querySelector('[data-ac="save"]').disabled = false; } });
+  if (focus) box.querySelector(focus)?.focus({ preventScroll: true });
+  acctChip();
+}
+async function loadAccounts(deep = false) {
+  acct.loading = deep;
+  if (acct.recs && inAccounts()) renderAccounts();
+  try {
+    const r = await fetch("/ui/api/accounts" + (deep ? "?refresh=1&deep=1" : ""), { headers: H });
+    const d = await r.json();
+    if (!Array.isArray(d)) throw new Error(d.error || `${r.status} ${r.statusText}`);
+    acct.recs = d; acct.error = "";
+  } catch (e) { if (!acct.recs) acct.error = e.message; else toast(`Re-check failed: ${e.message}`); }
+  acct.loading = false;
+  acctChip();
+  if (inAccounts()) renderAccounts();
+}
+function setRec(rec) {
+  const i = acct.recs.findIndex(r => r.source === rec.source);
+  if (i >= 0) acct.recs[i] = rec;
+}
+const rec = src => acct.recs.find(r => r.source === src);
+function repaintRow(src) {
+  const li = $("acctBody").querySelector(`[data-row="${CSS.escape(src)}"]`), r = rec(src);
+  if (!li || !r) return renderAccounts();
+  const had = document.activeElement?.closest("[data-row]") === li, ac = document.activeElement?.dataset?.ac;
+  const keep = {};
+  li.querySelectorAll("input[data-env]").forEach(i => { if (i.value) keep[i.dataset.env] = i.value; });
+  li.outerHTML = rowHtml(r);
+  const nl = $("acctBody").querySelector(`[data-row="${CSS.escape(src)}"]`);
+  nl.querySelectorAll("input[data-env]").forEach(i => { if (keep[i.dataset.env]) i.value = keep[i.dataset.env]; });
+  if (had) (nl.querySelector(`[data-ac="${ac}"]`) || nl.querySelector(".ar-t"))?.focus({ preventScroll: true });
+}
+async function testRow(src, label = "Checking…") {
+  acct.busy.set(src, label); repaintRow(src);
+  try { setRec(await post("accounts", { op: "test", source: src })); }
+  catch (e) { acct.notes.set(src, { ok: false, text: `Check failed: ${e.message}` }); }
+  acct.busy.delete(src);
+  renderAccounts();
+}
+async function saveKey(src) {
+  const li = $("acctBody").querySelector(`[data-row="${CSS.escape(src)}"]`), saved = [];
+  acct.busy.set(src, "Saving…"); 
+  try {
+    for (const i of li.querySelectorAll("input[data-env]")) {
+      if (!i.value.trim()) continue;
+      const d = await post("accounts", { op: "set_key", env: i.dataset.env, value: i.value });
+      i.value = ""; saved.push(`${i.dataset.env} ${maskTxt(d.saved)}`);
+    }
+    acct.notes.set(src, { ok: true, text: `Saved ${saved.join(", ")}. Agents pick it up when the server restarts.` });
+  } catch (e) { acct.notes.set(src, { ok: false, text: `Not saved: ${e.message}` }); }
+  await testRow(src, "Testing…");
+}
+async function connectRow(src) {
+  acct.busy.set(src, "Opening…"); repaintRow(src);
+  try {
+    const d = await post("accounts", { op: "connect", source: src });
+    acct.busy.delete(src);
+    if (d.status === "waiting_for_user") { acct.notes.delete(src); pollLogin(src); }
+    else { acct.notes.set(src, { ok: d.status === "ready", text: d.instructions }); await testRow(src); return; }
+  } catch (e) { acct.busy.delete(src); acct.notes.set(src, { ok: false, text: `Couldn't open the login page: ${e.message}` }); }
+  renderAccounts();
+}
+function pollLogin(src) {
+  const end = Date.now() + 180000, poll = { stop: false };
+  acct.polls.set(src, poll);
+  (async () => {
+    while (!poll.stop && Date.now() < end) {
+      await new Promise(r => setTimeout(r, 4000));
+      if (poll.stop) return;
+      try { setRec(await post("accounts", { op: "test", source: src })); } catch { /* keep waiting */ }
+      if (rec(src).status === "ready") { poll.stop = true; acct.polls.delete(src); acct.notes.set(src, { ok: true, text: "Signed in." }); toast(`${rec(src).title}: signed in`); break; }
+      if (inAccounts()) repaintRow(src);
+    }
+    if (acct.polls.get(src) === poll) {
+      acct.polls.delete(src);
+      if (!poll.stop) acct.notes.set(src, { ok: false, text: "Stopped waiting after 3 minutes. Press Log in to try again." });
+    }
+    if (inAccounts()) renderAccounts();
+    acctChip();
+  })();
+}
+function stopPolls() { acct.polls.forEach(p => { p.stop = true; }); acct.polls.clear(); }
+function openAccounts(push = true) {
+  if (!inAccounts()) { run?.abort(); document.body.dataset.mode = "accounts"; }
+  $("acct").hidden = false; $("main").hidden = true;
+  $("acctBtn").setAttribute("aria-current", "page");
+  document.querySelectorAll("#tabs .tab").forEach(b => b.setAttribute("aria-selected", "false"));
+  if (push && !/view=accounts/.test(location.search)) history.pushState(null, "", "?view=accounts");
+  document.title = "Accounts · web-search";
+  renderAccounts();
+  loadAccounts();
+  $("acct").querySelector("h1")?.focus();
+}
+function closeAccounts() {
+  if (!inAccounts()) return;
+  stopPolls();
+  delete document.body.dataset.mode;
+  $("acct").hidden = true; $("main").hidden = false;
+  $("acctBtn").removeAttribute("aria-current");
+  document.title = "web-search";
+  renderTabs();
+}
+async function acctClick(e) {
+  const t = e.target.closest("[data-ac]");
+  if (!t) return;
+  const a = t.dataset.ac, src = t.dataset.src;
+  if (a === "toggle") { acct.open.has(src) ? acct.open.delete(src) : acct.open.add(src); repaintRow(src); }
+  else if (a === "more") { acct.more.has(src) ? acct.more.delete(src) : acct.more.add(src); renderAccounts(); }
+  else if (a === "recheck") loadAccounts(true);
+  else if (a === "test") { acct.notes.delete(src); testRow(src); }
+  else if (a === "save") saveKey(src);
+  else if (a === "connect") connectRow(src);
+  else if (a === "stop") { acct.polls.get(src).stop = true; acct.polls.delete(src); repaintRow(src); }
+  else if (a === "next") {
+    const g = rec(src).group;
+    acct.open.add(src);
+    for (const id of [g + ":opt", g + ":ok"]) if (akind(rec(src)) === (id.endsWith("opt") ? "optional" : "ready")) acct.more.add(id);
+    renderAccounts();
+    const row = $("acctBody").querySelector(`[data-row="${CSS.escape(src)}"]`);
+    row?.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    (row?.querySelector("input") || row?.querySelector(".ar-b .abtn.go, .ar-b .abtn"))?.focus({ preventScroll: true });
+  }
+}
+$("acct").addEventListener("click", acctClick);
+$("acct").addEventListener("input", e => {
+  const kf = e.target.closest(".kf");
+  if (kf) kf.querySelector('[data-ac="save"]').disabled = ![...kf.querySelectorAll("input")].some(i => i.value.trim());
+});
+$("acct").addEventListener("keydown", e => {
+  if (e.key === "Enter" && e.target.matches("input[data-env]")) { e.preventDefault(); const b = e.target.closest(".kf").querySelector('[data-ac="save"]'); if (!b.disabled) b.click(); }
+});
+$("acctBtn").addEventListener("click", e => {
+  if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
+  e.preventDefault();
+  inAccounts() ? $("acct").querySelector("h1")?.focus() : openAccounts();
+});
 function reset() {
   run?.abort();
   Object.assign(state, { started: 0, finished: 0, panels: {}, merged: null, pending: new Set(), text: null, coverage: null,
                          solo: null, error: "", cur: null, faultsOpen: false });
 }
 function switchTab(tab) {
-  if (!TABS[tab] || !tabOn(tab) || tab === state.tab) return;
+  if (!TABS[tab] || !tabOn(tab)) return;
+  if (inAccounts()) {
+    closeAccounts();
+    history.pushState(null, "", "?tab=" + tab);
+    if (tab === state.tab) { renderTabs(); $("q").focus(); return; }
+  } else if (tab === state.tab) return;
   reset();
   state.tab = tab;
   state.category = "";
@@ -1448,6 +1818,8 @@ document.addEventListener("keydown", e => {
 });
 function fromUrl() {
   const p = new URLSearchParams(location.search), tab = p.get("tab");
+  if (p.get("view") === "accounts") { openAccounts(false); return; }
+  closeAccounts();
   reset();
   state.tab = TABS[tab] && tabOn(tab) ? tab : "web";
   state.category = p.get("category") || "";
@@ -1469,6 +1841,7 @@ window.addEventListener("popstate", fromUrl);
   }
   fromUrl();
   pollJobs();
+  if (!inAccounts()) loadAccounts();
 })();
 </script>
 </body>
