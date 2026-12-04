@@ -1410,24 +1410,25 @@ async def _as_job(body: dict, wait: int) -> str:
 
 @mcp.tool(title="Download a book", annotations=WRITES_FILES, structured_output=False)
 async def book_download(
-    md5: Annotated[str, Field(description="The 32-character md5 shown by media_search.",
-                              pattern=r"^\s*[0-9a-fA-F]{32}\s*$")],
+    md5: Annotated[str, Field(description=(
+        "The 32-character md5 a media_search result shows, or a Z-Library result's id/hash key "
+        "(its 'zlib' field) as is."))],
     save_dir: Annotated[str, Field(description="Folder to save into.")] = "~/Downloads/books",
     wait_seconds: Annotated[int, Field(description=(
         "Wait this long for the file; a slower download carries on in the background. Call again with the same "
         "md5 to check on it."), ge=0, le=600)] = DOWNLOAD_WAIT,
 ) -> str:
-    """Download a book, comic or paper by md5 and save it with its original file name.
-    Tries LibGen, then Z-Library (needs ZLIB_EMAIL/ZLIB_PASSWORD of a free account in .env), then Anna's
-    Archive through the agent Chrome: a free slow partner server (about a minute or more), or the members'
-    fast API first when ANNAS_SECRET_KEY is set. Every file is checked against its md5."""
+    """Download a book, comic or paper and save it under its title. An md5 tries LibGen, then Anna's Archive
+    in the agent Chrome (free slow partner servers, about a minute or more; or the members' fast API when
+    ANNAS_SECRET_KEY is set) and is checked against its md5. A Z-Library key (the 'zlib' field of its
+    results) downloads through the agent Chrome with the free account in ZLIB_EMAIL / ZLIB_PASSWORD."""
     _download_dir(save_dir)  # a bad folder fails now, not inside the background job
-    return await _as_job({"md5": md5.strip().lower(), "save_dir": save_dir, "label": md5}, wait_seconds)
+    return await _as_job({"md5": md5.strip(), "save_dir": save_dir, "label": md5}, wait_seconds)
 
 
 async def _book_download_now(md5: str, save_dir: str = "~/Downloads/books") -> str:
     try:
-        return await media.book_download(md5.strip().lower(), str(_download_dir(save_dir)))
+        return await media.book_download(md5.strip(), str(_download_dir(save_dir)))
     except ToolError:
         raise
     except Exception as e:  # noqa: BLE001

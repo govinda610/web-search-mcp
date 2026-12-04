@@ -46,6 +46,7 @@ import providers  # noqa: E402
 import quality  # noqa: E402
 import quota  # noqa: E402
 import rerank  # noqa: E402
+import solver  # noqa: E402
 import research  # noqa: E402
 import server  # noqa: E402
 import social  # noqa: E402
@@ -111,6 +112,16 @@ async def unit_tests():
         {"title": "Adobe Photoshop 2026 (x64)", "source": "piratebay", "info": "cat 301"},
         {"title": "Red Dead Redemption", "source": "an1"}, {"title": "Final Cut Pro 11 macOS", "source": "knaben/x"},
         {"title": "God of War PS4 PKG", "source": "torlock"}]}
+    jar_path = solver._PATH
+    solver._PATH = Path(tempfile.mkdtemp()) / "jar.json"
+    try:
+        got = solver._store_cookies("https://www.1337x.to/x", [{"name": "cf_clearance", "value": "abc"},
+                                                              {"name": "sessionid", "value": "SECRET"}], "UA/1.0")
+        hit = solver.entry("https://1337x.to/torrent/1")
+    finally:
+        solver._PATH = jar_path
+    ok("unit: challenge cookie jar keeps only challenge cookies", got == {"cf_clearance": "abc"} and hit
+       and hit[0] == {"cf_clearance": "abc"} and hit[1] == "UA/1.0", str(hit))
     ok("unit: rows are labelled with their platform; filters keep the matching ones",
        list(labels.values()) == [["windows"], ["android"], ["mac"], ["playstation"]]
        and [r["title"] for r in media.apply_filters([{"title": "Book.epub", "size": "1 MB"},
