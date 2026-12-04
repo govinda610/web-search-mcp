@@ -11,6 +11,7 @@ and results are cached for an hour. Sites your ISP blocks are retried through To
 """
 import asyncio
 import base64
+import contextvars
 import hashlib
 import html as htmllib
 import json
@@ -168,18 +169,113 @@ def _magnet(hexhash: str, name: str) -> str:
 
 # ---------------------------------------------------------------- torrents
 
+PLATFORMS = ("windows", "mac", "linux", "android", "ios", "playstation", "xbox", "switch")
+_PLATFORM_WORDS = [  # (platform, title/category pattern); a row can be several (a "PC / Mac" pack)
+    ("android", r"\bandroid\b|\bapks?\b|\bxapk\b|mobile / android|\bobb\b"),
+    ("ios", r"\bios\b|\bipa\b|\biphone\b|\bipad\b|mobile / ios"),
+    ("mac", r"\bmac ?os\b|\bmacos\b|\bos ?x\b|\bdmg\b|\bmac\b|pc / mac|apple silicon|\bm[1-4]\b"),
+    ("linux", r"\blinux\b|\bubuntu\b|\bdebian\b|\bfedora\b|\barch\b|\bappimage\b|\.deb\b|\bflatpak\b|pc / unix"),
+    ("playstation", r"\bps[1-5]\b|\bpsx\b|\bpsp\b|\bvita\b|playstation|console / ps"),
+    ("xbox", r"\bxbox\b|\bx360\b|console / xbox"),
+    ("switch", r"\bswitch\b|\bnsp\b|\bxci\b|\bnsz\b"),
+    ("windows", (r"\bwin(?:dows)?\s?(?:7|8|10|11|xp)?\b|\bx64\b|\bx86\b|\bexe\b|\bmsi\b|\brepack\b|\bfitgirl\b|"
+                 r"\bdodi\b|\belamigos\b|pc / software|pc / games|\bpc\b")),
+]
+_SOURCE_PLATFORM = {"apkmirror": "android", "an1": "android", "5play": "android", "fdroid": "android",
+                    "googleplay": "android", "homebrew": "mac", "winget": "windows", "chocolatey": "windows",
+                    "flathub": "linux", "snapcraft": "linux", "steam": "windows", "fitgirl": "windows",
+                    "xatab": "windows", "onlinefix": "windows", "apple-app-store": "ios", "mac-app-store": "mac"}
+# The Pirate Bay's numeric categories (apibay "category")
+_TPB_PLATFORM = {301: "windows", 302: "mac", 303: "linux", 305: "ios", 306: "android", 401: "windows",
+                 402: "mac", 403: "playstation", 404: "xbox", 407: "ios", 408: "android"}
+
+
+FORMATS = ("epub", "pdf", "mobi", "azw3", "djvu", "cbz", "cbr", "m4b", "mp3", "flac", "mkv", "mp4", "avi",
+           "iso", "apk", "dmg", "exe")
+
+
+def row_platforms(r: dict) -> list[str]:
+    """Which systems a result is for, from its source, its index category and its title ([] = unknown)."""
+    found = set()
+    src = (r.get("source") or "").split("/")[0]
+    if src in _SOURCE_PLATFORM:
+        found.add(_SOURCE_PLATFORM[src])
+    m = re.match(r"cat (\d+)", r.get("info") or "")
+    if m and int(m.group(1)) in _TPB_PLATFORM:
+        found.add(_TPB_PLATFORM[int(m.group(1))])
+    text = f"{r.get('title', '')} {r.get('info', '')}".lower()
+    for name, pattern in _PLATFORM_WORDS:
+        if (name != "windows" or not found) and re.search(pattern, text):
+            found.add(name)  # "pc" means Windows only when nothing more specific was found
+    return [p for p in PLATFORMS if p in found]
+
+
+def row_format(r: dict) -> str:
+    """The file format a result names (EPUB, PDF, CBZ, MKV, FLAC, ...), or ""."""
+    text = f"{r.get('title', '')} {r.get('info', '')}".lower()
+    return next((f for f in FORMATS if re.search(rf"(?:\b|\.){f}\b", text)), "")
+
+
+def annotate(rows: list[dict]) -> list[dict]:
+    for r in rows:
+        r["platforms"], r["format"] = row_platforms(r), row_format(r)
+    return rows
+
+
+def apply_filters(rows: list[dict], platform: str = "", fmt: str = "", min_mb: float = 0, max_mb: float = 0) -> list[dict]:
+    """Keep rows for that platform / of that format / in that size range. Rows of unknown size pass a size
+    filter only when no minimum is set (store pages and catalogs have no size)."""
+    out = []
+    for r in annotate(rows):
+        if platform and platform not in r["platforms"]:
+            continue
+        if fmt and r["format"] != fmt:
+            continue
+        size = _size_bytes(r.get("size") or "")
+        mb = size / 1024**2 if size else None
+        if (min_mb and (mb is None or mb < min_mb)) or (max_mb and mb is not None and mb > max_mb):
+            continue
+        out.append(r)
+    return out
+
+
+PLATFORM = contextvars.ContextVar("media_platform", default="")  # set by _cached for the sources that can filter
+_KNABEN_CATEGORY = {  # leaf ids too: Knaben's parent ids do not always reach their children (9000000 finds 1 ebook of 10)
+    "movies": [3000000, 3001000, 3004000], "tv": [2000000, 2001000, 2008000],
+    "anime": [6000000, 6001000, 6008000], "manga": [9002000, 6000000],
+    "games": [4001000, 7000000, 7001000, 7007000, 7008000, 7015000, 8001000, 8002000],
+    "books": [9000000, 9001000, 9005000], "comics": [9002000], "music": [1000000, 1001000, 1002000],
+    "audiobooks": [1003000], "software": [4000000, 4002000, 4003000, 4004000, 8001000, 8002000]}
+_KNABEN_PLATFORM = {"windows": {"games": [4001000], "": [4002000, 4001000]}, "mac": {"": [4003000]},
+                    "linux": {"": [4004000]}, "android": {"": [8001000]}, "ios": {"": [8002000]},
+                    "playstation": {"": [7000000]}, "xbox": {"": [7007000, 7008000]}, "switch": {"": [7000000]}}
+_TPB_CODE = {"software": {"windows": 301, "mac": 302, "linux": 303, "ios": 305, "android": 306},
+             "games": {"windows": 401, "mac": 402, "playstation": 403, "xbox": 404, "ios": 407, "android": 408}}
+
+
+def _knaben_categories(category: str, platform: str) -> list[int]:
+    if platform in _KNABEN_PLATFORM:
+        by = _KNABEN_PLATFORM[platform]
+        return by.get(category, by.get("software" if category == "software" else "", []) or by[""])
+    return _KNABEN_CATEGORY.get(category, [])
+
+
+def _tpb_code(category: str, platform: str) -> int | None:
+    if not platform:
+        return None
+    return _TPB_CODE.get(category, _TPB_CODE["software"]).get(platform) or _TPB_CODE["games"].get(platform)
+
+
 async def knaben(query: str, limit: int, category: str = "") -> list[dict]:
     """Knaben: a meta-index over The Pirate Bay, 1337x, Nyaa, RuTracker and others."""
+    cats = _knaben_categories(category, PLATFORM.get())  # Knaben filters by its own category ids
     r = await http("https://api.knaben.org/v1", {
         "query": query, "size": limit * 3, "order_by": "seeders", "order_direction": "desc",
-        "hide_unsafe": True})
+        "hide_unsafe": True, **({"categories": cats} if cats else {})})
     hits = r.json()["hits"]
-    prefixes = {"movies": ("Movies",), "tv": ("TV",), "anime": ("Anime",),
-                "games": ("PC Games", "Console Games"), "software": ("PC Software", "Applications"),
-                "books": ("Books",), "comics": ("Books",), "manga": ("Anime",), "music": ("Audio",)}.get(category)
     out = []
     for h in hits:
-        if not h.get("hash") or (prefixes and not (h.get("category") or "").startswith(prefixes)):
+        if not h.get("hash"):
             continue
         hexhash = _try_hex_hash(h["hash"])
         if not hexhash:
@@ -224,8 +320,9 @@ async def _piratebay_extra(tid: str) -> tuple[str, list[str]]:
 
 
 async def piratebay(query: str, limit: int, category: str = "") -> list[dict]:
-    r = await http(f"https://apibay.org/q.php?q={quote(query)}")
-    wanted = APIBAY_GROUPS.get(category)
+    code = _tpb_code(category, PLATFORM.get())  # e.g. 306 = Applications / Android
+    r = await http(f"https://apibay.org/q.php?q={quote(query)}" + (f"&cat={code}" if code else ""))
+    wanted = None if code else APIBAY_GROUPS.get(category)
     out = []
     for it in r.json():
         if it.get("id") == "0" or not it.get("info_hash"):
@@ -1436,7 +1533,8 @@ SOURCES["all"] = list(dict.fromkeys(f for fns in SOURCES.values() for f in fns))
 _INTENT = [  # (pattern, category): the first match wins, most specific first
     (r"\bs\d{1,2}\s?e\d{1,3}\b|\bseason \d+ (?:complete|episode)", "tv"),
     (r"\b(?:epub|mobi|azw3?|djvu)\b", "books"),
-    (r"\b(?:repack|fitgirl|dodi|elamigos|kaoskrew|skidrow|codex|pc game|gog)\b", "games"),
+    ((r"\b(?:repack|fitgirl|dodi|elamigos|kaoskrew|skidrow|codex|pc game|gog|ps[1-5]|psp|vita|xbox|x360|nsp|xci|"
+      r"nintendo switch|wii)\b"), "games"),
     (r"\b(?:x?apks?|mod apk|ipa|exe|dmg|msi|iso|crack(?:ed)?|keygen|portable|activator)\b", "software"),
     (r"\b(?:1080p|720p|2160p|4k|blu-?ray|web-?dl|webrip|x26[45]|hevc|yify|yts)\b", "movies"),
     (r"\b(?:torrents?|magnet|seeders?)\b", "torrents"),
@@ -1538,6 +1636,17 @@ def category_from_urls(urls: list[str], need: int = 2) -> str:
     return best if best and counts[best] >= need else ""
 
 
+def query_platform(query: str) -> str:
+    """The system a request names ("... that runs on android", "mac version", "ps4 iso"), or ""."""
+    q = query.lower()
+    for name, pattern in _PLATFORM_WORDS:
+        if name == "windows":
+            pattern = r"\bwin(?:dows)?\s?(?:7|8|10|11|xp)?\b|\bpc\b"  # "repack" or "x64" in a request say nothing
+        if re.search(pattern, q):
+            return name
+    return ""
+
+
 def download_category(query: str) -> str:
     """The media category a web query is really after ("red dead redemption apk" -> software), or "" when it
     doesn't look like a download. Web search never reaches torrent indexes or app stores; media_search does."""
@@ -1551,8 +1660,9 @@ SEARCH_DEADLINE = 45  # seconds; a still-running source is left running for the 
 _pending: set[asyncio.Task] = set()  # keeps background tasks alive past search()'s return
 
 
-async def _cached(fn, query: str, limit: int, category: str):
-    key = (fn.__name__, query.lower(), limit, category)
+async def _cached(fn, query: str, limit: int, category: str, platform: str = ""):
+    key = (fn.__name__, query.lower(), limit, category, platform)
+    PLATFORM.set(platform)  # this task's own context: knaben and piratebay read it
     hit = _cache.get(key)
     if hit and time.time() - hit[0] < CACHE_TTL:
         health.record(fn.__name__, True)
@@ -1575,7 +1685,8 @@ async def _cached(fn, query: str, limit: int, category: str):
     return results
 
 
-async def _fan_out(fns: list, query: str, limit: int, category: str) -> tuple[list[tuple[bool, list]], list[str]]:
+async def _fan_out(fns: list, query: str, limit: int, category: str, platform: str = ""
+                   ) -> tuple[list[tuple[bool, list]], list[str]]:
     """Run every source in fns for one query, waiting up to SEARCH_DEADLINE. A source still
     running after that keeps running in the background (its result lands in the cache for the
     next call) rather than being cancelled. A source failing twice in a row is skipped for a
@@ -1587,7 +1698,7 @@ async def _fan_out(fns: list, query: str, limit: int, category: str) -> tuple[li
         if wait:
             notes.append(f"{f.__name__}: skipped, failing (retry in {int(wait // 60) + 1} min)")
             continue
-        task = asyncio.ensure_future(_cached(f, query, limit, category))
+        task = asyncio.ensure_future(_cached(f, query, limit, category, platform))
         _pending.add(task)
         task.add_done_callback(_pending.discard)
         tasks[task] = f
@@ -1696,20 +1807,21 @@ def _availability_rank(row: dict) -> tuple[int, int]:
             0 if row.get("download") or row.get("md5") else 1)
 
 
-async def search(query: str, category: str = "all", limit: int = 10,
-                 only: list[str] | None = None) -> tuple[list[dict], list[dict], list[str]]:
+async def search(query: str, category: str = "all", limit: int = 10, only: list[str] | None = None,
+                 platform: str = "", fmt: str = "", min_mb: float = 0, max_mb: float = 0
+                 ) -> tuple[list[dict], list[dict], list[str]]:
     """Fan out to every source for the category in parallel. If a movies/tv search comes back
     with nothing downloadable, retry with the year dropped and then an alternate title before
     giving up. Returns (catalog entries, downloadable results deduped, per-source notes)."""
     fns = [f for f in SOURCES.get(category, SOURCES["all"]) if not only or f.__name__ in only]
-    lists, notes = await _fan_out(fns, query, limit, category)
+    lists, notes = await _fan_out(fns, query, limit, category, platform)
     runtime = await movies.runtime_min(query, category) if category in ("movies", "tv") else None
     catalog, found, seen = _merge(lists, runtime)
 
     if category in ("movies", "tv", "torrents", "anime", "music") and not found:
         retry_fns = [f for f in fns if f.__name__ not in CATALOGS]
         for why, retry_query in await _retry_queries(query, category):
-            retry_lists, _ = await _fan_out(retry_fns, retry_query, limit, category)
+            retry_lists, _ = await _fan_out(retry_fns, retry_query, limit, category, platform)
             _, retry_found, seen = _merge(retry_lists, runtime, seen)
             notes.append(f"retried as {why} ({retry_query!r}): {len(retry_found)} results")
             if retry_found:
@@ -1728,7 +1840,7 @@ async def search(query: str, category: str = "all", limit: int = 10,
     found = [r for r in found
              if r.get("magnet") or r.get("download") or r.get("md5") or (r.get("seeders") or 0) > 0
              or (isinstance(r.get("url"), str) and r["url"].startswith(("http://", "https://")))]
-    found = sorted(dedupe_similar(found), key=_availability_rank)
+    found = sorted(dedupe_similar(apply_filters(found, platform, fmt, min_mb, max_mb)), key=_availability_rank)
     if category in ("books", "comics", "magazines", "audiobooks"):
         found = phrase_first(found, query, category)
     return catalog, found, notes
@@ -1739,6 +1851,8 @@ def format_results(catalog: list[dict], found: list[dict], notes: list[str], lim
         head = f"[{r['source']}] {r['title']}"
         meta = " | ".join(x for x in (r.get("year"), r.get("size"), r.get("quality_label"),
                                       (f"{r['seeders']}S/{r['leechers']}L" if r.get("leechers") is not None and r.get("seeders") is not None else (f"{r['seeders']} seeders" if r.get("seeders") else "")), r.get("info")) if x)
+        kind = " ".join(x for x in ("/".join(r.get("platforms") or []), (r.get("format") or "").upper()) if x)
+        meta = " | ".join(x for x in (meta, kind) if x)
         out = f"{head}\n  {meta}" if meta else head
         if r.get("url"):
             out += f"\n  {r['url']}"

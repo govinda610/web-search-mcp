@@ -107,6 +107,15 @@ async def unit_tests():
        and media.category_from_urls(["https://www.imdb.com/title/tt1/", "https://docs.python.org/3/"], need=3) == "", "")
     earlier = agent._evidence([{"role": "tool", "content": "md5: 862079dbb95d60f0d7ec0b83f8d49b71"}])
     ok("unit: a follow-up may cite the earlier run's results", "862079dbb95d60f0d7ec0b83f8d49b71" in earlier, "")
+    labels = {r["title"]: media.row_platforms(r) for r in [
+        {"title": "Adobe Photoshop 2026 (x64)", "source": "piratebay", "info": "cat 301"},
+        {"title": "Red Dead Redemption", "source": "an1"}, {"title": "Final Cut Pro 11 macOS", "source": "knaben/x"},
+        {"title": "God of War PS4 PKG", "source": "torlock"}]}
+    ok("unit: rows are labelled with their platform; filters keep the matching ones",
+       list(labels.values()) == [["windows"], ["android"], ["mac"], ["playstation"]]
+       and [r["title"] for r in media.apply_filters([{"title": "Book.epub", "size": "1 MB"},
+                                                     {"title": "Book.pdf", "size": "9 MB"}], fmt="epub")] == ["Book.epub"]
+       and media.query_platform("red dead redemption apk that runs on android") == "android", str(labels))
     ok("unit: book searches drop format words and put the exact title first",
        media.search_terms("the end of everything epub", "books") == "the end of everything"
        and [r["title"] for r in media.phrase_first([{"title": "Don't Believe Everything You Think ... End of"},

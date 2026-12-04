@@ -238,7 +238,9 @@ JOB = ("Your job is to find what the user asks for, using every source you have:
        "fake on your own; mention a risk only when a tool result states it, and still give the options. ")
 ROUTES = ("Pick the tool by what is wanted. A file to get (app, APK, game, film, show, book, torrent, software): "
           "{media} with a category (software, games, movies, tv, books, anime, music, torrents) and only the "
-          "item's name. News: {news}. Research papers: {papers}. Anything else: {web}. ")
+          "item's name; when the user names a system or a file type, also pass platform (windows, mac, linux, "
+          "android, ios, playstation, xbox, switch), format (epub, pdf, cbz, flac, mkv, apk, ...) or a size limit "
+          "(min_size_mb, max_size_mb). News: {news}. Research papers: {papers}. Anything else: {web}. ")
 QUERIES = ("Write search queries, don't paste the question: use the real names of things, drop filler words "
            "(that, which, runs on, please, can you), and keep the platform or version when it matters. If results "
            "are off-topic or empty, search again with different words (the official name, a synonym, fewer words) "
@@ -394,10 +396,12 @@ def route_hint(question: str, cfg: dict) -> str:
     if not category:
         return ""
     cat = "" if category == "all" else category
+    plat = media.query_platform(question)
+    extra = f', "platform": "{plat}"' if plat else ""
     if cfg["mode"] == "bash-ws":
-        call, check = 'ws media "NAME"' + (f" --category {cat}" if cat else ""), "ws search"
+        call, check = 'ws media "NAME"' + (f" --category {cat}" if cat else "") + (f" --platform {plat}" if plat else ""), "ws search"
     else:
-        call = 'call("media_search", {"query": NAME' + (f', "category": "{cat}"' if cat else "") + "})"
+        call = 'call("media_search", {"query": NAME' + (f', "category": "{cat}"' if cat else "") + extra + "})"
         check = "web_search"
     return (f"\n\n(This asks for something to download: start with {call}, using only the item's name; it "
             f"searches torrent indexes, app stores and download sites. Use {check} after it to check what you found.)")

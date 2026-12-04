@@ -78,13 +78,14 @@ async def _run(name: str, make, record: bool = True) -> dict:
             "ms": int((time.monotonic() - start) * 1000)}
 
 
-async def _media_merged(query: str, category: str, lists: list) -> dict:
+async def _media_merged(query: str, category: str, lists: list, platform: str = "") -> dict:
     """The media tool's own merge: quality grades, fake/cinema warnings, fuzzy dedupe. A film or
     show with nothing downloadable offers the tool's retry queries as buttons."""
     runtime = await movies.runtime_min(query, category) if category in ("movies", "tv") else None
     catalog, found, _ = media._merge(lists, runtime)
     catalog = media.on_topic(catalog, query, category)
     found = media.flag_subscription_builds(media.dedupe_similar(media.on_topic(found, query, category)))
+    found = media.apply_filters(found, platform)  # also labels each row's platforms and format for the page
     retries = await media._retry_queries(query, category) if category in ("movies", "tv") and not found else []
     return {"type": "merged", "catalog": catalog, "results": found,
             "retries": [{"why": why, "query": q} for why, q in retries]}
@@ -163,6 +164,7 @@ def register(mcp, env: dict, fetch_page, media_download, book_download) -> None:
         query, tab, limit = p.get("q", "").strip(), p.get("tab", "web"), min(int(p.get("limit") or 10), 50)
         category, chosen = p.get("category", ""), [s for s in p.get("sources", "").split(",") if s]
         params = {k: p[k] for k in ("time_range", "language", "safesearch", "pageno") if p.get(k)}
+        platform = p.get("platform", "") if p.get("platform", "") in media.PLATFORMS else ""
 
         jobs: list = []  # coroutines each returning one panel event, or a list of them
         extra = {f.__name__: f for f in papers.EXTRA_SOURCES} if tab == "papers" else {}
@@ -212,7 +214,7 @@ def register(mcp, env: dict, fetch_page, media_download, book_download) -> None:
                 category = wanted  # "... epub" under Everything: the book sources, not all 51
             media_fns = [f for f in media.SOURCES[category] if not chosen or f.__name__ in chosen]
             # media._cached records health and caches each source's results for the tools too
-            jobs += [_run(f.__name__, lambda f=f: media._cached(f, query, limit, category), record=False)
+            jobs += [_run(f.__name__, lambda f=f: media._cached(f, query, limit, category, platform), record=False)
                      for f in media_fns]
 
         async def events():
@@ -229,7 +231,7 @@ def register(mcp, env: dict, fetch_page, media_download, book_download) -> None:
                         lists.append((ev["name"] in media.CATALOGS, ev["results"]))
                     yield _json(ev) + "\n"
             if media_fns:
-                yield _json(await _media_merged(query, category, lists)) + "\n"
+                yield _json(await _media_merged(query, category, lists, platform)) + "\n"
             if tab == "web" and not wanted:  # no format word: what the result sites are (Goodreads = a book, ...)
                 kind = media.category_from_urls(urls, need=3) or ("torrents" if category == "files" else "")
                 if kind:
