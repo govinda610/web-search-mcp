@@ -70,6 +70,13 @@ def _providers():
     return out
 
 
+def provider_models(name: str) -> list[str]:
+    """Every model id pi lists for a chain provider (its default first); the same key and endpoint serve them."""
+    store, default = _read(_STORE_FILE), dict(_CHAIN).get(name, "")
+    ids = [m.get("id") for pname in _ALIASES.get(name, (name,)) for m in store.get(pname, {}).get("models", [])]
+    return list(dict.fromkeys([default, *(i for i in ids if i)])) if default else []
+
+
 def llm_available() -> bool:
     return bool(_providers())
 

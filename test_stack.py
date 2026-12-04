@@ -36,6 +36,7 @@ import discover  # noqa: E402
 import fetch  # noqa: E402
 import index  # noqa: E402
 import llm  # noqa: E402
+import agent  # noqa: E402
 import media  # noqa: E402
 import mirrors  # noqa: E402
 import movies  # noqa: E402
@@ -108,6 +109,9 @@ async def unit_tests():
        str(kept))
     flagged = media.flag_subscription_builds([{"title": "Red Dead Redemption NETFLIX 1.58", "source": "apkmirror"},
                                               {"title": "Red Dead Redemption", "source": "googleplay"}])
+    ok("unit: agent nudges download questions to media_search, not others",
+       'media_search with category="software"' in agent.route_hint("red dead redemption apk for android", {"mode": "mcp"})
+       and agent.route_hint("capital of canada", {"mode": "mcp"}) == "", "")
     ok("unit: Netflix Games builds carry a membership warning",
        bool(flagged[0].get("warnings")) and not flagged[1].get("warnings"), str(flagged)[:120])
     ok("logic: domain include subdomain", server._domain_ok("https://old.reddit.com/x", ["reddit.com"], None))
