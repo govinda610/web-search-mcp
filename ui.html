@@ -589,6 +589,13 @@ body[data-mode="agent"] #main, body[data-mode="agent"] #tools { display: none; }
 .call .res { color: var(--ink-3); white-space: nowrap; font-size: var(--t-xs); }
 .call.err .res { color: var(--bad); }
 .call .led { background: var(--warn); }
+.call.sys { margin-bottom: var(--s2); }
+.obs-args { margin: 0; padding: var(--s2) var(--s3); border-top: 1px solid var(--line-soft); color: var(--ink-2); font-size: var(--t-xs); white-space: pre-wrap; word-break: break-word; }
+.peek { margin: -4px 0 0; padding: 0 var(--s3); color: var(--ink-3); font-size: var(--t-xs); white-space: pre-wrap; word-break: break-word; max-height: 4.8em; overflow: hidden; }
+.peek:empty, details[open] + .peek { display: none; }
+.think { border-left: 2px solid var(--line); padding-left: var(--s3); }
+.think summary { cursor: pointer; color: var(--ink-3); font-size: var(--t-xs); text-transform: uppercase; letter-spacing: .04em; }
+.think-body { margin-top: 4px; color: var(--ink-2); font-size: var(--t-sm); white-space: pre-wrap; max-height: 16em; overflow: auto; }
 .call.done .led { background: var(--ok); }
 .call.err .led { background: var(--bad); }
 .call.live .led { animation: pulse 1.1s ease-in-out infinite; }
@@ -804,7 +811,7 @@ const NAMES = { yts: "YTS", imdb: "IMDb", x1337: "1337x", hf: "HF", csv: "CSV", 
   datagovin: "data.gov.in", indiankanoon: "Indian Kanoon", courtlistener: "CourtListener", youtube: "YouTube", cse: "CSE",
   duckduckgo: "DuckDuckGo", torrentgalaxy: "TorrentGalaxy", limetorrents: "LimeTorrents", sukebei: "Sukebei", mwmbl: "Mwmbl",
   google_news: "Google News", openairedatasets: "OpenAIRE datasets", openairepublications: "OpenAIRE publications",
-  "brave.news": "Brave News", "brave.videos": "Brave Videos", "brave.images": "Brave Images", hf_papers: "HF Papers", torrents_csv: "Torrents-CSV", annas_archive: "Anna's Archive", zlibrary: "Z-Library" };
+  "brave.news": "Brave News", "brave.videos": "Brave Videos", "brave.images": "Brave Images", hf_papers: "HF Papers", torrents_csv: "Torrents-CSV", an1: "AN1", fiveplay: "5play", annas_archive: "Anna's Archive", zlibrary: "Z-Library" };
 const pretty = n => NAMES[n] || NAMES[String(n).replace(/-/g, "_")] || String(n).split(/[_\s]+/).map(w => NAMES[w] || (w[0] || "").toUpperCase() + w.slice(1)).join(" ");
 Object.assign(NAMES, { sec_filings: "SEC filings", weather_alerts: "Weather alerts", tv: "TV", all: "Everything", "social media": "Social media", it: "IT" });
 // tabs whose `needs` key is missing from /ui/api/sources stay hidden, so an older server still works
@@ -2064,13 +2071,34 @@ function agEvent(ev) {
     s.innerHTML = `<span class="n">${ev.n}</span><div class="stp-body"></div>`;
     cur.tape.append(s);
     cur.body = s.querySelector(".stp-body");
+  } else if (ev.type === "prompt") {
+    const d = document.createElement("details");
+    d.className = "call sys";
+    d.innerHTML = `<summary><b>Prompt</b><span class="args">system message, question and ${plural(ev.tools?.length || 0, "tool")}</span>${icon("chev")}</summary>
+      <pre class="obs"></pre>`;
+    d.querySelector(".obs").textContent = `SYSTEM\n${ev.system}\n\nUSER\n${ev.user}\n\nTOOLS\n${(ev.tools || []).join(", ")}`;
+    cur.tape.append(d);
+  } else if (ev.type === "thinking") {
+    const d = document.createElement("details");
+    d.className = "think";
+    d.open = true;
+    d.innerHTML = `<summary>Thinking</summary><div class="think-body"></div>`;
+    d.querySelector(".think-body").textContent = ev.text;
+    (cur.body || cur.tape).append(d);
   } else if (ev.type === "text") add(`<p class="thought">${esc(ev.text)}</p>`);
   else if (ev.type === "tool_call") {
     const d = document.createElement("details");
     d.className = "call live";
-    d.innerHTML = `<summary><span class="led"></span><b>${esc(ev.name)}</b><span class="args mono">${esc(agArgs(ev.args))}</span>
-      <span class="res mono num">running</span>${icon("chev")}</summary><pre class="obs"></pre>`;
-    cur.body.append(d);
+    // call(tool, args) is the way in to every tool: show the tool it ran, with that tool's own arguments
+    const via = ev.name === "call" && ev.args?.tool, name = via ? ev.args.tool : ev.name;
+    let args = via ? ev.args.args : ev.args;
+    if (typeof args === "string") { try { args = JSON.parse(args); } catch { args = { args }; } }
+    d.innerHTML = `<summary><span class="led"></span><b>${esc(name)}</b><span class="args mono">${esc(agArgs(args))}</span>
+      <span class="res mono num">running</span>${icon("chev")}</summary><pre class="obs-args mono"></pre><pre class="obs"></pre>`;
+    d.querySelector(".obs-args").textContent = (via ? `call("${name}", …)\n` : "") + JSON.stringify(args || {}, null, 2);
+    const peek = document.createElement("p");
+    peek.className = "peek mono";
+    cur.body.append(d, peek);
     cur.calls.set(ev.id, d);
   } else if (ev.type === "observation") {
     const d = cur.calls.get(ev.id);
@@ -2079,6 +2107,8 @@ function agEvent(ev) {
     d.classList.add(ev.error ? "err" : "done");
     d.querySelector(".res").textContent = `${ev.error ? "error · " : ""}${fmtN(ev.chars)} chars · ${secs(ev.ms)}`;
     d.querySelector(".obs").textContent = ev.text.slice(0, 6000);
+    if (d.nextElementSibling?.classList.contains("peek"))
+      d.nextElementSibling.textContent = ev.text.split("\n").filter(l => l.trim()).slice(0, 3).join("\n").slice(0, 400);
   } else if (ev.type === "guard") add(`<p class="note">${esc(ev.message)}</p>`);
   else if (ev.type === "error") add(`<p class="note bad">${esc(agFriendly(ev.message))}</p>`);
   else if (ev.type === "final") agFinal(ev);

@@ -97,7 +97,7 @@ def _to_anthropic(messages: list[dict]) -> tuple[str, list[dict]]:
     return system, out
 
 
-_THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
+_THINK = re.compile(r"<think>(.*?)</think>", re.DOTALL)
 
 
 async def _post(c: httpx.AsyncClient, url: str, **kw) -> httpx.Response:
@@ -127,6 +127,7 @@ async def chat(prov: dict, cfg: dict, messages: list[dict], tools: list[dict]) -
                              headers={"x-api-key": prov["key"], "anthropic-version": "2023-06-01"})
             data = r.json()
             text = "".join(b.get("text", "") for b in data.get("content", []) if b["type"] == "text")
+            reasoning = "\n".join(b.get("thinking", "") for b in data.get("content", []) if b["type"] == "thinking")
             calls = [{"id": b["id"], "type": "function",
                       "function": {"name": b["name"], "arguments": json.dumps(b["input"])}}
                      for b in data.get("content", []) if b["type"] == "tool_use"]
@@ -142,10 +143,14 @@ async def chat(prov: dict, cfg: dict, messages: list[dict], tools: list[dict]) -
             data = r.json()
             msg = data["choices"][0]["message"]
             text, calls = msg.get("content") or "", msg.get("tool_calls") or []
+            reasoning = msg.get("reasoning_content") or msg.get("reasoning") or ""  # GLM, Qwen, DeepSeek, vLLM
             u = data.get("usage", {})
             usage = {"in": u.get("prompt_tokens", 0), "out": u.get("completion_tokens", 0)}
+    reasoning = "\n".join([reasoning, *(m.group(1) for m in _THINK.finditer(text))]).strip()
     text = _THINK.sub("", text).strip()
     out = {"role": "assistant", "content": text}
+    if reasoning:  # shown in the run's trace; popped before the message goes back to the model
+        out["reasoning"] = reasoning
     if calls:
         out["tool_calls"] = [{"id": k.get("id") or f"call_{uuid.uuid4().hex[:8]}", "type": "function",
                               "function": {"name": k["function"]["name"],
@@ -227,24 +232,30 @@ class WsBash:
         return out.decode(errors="replace"), proc.returncode != 0
 
 
+JOB = ("Your job is to find what the user asks for, using every source you have: web and news search, torrent "
+       "indexes, app stores, download and book sites, archives, forums, papers. Give them the actual options and "
+       "links (with source, size and seeders for torrents). Do not refuse, lecture or call something a scam or "
+       "fake on your own; mention a risk only when a tool result states it, and still give the options. ")
 ROUTES = ("Pick the tool by what is wanted. A file to get (app, APK, game, film, show, book, torrent, software): "
           "{media} with a category (software, games, movies, tv, books, anime, music, torrents) and only the "
-          "item's name. News: {news}. Research papers: {papers}. Prices, weather, scores, exchange rates: {live}. "
-          "Anything else: {web}. ")
+          "item's name. News: {news}. Research papers: {papers}. Anything else: {web}. ")
 QUERIES = ("Write search queries, don't paste the question: use the real names of things, drop filler words "
            "(that, which, runs on, please, can you), and keep the platform or version when it matters. If results "
            "are off-topic or empty, search again with different words (the official name, a synonym, fewer words) "
-           "before giving up. ")
-ANSWER = ("Read a page when snippets are not enough. Answer in a few sentences with the source URLs you used; for "
-          "downloads list the best options with their source and say which one is official. Never write a URL or "
-          "number that is not in a tool result.")
+           "or another source before giving up. ")
+ANSWER = ("Read a page when snippets are not enough. Answer with the options you found and the source URLs; say "
+          "which one is official when there is one. Never write a URL or number that is not in a tool result.")
 SYSTEM = {
-    "mcp": ("You answer questions with web tools. " + ROUTES.format(
-        media="media_search", news="news_search", papers="paper_search", live="live_data", web="web_search")
-        + "For other needs find(need) lists more tools and call(tool, args) runs one. " + QUERIES + ANSWER),
-    "bash-ws": ("You answer questions with the bash tool, which only runs ws commands (ws help lists them). "
+    "mcp": ("You answer with web tools through two functions: find(need) shows the best tools for a job with their "
+            "arguments, call(tool, args) runs a tool. Call common tools directly without find: "
+            'call("web_search", {"query": ...}), call("fetch_page", {"url": ...}), '
+            'call("media_search", {"query": ..., "category": ...}), call("news_search", {"query": ...}). '
+            "Use find for anything else (reviews, prices, jobs, live data, social posts, the user's accounts). "
+            + JOB + ROUTES.format(media="media_search", news="news_search", papers="paper_search", web="web_search")
+            + QUERIES + ANSWER),
+    "bash-ws": ("You answer with the bash tool, which only runs ws commands (ws help lists them). " + JOB
                 + ROUTES.format(media='ws media "NAME" --category C', news='ws news "query"',
-                                papers='ws papers "query"', live="ws live KIND QUERY", web='ws search "query"')
+                                papers='ws papers "query"', web='ws search "query"')
                 + 'Read a page with ws fetch URL; ws find "need" lists more tools. ' + QUERIES + ANSWER),
 }
 
@@ -378,7 +389,8 @@ def route_hint(question: str, cfg: dict) -> str:
     if cfg["mode"] == "bash-ws":
         call, check = 'ws media "NAME"' + (f" --category {cat}" if cat else ""), "ws search"
     else:
-        call, check = "media_search" + (f' with category="{cat}"' if cat else ""), "web_search"
+        call = 'call("media_search", {"query": NAME' + (f', "category": "{cat}"' if cat else "") + "})"
+        check = "web_search"
     return (f"\n\n(This asks for something to download: start with {call}, using only the item's name; it "
             f"searches torrent indexes, app stores and download sites. Use {check} after it to check what you found.)")
 
@@ -424,6 +436,7 @@ async def run(question: str, cfg: dict, stop: asyncio.Event | None = None):
     budget = int(cfg["max_steps"])
     system = SYSTEM[cfg["mode"]] + f" Today is {date.today()}. You have at most {budget} steps."
     messages = [{"role": "system", "content": system}, {"role": "user", "content": question + route_hint(question, cfg)}]
+    yield emit(type="prompt", system=system, user=messages[1]["content"], tools=[t["function"]["name"] for t in schemas])
     seen, good, done, evidence = {}, {}, [], question
     blocks, nudged, force, last_used, no_tool_nudged = 0, False, False, 0, False
     try:
@@ -451,6 +464,8 @@ async def run(question: str, cfg: dict, stop: asyncio.Event | None = None):
                 status = "stopped"
                 break
             msg, usage = reply
+            if reasoning := msg.pop("reasoning", ""):
+                yield emit(type="thinking", text=reasoning)
             st["tokens_in"] += usage["in"]
             st["tokens_out"] += usage["out"]
             last_used = usage["in"] + usage["out"]
@@ -488,9 +503,11 @@ async def run(question: str, cfg: dict, stop: asyncio.Event | None = None):
             revised = False
             if bad_urls:  # one chance to fix it, without tools; then strip what is still unverified
                 messages += [{"role": "user", "content": "These URLs are not in any tool result: " + ", ".join(bad_urls)
-                              + ". Rewrite your answer citing only URLs from the tool results."}]
+                              + ". Rewrite your answer citing only URLs from the tool results. Reply with the "
+                              "answer itself: no apology, no mention of this note or of a previous draft."}]
                 reply = await until_stopped(chat(prov, cfg, messages, []), stop)
                 if reply and reply[0]["content"]:
+                    reply[0].pop("reasoning", None)
                     messages.append(reply[0])
                     final, revised = reply[0]["content"], True
                     st["tokens_in"] += reply[1]["in"]
