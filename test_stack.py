@@ -101,6 +101,12 @@ async def unit_tests():
              "best apple product": ""}
     got = {q: media.download_category(q) for q in cases}
     ok("unit: download-looking web queries point to the media category", got == cases, str(got))
+    ok("unit: result sites tell the media category (Goodreads + Kobo + Amazon ebook = books)",
+       media.category_from_urls(["https://www.goodreads.com/book/show/1", "https://www.kobo.com/ww/en/ebook/x",
+                                 "https://www.amazon.com/x-ebook/dp/B0"], need=3) == "books"
+       and media.category_from_urls(["https://www.imdb.com/title/tt1/", "https://docs.python.org/3/"], need=3) == "", "")
+    earlier = agent._evidence([{"role": "tool", "content": "md5: 862079dbb95d60f0d7ec0b83f8d49b71"}])
+    ok("unit: a follow-up may cite the earlier run's results", "862079dbb95d60f0d7ec0b83f8d49b71" in earlier, "")
     ok("unit: book searches drop format words and put the exact title first",
        media.search_terms("the end of everything epub", "books") == "the end of everything"
        and [r["title"] for r in media.phrase_first([{"title": "Don't Believe Everything You Think ... End of"},
@@ -659,7 +665,7 @@ async def media_tests():
     r = await server.media_search("frieren", "anime", 3)
     ok("media: search = catalog + magnets", "WHAT IT IS" in r and "magnet:?xt=urn:btih:" in r, r[:60])
     with tempfile.TemporaryDirectory(dir=Path.home() / "Downloads") as d:  # save_dir must be under home
-        r = await server.book_download("92651ea7d95073ba4c8d345285b6bf74", d)  # an 832 kB epub
+        r = await server.book_download("92651ea7d95073ba4c8d345285b6bf74", d, wait_seconds=400)  # an 832 kB epub
         ok("media: book_download saves epub", r.startswith("saved") and ".epub" in r, r[:60])
     # self-healing: the only known domain is dead and the list is stale -> refresh from Prowlarr
     saved_path, saved_state = mirrors.STATE, mirrors._state

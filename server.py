@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import time
 from contextvars import ContextVar
 from datetime import date, timedelta
 from pathlib import Path
@@ -1378,16 +1379,45 @@ async def page_watch(
         raise ToolError(f"Could not check {url}: {e}") from e
 
 
+DOWNLOAD_WAIT = 90  # seconds a download tool waits before the rest carries on as a background job
+
+
+async def _as_job(body: dict, wait: int) -> str:
+    """Run a download as one of the search page's jobs (shown in its Downloads panel) and wait up to `wait` s:
+    the file path when it finishes in time, else where it is going and how far it got. A second call for the
+    same md5 or url joins the running job instead of starting another."""
+    job = ui.start_download(body, _media_download_now, _book_download_now)
+    end = time.monotonic() + wait
+    while job["status"] == "running" and time.monotonic() < end:
+        await asyncio.sleep(1)
+    if job["status"] == "done":
+        return job["result"]
+    if job["status"] != "running":
+        raise ToolError(f"Download {job['status']}: {job['result']}"[:400])
+    return (f"Still downloading after {round(time.time() - job['started'])} s "
+            f"({job['progress'] or 'waiting for the source'}). It carries on in the background (download job "
+            f"{job['id']}) and saves to {job['folder']}; the search page's Downloads panel shows its progress. "
+            "Call this tool again with the same arguments to check on it.")
+
+
 @mcp.tool(title="Download a book", annotations=WRITES_FILES, structured_output=False)
 async def book_download(
     md5: Annotated[str, Field(description="The 32-character md5 shown by media_search.",
                               pattern=r"^\s*[0-9a-fA-F]{32}\s*$")],
     save_dir: Annotated[str, Field(description="Folder to save into.")] = "~/Downloads/books",
+    wait_seconds: Annotated[int, Field(description=(
+        "Wait this long for the file; a slower download carries on in the background. Call again with the same "
+        "md5 to check on it."), ge=0, le=600)] = DOWNLOAD_WAIT,
 ) -> str:
     """Download a book, comic or paper by md5 and save it with its original file name.
     Tries LibGen, then Z-Library (needs ZLIB_EMAIL/ZLIB_PASSWORD of a free account in .env), then Anna's
     Archive through the agent Chrome: a free slow partner server (about a minute or more), or the members'
     fast API first when ANNAS_SECRET_KEY is set. Every file is checked against its md5."""
+    _download_dir(save_dir)  # a bad folder fails now, not inside the background job
+    return await _as_job({"md5": md5.strip().lower(), "save_dir": save_dir, "label": md5}, wait_seconds)
+
+
+async def _book_download_now(md5: str, save_dir: str = "~/Downloads/books") -> str:
     try:
         return await media.book_download(md5.strip().lower(), str(_download_dir(save_dir)))
     except ToolError:
@@ -1410,10 +1440,21 @@ async def media_download(
         f"If the URL is a playlist or channel, download its items (at most {download.MAX_PLAYLIST_ITEMS}). "
         "Otherwise only the one video."))] = False,
     subtitles: Annotated[bool, Field(description="Embed English subtitles (video formats only).")] = False,
+    wait_seconds: Annotated[int, Field(description=(
+        "Wait this long; a longer download (most torrents) carries on in the background. Call again with the same "
+        "url to check on it."), ge=0, le=600)] = DOWNLOAD_WAIT,
     ctx: Context | None = None,
 ) -> str:
     """Download a video or audio (yt-dlp) or a magnet link's files (aria2c, no seeding). Skips
     files already saved. Returns the saved paths and sizes."""
+    _download_dir(save_dir)  # a bad folder fails now, not inside the background job
+    return await _as_job({"url": url, "format": format, "max_height": max_height, "save_dir": save_dir,
+                          "playlist": playlist, "subtitles": subtitles, "label": url}, wait_seconds)
+
+
+async def _media_download_now(url: str, format: str = "mp4", max_height: int = 1080,  # noqa: A002 - the tool's name
+                              save_dir: str = "~/Downloads/media", playlist: bool = False, subtitles: bool = False,
+                              ctx: Context | None = None) -> str:
     folder = _download_dir(save_dir)
 
     async def on_progress(line: str):
@@ -1901,7 +1942,7 @@ async def _list_small_tools():  # only find and call, so their full descriptions
 small.list_tools = _list_small_tools
 small.call_tool = mcp.call_tool
 
-ui.register(mcp, ENV, fetch_page, media_download, book_download)  # the search page at http://127.0.0.1:8765/
+ui.register(mcp, ENV, fetch_page, _media_download_now, _book_download_now)  # the search page at http://127.0.0.1:8765/
 
 if __name__ == "__main__":
     if os.environ.get("MCP_TRANSPORT", "stdio") == "http":

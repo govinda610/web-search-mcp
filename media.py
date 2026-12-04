@@ -31,7 +31,7 @@ import mirrors
 import movies
 import providers
 import quality
-from store import STATE, load_json, save_json
+from store import STATE, load_json, save_json, trim
 
 TOR = os.environ.get("TOR_PROXY", "socks5h://127.0.0.1:9050")
 CACHE_TTL = 3600
@@ -1508,6 +1508,36 @@ def phrase_first(rows: list[dict], query: str, category: str) -> list[dict]:
     return sorted(rows, key=lambda r: phrase not in _plain(r.get("title", ""))) if phrase else rows
 
 
+_SITE_KIND = [  # (url pattern, media category): pages that exist only for one kind of title
+    ((r"goodreads\.com/(?:en/)?book/|openlibrary\.org/(?:works|books)/|kobo\.com/.*/ebook/|books\.google\.|"
+     r"bookshop\.org/(?:p/)?books?/|thestorygraph\.com/books/|amazon\.[a-z.]+/.*(?:kindle|ebook)|"
+     r"penguinrandomhouse\.com/books/|harpercollins\.|macmillan\.com/books|waterstones\.com/book/|"
+     r"barnesandnoble\.com/w/|annas-archive\.|libgen\.|z-lib|thebookerprizes\.com/|theguardian\.com/books/|"
+     r"nytimes\.com/.*/books/|wikipedia\.org/wiki/[^/]*_\((?:[^)]*_)?(?:novel|book|novella)\)|"
+     r"kirkusreviews\.com/book-reviews/|publishersweekly\.com/978"), "books"),
+    (r"imdb\.com/title/|letterboxd\.com/film/|rottentomatoes\.com/m/|themoviedb\.org/movie/", "movies"),
+    (r"rottentomatoes\.com/tv/|themoviedb\.org/tv/|tvmaze\.com/shows/|thetvdb\.com/series/", "tv"),
+    (r"myanimelist\.net/anime/|anilist\.co/anime/", "anime"),
+    ((r"store\.steampowered\.com/app/|gog\.com/(?:en/)?game/|metacritic\.com/game/|igdb\.com/games/|"
+     r"howlongtobeat\.com/game/"), "games"),
+    ((r"play\.google\.com/store/apps/|apps\.apple\.com/|apkmirror\.com/apk/|f-droid\.org/(?:en/)?packages/|"
+     r"alternativeto\.net/software/"), "software"),
+]
+
+
+def category_from_urls(urls: list[str], need: int = 2) -> str:
+    """The media category most of these result URLs belong to (at least `need` of them; the same page from several
+    engines counts each time, as agreement), or "": a title search whose top results are Goodreads and Kobo pages
+    is a book, IMDb and Letterboxd a film, Steam a game."""
+    counts: dict[str, int] = {}
+    for url in urls:
+        kind = next((k for pattern, k in _SITE_KIND if re.search(pattern, url, re.I)), "")
+        if kind:
+            counts[kind] = counts.get(kind, 0) + 1
+    best = max(counts, key=counts.get, default="")
+    return best if best and counts[best] >= need else ""
+
+
 def download_category(query: str) -> str:
     """The media category a web query is really after ("red dead redemption apk" -> software), or "" when it
     doesn't look like a download. Web search never reaches torrent indexes or app stores; media_search does."""
@@ -1536,6 +1566,12 @@ async def _cached(fn, query: str, limit: int, category: str):
     for old in [k for k, (at, _) in _cache.items() if time.time() - at > CACHE_TTL]:
         del _cache[old]
     _cache[key] = (time.time(), results)
+    for r in results:  # a book found here is saved later under its title, when the server sends no file name
+        if r.get("md5") and r.get("title"):
+            author = (r.get("info") or "").split(" · ")[0].strip()
+            ok = author and not re.search(r"\d|\[|english|book|pdf|epub", author, re.I) and len(author) < 60
+            _md5_names[r["md5"].lower()] = f"{r['title']} - {author}" if ok else r["title"]
+    trim(_md5_names, 500)
     return results
 
 
@@ -1920,6 +1956,14 @@ async def _annas_get(url: str, save_to: Path, tries: int = 10):
 MAX_DOWNLOAD_BYTES = 1024**3  # 1 GB; book/comic/paper files are never legitimately larger
 
 
+_md5_names: dict[str, str] = {}  # md5 -> "Title - Author" from recent searches
+
+
+def _file_stem(md5: str) -> str:
+    name = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", _md5_names.get(md5.lower(), "")).strip(" .")
+    return re.sub(r"\s+", " ", name)[:120] or md5
+
+
 _BOOK_MAGIC = [(0, b"%PDF", "pdf"), (60, b"BOOKMOBI", "mobi"), (0, b"AT&TFORM", "djvu"), (0, b"Rar!", "cbr"),
                (0, b"7z\xbc\xaf", "cb7")]
 
@@ -1959,7 +2003,7 @@ def save_download(r, md5: str, save_dir: str) -> str:
             head = r.content[:1024]
         kind = r.headers.get("content-type", "").split("/")[-1].split(";")[0].strip()
         ext = _sniff_ext(head) or ("" if kind in ("", "octet-stream", "x-download", "force-download") else kind)
-        name = f"{md5}.{ext or 'bin'}"
+        name = f"{_file_stem(md5)}.{ext or 'bin'}"
     folder = Path(save_dir).expanduser()
     folder.mkdir(parents=True, exist_ok=True)
     path, n = folder / name, 1

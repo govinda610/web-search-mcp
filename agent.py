@@ -243,6 +243,11 @@ QUERIES = ("Write search queries, don't paste the question: use the real names o
            "(that, which, runs on, please, can you), and keep the platform or version when it matters. If results "
            "are off-topic or empty, search again with different words (the official name, a synonym, fewer words) "
            "or another source before giving up. ")
+SAVE = ("Only when the user asks to download or save something, save it: {book} for a book found with an md5 (Anna's Archive, LibGen, "
+        "Z-Library; saves to ~/Downloads/books), {media} for a magnet link or a video URL (saves to "
+        "~/Downloads/media; a torrent download keeps running in the background). Use the md5 or magnet from the "
+        "earlier results; do not search again for something already found. A reply saying it is still downloading "
+        "means it is running in the background: tell the user where it will be saved, do not start it again. ")
 ANSWER = ("Read a page when snippets are not enough. Answer with the options you found and the source URLs; say "
           "which one is official when there is one. Never write a URL or number that is not in a tool result.")
 SYSTEM = {
@@ -252,11 +257,14 @@ SYSTEM = {
             'call("media_search", {"query": ..., "category": ...}), call("news_search", {"query": ...}). '
             "Use find for anything else (reviews, prices, jobs, live data, social posts, the user's accounts). "
             + JOB + ROUTES.format(media="media_search", news="news_search", papers="paper_search", web="web_search")
-            + QUERIES + ANSWER),
+            + QUERIES + SAVE.format(book='call("book_download", {"md5": MD5})',
+                                    media='call("media_download", {"url": MAGNET_OR_URL})') + ANSWER),
     "bash-ws": ("You answer with the bash tool, which only runs ws commands (ws help lists them). " + JOB
                 + ROUTES.format(media='ws media "NAME" --category C', news='ws news "query"',
                                 papers='ws papers "query"', web='ws search "query"')
-                + 'Read a page with ws fetch URL; ws find "need" lists more tools. ' + QUERIES + ANSWER),
+                + 'Read a page with ws fetch URL; ws find "need" lists more tools. ' + QUERIES
+                + SAVE.format(book="ws call book_download '{\"md5\": \"MD5\"}'",
+                              media="ws call media_download '{\"url\": \"MAGNET_OR_URL\"}'") + ANSWER),
 }
 
 
@@ -395,8 +403,29 @@ def route_hint(question: str, cfg: dict) -> str:
             f"searches torrent indexes, app stores and download sites. Use {check} after it to check what you found.)")
 
 
-async def run(question: str, cfg: dict, stop: asyncio.Event | None = None):
-    """The agent loop as an async generator of events (also appended to state/agent-runs/ID.jsonl)."""
+def conversation(run_id: str) -> list[dict]:
+    """A finished run's messages without its system message, to continue it with a follow-up; [] if unknown."""
+    if not re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{4}", run_id or ""):
+        return []
+    runs = Path(DEFAULTS["runs_dir"])
+    f = (runs if runs.is_absolute() else HERE / runs) / f"{run_id}.jsonl"
+    if not f.exists():
+        return []
+    for line in reversed(f.read_text().splitlines()):
+        ev = json.loads(line)
+        if ev.get("type") == "messages":
+            return [m for m in ev["messages"] if m.get("role") != "system"]
+    return []
+
+
+def _evidence(messages: list[dict]) -> str:
+    """Earlier tool results and questions: what a follow-up's answer may cite."""
+    return "\n".join(str(m.get("content") or "") for m in messages if m.get("role") in ("tool", "user"))
+
+
+async def run(question: str, cfg: dict, stop: asyncio.Event | None = None, parent: str = ""):
+    """The agent loop as an async generator of events (also appended to state/agent-runs/ID.jsonl).
+    parent: a finished run's id; its conversation is continued with this question as a follow-up."""
     stop = stop or asyncio.Event()
     runs = Path(cfg["runs_dir"])
     runs = runs if runs.is_absolute() else HERE / runs
@@ -419,7 +448,7 @@ async def run(question: str, cfg: dict, stop: asyncio.Event | None = None):
     except Exception as e:  # noqa: BLE001 - reported below, after the start event
         prov, prov_error = None, e
     shown_cfg = {k: v for k, v in cfg.items() if k != "extra_body"} | {"model": prov["model"] if prov else cfg["model"]}
-    yield emit(type="start", run_id=run_id, question=question, config=shown_cfg)
+    yield emit(type="start", run_id=run_id, question=question, config=shown_cfg, parent=parent)
     try:
         if prov_error:
             raise prov_error
@@ -435,10 +464,14 @@ async def run(question: str, cfg: dict, stop: asyncio.Event | None = None):
         return
     budget = int(cfg["max_steps"])
     system = SYSTEM[cfg["mode"]] + f" Today is {date.today()}. You have at most {budget} steps."
-    messages = [{"role": "system", "content": system}, {"role": "user", "content": question + route_hint(question, cfg)}]
-    yield emit(type="prompt", system=system, user=messages[1]["content"], tools=[t["function"]["name"] for t in schemas])
-    seen, good, done, evidence = {}, {}, [], question
-    blocks, nudged, force, last_used, no_tool_nudged = 0, False, False, 0, False
+    earlier = conversation(parent) if parent else []
+    hint = "" if earlier else route_hint(question, cfg)  # a follow-up builds on what was already found
+    messages = [{"role": "system", "content": system}, *earlier, {"role": "user", "content": question + hint}]
+    yield emit(type="prompt", system=system, user=messages[-1]["content"], tools=[t["function"]["name"] for t in schemas],
+               parent=parent if earlier else "", earlier=len(earlier))
+    seen, good, done, evidence = {}, {}, [], question + "\n" + _evidence(earlier)
+    found_before = any(m.get("role") == "tool" for m in earlier)  # a follow-up may answer from earlier results
+    blocks, nudged, force, last_used, no_tool_nudged = 0, False, False, 0, found_before
     try:
         for step in range(1, budget + 1):
             if stop.is_set():
@@ -516,7 +549,7 @@ async def run(question: str, cfg: dict, stop: asyncio.Event | None = None):
                 for u in bad_urls:
                     final = final.replace(u, "[unverified link removed]")
             flags = {"urls_unverified": bad_urls, "numbers_unverified": bad_nums[:8], "revised": revised,
-                     "no_tool_calls": not st["tool_calls"]}
+                     "no_tool_calls": not st["tool_calls"] and not found_before}
             if bad_urls or bad_nums or revised or flags["no_tool_calls"]:
                 yield emit(type="guard", kind="claim_check", message=_claim_note(flags))
             cites = list(dict.fromkeys(find_urls(final)))
