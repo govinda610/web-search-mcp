@@ -89,7 +89,8 @@ TOOL_GROUPS = {  # MCP_TOOLS picks from these; server_status is always on
     "alerts": ["alerts", "alerts_subscribe", "alerts_unsubscribe"],
     "setup": ["setup_connect", "setup_test"],  # setup_status is always on, like server_status
     "find": ["find", "call"],  # tool search for small agents: with MCP_TOOLS=find only these are advertised, all stay callable
-    "lite": ["web_search", "news_search", "fetch_page", "knowledge_search", "live_data", "paper_search"],  # no side effects
+    "lite": ["web_search", "news_search", "fetch_page", "knowledge_search", "live_data", "paper_search",
+             "media_search"],  # no side effects (media_search finds files; downloading is a separate tool)
 }
 ALWAYS_ON = {"server_status", "setup_status"}
 # Personal sources (the user's own mail, calendar, files, history), read-only. On for every agent by default

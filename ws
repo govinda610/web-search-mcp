@@ -25,6 +25,7 @@ HELP = """ws: web tools. Run with the bash tool, e.g. bash: ws search "query". L
   ws news QUERY [-n 5] [--days d]       recent news; d = day|week|month|year
   ws papers QUERY | ws paper-fetch ID   research papers; read one (arXiv id, DOI)
   ws knowledge QUERY [--sites a,b]      wikipedia github stackoverflow hackernews...
+  ws media NAME [--category c]          files to get: software games movies tv books anime music torrents
   ws live KIND QUERY                    stock currency crypto weather flights sports economy
   ws reviews KIND QUERY                 ratings: product place film tv book game app employer
   ws social URL                         reddit, x, bluesky, telegram
@@ -157,6 +158,9 @@ def request_for(command: str, rest: list[str]) -> tuple[str, dict]:
         if "sites" in o:
             o["sites"] = [s.strip() for s in o["sites"].split(",") if s.strip()]
         tool, args, needed = "knowledge_search", {"query": " ".join(words), **o}, bool(words)
+    elif command == "media":
+        words, o = parse(rest, {"--category": "category", "-c": "category", "-n": "num_results"})
+        tool, args, needed = "media_search", {"query": " ".join(words), **o}, bool(words)
     elif command in ("live", "reviews"):
         words, o = parse(rest, {"-n": "num_results"} if command == "reviews" else {})
         tool = "live_data" if command == "live" else "reviews"

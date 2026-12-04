@@ -1995,10 +1995,15 @@ async function agConf() {
 function agControls() {
   const c = AG.cfg, cloud = AG.conf.cloud || [], custom = c.provider === "custom";
   const provs = Object.keys(PROVIDER_NAMES).map(k => [k, PROVIDER_NAMES[k]])
-    .concat(cloud.map(p => [p.name, `${p.name.replace("cloud:", "")} cloud (${p.model})`]));
+    .concat(cloud.map(p => [p.name, `${p.name.replace("cloud:", "")} cloud`]));
+  const cp = cloud.find(p => p.name === c.provider), models = cp ? (cp.models?.length ? cp.models : [cp.model]) : [];
+  if (cp && c.model && !models.includes(c.model)) c.model = "";  // a model from another provider: back to default
+  const model = cp
+    ? `<select class="ctl" id="agModel">${models.map((m, i) => opt(i ? m : "", i ? m : `${m} (default)`, c.model)).join("")}</select>`
+    : `<input class="ctl" id="agModel" value="${esc(c.model)}" placeholder="Model (blank: default)" spellcheck="false">`;
   $("agentCtl").innerHTML = `
     <label><span class="vh">Provider</span><select class="ctl" id="agProv">${provs.map(([k, t]) => opt(k, t, c.provider)).join("")}</select></label>
-    <label><span class="vh">Model</span><input class="ctl" id="agModel" value="${esc(c.model)}" placeholder="Model (blank: default)" spellcheck="false"></label>
+    <label><span class="vh">Model</span>${model}</label>
     <div class="seg" role="group" aria-label="Tools">
       <button type="button" data-agmode="mcp" aria-pressed="${c.mode === "mcp"}">MCP tools</button>
       <button type="button" data-agmode="bash-ws" aria-pressed="${c.mode === "bash-ws"}">ws shell</button></div>
@@ -2013,7 +2018,8 @@ $("agentCtl").addEventListener("input", e => {
   if (m) { AG.cfg[m] = e.target.value; agSave(); }
 });
 $("agentCtl").addEventListener("change", e => {
-  if (e.target.id === "agProv") { AG.cfg.provider = e.target.value; agSave(); agControls(); }
+  if (e.target.id === "agProv") { AG.cfg.provider = e.target.value; AG.cfg.model = ""; agSave(); agControls(); }
+  if (e.target.id === "agModel" && e.target.tagName === "SELECT") { AG.cfg.model = e.target.value; agSave(); }
   if (e.target.id === "agApi") { AG.cfg.api = e.target.value; agSave(); }
 });
 function agMd(text) {  // the small subset answers use: paragraphs, bullets, **bold**, `code`, [text](url), bare URLs

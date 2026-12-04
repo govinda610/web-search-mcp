@@ -227,15 +227,25 @@ class WsBash:
         return out.decode(errors="replace"), proc.returncode != 0
 
 
+ROUTES = ("Pick the tool by what is wanted. A file to get (app, APK, game, film, show, book, torrent, software): "
+          "{media} with a category (software, games, movies, tv, books, anime, music, torrents) and only the "
+          "item's name. News: {news}. Research papers: {papers}. Prices, weather, scores, exchange rates: {live}. "
+          "Anything else: {web}. ")
+QUERIES = ("Write search queries, don't paste the question: use the real names of things, drop filler words "
+           "(that, which, runs on, please, can you), and keep the platform or version when it matters. If results "
+           "are off-topic or empty, search again with different words (the official name, a synonym, fewer words) "
+           "before giving up. ")
+ANSWER = ("Read a page when snippets are not enough. Answer in a few sentences with the source URLs you used; for "
+          "downloads list the best options with their source and say which one is official. Never write a URL or "
+          "number that is not in a tool result.")
 SYSTEM = {
-    "mcp": ("You answer questions with web tools. Call find(need) to get tool cards, then call(tool, args) to run "
-            "one, or call web_search, fetch_page and the other listed tools directly. Search first, read a page "
-            "when snippets are not enough, then answer in a few sentences with the source URLs you used. Never "
-            "write a URL or number that is not in a tool result."),
-    "bash-ws": ("You answer questions with the bash tool, which only runs ws commands: ws search \"query\", "
-                "ws fetch URL, ws news \"query\", ws papers \"query\", ws find \"need\", ws help TOOL. Search first, "
-                "read a page when snippets are not enough, then answer in a few sentences with the source URLs "
-                "you used. Never write a URL or number that is not in a tool result."),
+    "mcp": ("You answer questions with web tools. " + ROUTES.format(
+        media="media_search", news="news_search", papers="paper_search", live="live_data", web="web_search")
+        + "For other needs find(need) lists more tools and call(tool, args) runs one. " + QUERIES + ANSWER),
+    "bash-ws": ("You answer questions with the bash tool, which only runs ws commands (ws help lists them). "
+                + ROUTES.format(media='ws media "NAME" --category C', news='ws news "query"',
+                                papers='ws papers "query"', live="ws live KIND QUERY", web='ws search "query"')
+                + 'Read a page with ws fetch URL; ws find "need" lists more tools. ' + QUERIES + ANSWER),
 }
 
 
@@ -356,6 +366,23 @@ NO_TOOL_NUDGE = "Do not answer from memory. Look it up first: call a tool (searc
 NUDGE = "(Step budget used up.) Write your final answer now in plain text, from the tool results above. No tool calls."
 
 
+def route_hint(question: str, cfg: dict) -> str:
+    """A nudge appended to a question that asks for a file: small models otherwise web-search for it, and web
+    search does not reach torrent indexes or app stores."""
+    import media  # the same intent rules the search page uses
+
+    category = media.download_category(question)
+    if not category:
+        return ""
+    cat = "" if category == "all" else category
+    if cfg["mode"] == "bash-ws":
+        call, check = 'ws media "NAME"' + (f" --category {cat}" if cat else ""), "ws search"
+    else:
+        call, check = "media_search" + (f' with category="{cat}"' if cat else ""), "web_search"
+    return (f"\n\n(This asks for something to download: start with {call}, using only the item's name; it "
+            f"searches torrent indexes, app stores and download sites. Use {check} after it to check what you found.)")
+
+
 async def run(question: str, cfg: dict, stop: asyncio.Event | None = None):
     """The agent loop as an async generator of events (also appended to state/agent-runs/ID.jsonl)."""
     stop = stop or asyncio.Event()
@@ -396,7 +423,7 @@ async def run(question: str, cfg: dict, stop: asyncio.Event | None = None):
         return
     budget = int(cfg["max_steps"])
     system = SYSTEM[cfg["mode"]] + f" Today is {date.today()}. You have at most {budget} steps."
-    messages = [{"role": "system", "content": system}, {"role": "user", "content": question}]
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": question + route_hint(question, cfg)}]
     seen, good, done, evidence = {}, {}, [], question
     blocks, nudged, force, last_used, no_tool_nudged = 0, False, False, 0, False
     try:
@@ -534,7 +561,7 @@ def panel_config() -> dict:
     """Defaults, presets and the cloud providers that are configured (names only, never keys)."""
     try:
         import llm
-        cloud = [{"name": f"cloud:{n}", "model": m} for n, m, *_ in llm._providers()]
+        cloud = [{"name": f"cloud:{n}", "model": m, "models": llm.provider_models(n)} for n, m, *_ in llm._providers()]
     except Exception:  # noqa: BLE001 - the panel still works with local servers
         cloud = []
     return {"defaults": load_config(), "presets": PRESETS, "cloud": cloud}
