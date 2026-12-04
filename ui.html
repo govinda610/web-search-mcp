@@ -591,6 +591,10 @@ body[data-mode="agent"] #main, body[data-mode="agent"] #tools { display: none; }
 .call .led { background: var(--warn); }
 .call.sys { margin-bottom: var(--s2); }
 .seg.cats { flex-wrap: wrap; }
+.followup { display: flex; gap: var(--s2); margin-top: var(--s4); }
+.followup input { flex: 1; min-width: 0; }
+.turn { margin-top: var(--s5); padding-top: var(--s4); border-top: 1px dashed var(--line); }
+.turn > .run-q { font-size: var(--t-lg); }
 .dl-block { max-width: 880px; margin-bottom: var(--s5); padding: var(--s4); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel); }
 .dl-block > h2.sec { display: flex; align-items: center; gap: var(--s2); margin-top: 0; }
 .dl-block > h2.sec .i { width: 16px; height: 16px; color: var(--accent, var(--ink-2)); }
@@ -2091,11 +2095,15 @@ function agMd(text) {  // the small subset answers use: paragraphs, bullets, **b
 }
 const agArgs = a => Object.entries(a || {}).map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`).join("  ");
 function agNew(ev) {
-  const el = document.createElement("article");
-  el.className = "run";
+  // a follow-up continues its parent's thread; anything else starts a new one at the top
+  const thread = ev.parent && document.querySelector(`#agentRun [data-run="${CSS.escape(ev.parent)}"]`)?.closest("article.run");
+  const el = document.createElement(thread ? "section" : "article");
+  el.className = thread ? "turn" : "run";
+  el.dataset.run = ev.run_id;
   el.innerHTML = `<h2 class="run-q"></h2><div class="tape"></div>`;
   el.querySelector(".run-q").textContent = ev.question;
-  $("agentRun").prepend(el);
+  if (thread) { thread.querySelector(".followup")?.remove(); thread.append(el); }
+  else $("agentRun").prepend(el);
   AG.cur = { el, tape: el.querySelector(".tape"), body: null, calls: new Map() };
   AG.runId = ev.run_id;
 }
@@ -2180,6 +2188,7 @@ function agDone(ev) {
     ${s.retries ? `<span>${plural(s.retries, "retry", "retries")}</span>` : ""}${s.blocked ? `<span>${s.blocked} blocked</span>` : ""}
     <span>${fmtN((s.tokens_in || 0) + (s.tokens_out || 0))} tokens</span><span>${secs((ev.seconds || 0) * 1000)}</span>`;
   AG.cur?.el.append(p);
+  if (AG.cur && ev.run_id && ev.status !== "error") agFollowForm(AG.cur.el, ev.run_id);
   agHistory();
 }
 function agBusy(on) {
@@ -2188,12 +2197,27 @@ function agBusy(on) {
   $("agentQ").disabled = on;
   if (!on) $("agentQ").focus();
 }
-async function agRun(question) {
+function agFollowForm(el, runId) {  // ask more in the same conversation: the model keeps what it found
+  const thread = el.closest("article.run") || el;
+  thread.querySelector(".followup")?.remove();
+  const f = document.createElement("form");
+  f.className = "followup";
+  f.innerHTML = `<input class="ctl" name="q" placeholder="Follow up, e.g. download the EPUB to my Downloads folder" autocomplete="off" aria-label="Follow-up question">
+    <button class="act main" type="submit">${icon("search")}<span>Ask</span></button>`;
+  f.addEventListener("submit", e => {
+    e.preventDefault();
+    const q = f.q.value.trim();
+    if (!q || AG.busy) return;
+    agRun(q, runId);
+  });
+  thread.append(f);
+}
+async function agRun(question, parent = "") {
   agBusy(true);
   AG.ctrl = new AbortController();
   try {
     const r = await fetch("/ui/api/agent/run", { method: "POST", headers: JSON_H, signal: AG.ctrl.signal,
-      body: JSON.stringify({ question, config: AG.cfg }) });
+      body: JSON.stringify({ question, config: AG.cfg, ...(parent ? { parent } : {}) }) });
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `${r.status} ${r.statusText}`);
     const reader = r.body.getReader(), dec = new TextDecoder();
     let buf = "";

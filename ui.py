@@ -29,6 +29,7 @@ import live
 import media
 import movies
 import papers
+import providers
 import social
 import sources
 import torrent
@@ -138,7 +139,9 @@ def register(mcp, env: dict, fetch_page, media_download, book_download) -> None:
             return [{"type": "source", "name": "searxng", "status": "error", "results": [],
                      "error": f"SearXNG at {searxng_url or '(SEARXNG_URL not set)'}: {e}"[:300]}]
         panels: dict[str, list] = {e: [] for e in engines}
-        for rank, x in enumerate(data.get("results", [])):
+        rows = await providers._resolve_brave(  # Brave's cloaked /go/v1/ links get their real addresses
+            [{**x, "title": x.get("title", ""), "url": x.get("url", "")} for x in data.get("results", [])], 20)
+        for rank, x in enumerate(rows):
             r = {"title": x.get("title", ""), "url": x.get("url", ""), "snippet": (x.get("content") or "")[:400],
                  "date": (x.get("publishedDate") or "")[:10], "rank": rank, "engines": x.get("engines", []),
                  "thumbnail": x.get("thumbnail_src") or x.get("thumbnail") or "", "img_src": x.get("img_src", ""),
@@ -192,16 +195,15 @@ def register(mcp, env: dict, fetch_page, media_download, book_download) -> None:
             names = [s for s in chosen if s in knowledge.SOURCES] or knowledge.DEFAULT
             jobs += [_run(n, lambda n=n: knowledge.SOURCES[n](query, limit)) for n in names]
         wanted = media.download_category(query) if tab in ("web", "media") else ""
+        async def downloads(kind: str) -> dict:  # the media sources for what the query asks for, above the web results
+            try:
+                catalog, found, _ = await media.search(query, kind, 5)
+            except Exception as e:  # noqa: BLE001 - the web results still stand
+                return {"type": "downloads", "category": kind, "catalog": [], "results": [], "error": str(e)[:160]}
+            found = media.phrase_first(found, query, kind)
+            return {"type": "downloads", "category": kind, "catalog": catalog[:3], "results": found[:8], "total": len(found)}
         if tab == "web" and wanted not in ("", "all"):
-            async def downloads() -> dict:  # the media sources for what the query asks for, shown above the web results
-                try:
-                    catalog, found, _ = await media.search(query, wanted, 5)
-                except Exception as e:  # noqa: BLE001 - the web results still stand
-                    return {"type": "downloads", "category": wanted, "catalog": [], "results": [], "error": str(e)[:160]}
-                found = media.phrase_first(found, query, wanted)
-                return {"type": "downloads", "category": wanted, "catalog": catalog[:3], "results": found[:8],
-                        "total": len(found)}
-            jobs.append(downloads())
+            jobs.append(downloads(wanted))
         media_fns = []
         if tab == "media":
             category = category if category in media.SOURCES else "all"
@@ -217,15 +219,22 @@ def register(mcp, env: dict, fetch_page, media_download, book_download) -> None:
             yield _json({"type": "start", "query": query, **({"category": category} if tab == "media" else {})}) + "\n"
             if tab == "web" and wanted:
                 yield _json({"type": "hint", "tab": "media", "category": wanted, "query": query}) + "\n"
-            lists = []
+            lists, urls = [], []
             for done in asyncio.as_completed(jobs):
                 out = await done
                 for ev in out if isinstance(out, list) else [out]:
+                    if ev.get("type") == "source":  # each engine's top five: what the query is mostly about
+                        urls.extend(r.get("url", "") for r in (ev.get("results") or [])[:5])
                     if media_fns and ev.get("status") == "ok":
                         lists.append((ev["name"] in media.CATALOGS, ev["results"]))
                     yield _json(ev) + "\n"
             if media_fns:
                 yield _json(await _media_merged(query, category, lists)) + "\n"
+            if tab == "web" and not wanted:  # no format word: what the result sites are (Goodreads = a book, ...)
+                kind = media.category_from_urls(urls, need=3) or ("torrents" if category == "files" else "")
+                if kind:
+                    yield _json({"type": "hint", "tab": "media", "category": kind, "query": query}) + "\n"
+                    yield _json(await downloads(kind)) + "\n"
             yield _json({"type": "done"}) + "\n"
 
         if not query:
@@ -284,7 +293,7 @@ def register(mcp, env: dict, fetch_page, media_download, book_download) -> None:
                 return JSONResponse({"error": error[:600]}, status_code=502)
             return JSONResponse({"text": text, "ms": int((time.monotonic() - start) * 1000)})
         if action == "download":
-            return JSONResponse(_start_download(body, media_download, book_download))
+            return JSONResponse(start_download(body, media_download, book_download))
         if action == "cancel":
             task = _job_tasks.get(int(body.get("id") or 0))
             if task:
@@ -322,7 +331,7 @@ def register(mcp, env: dict, fetch_page, media_download, book_download) -> None:
             stop = asyncio.Event()
             run_id = ""
             try:
-                async for ev in agent.run(str(body["question"]).strip(), cfg, stop):
+                async for ev in agent.run(str(body["question"]).strip(), cfg, stop, str(body.get("parent") or "")):
                     if ev["type"] == "start":
                         run_id = ev["run_id"]
                         _agent_stops[run_id] = stop
@@ -355,10 +364,15 @@ def register(mcp, env: dict, fetch_page, media_download, book_download) -> None:
                 "skipped": {n: int(health.skipped(n)) for n in names if health.skipped(n)}}
 
 
-def _start_download(body: dict, media_download, book_download) -> dict:
-    """Downloads run in the background; the page polls /ui/api/jobs for progress."""
-    job = {"id": next(_job_ids), "label": body.get("label") or body.get("url") or body.get("md5"),
-           "folder": "~/Downloads/books" if body.get("md5") else "~/Downloads/media",  # the tools' defaults
+def start_download(body: dict, media_download, book_download) -> dict:
+    """Downloads run in the background; the page polls /ui/api/jobs for progress. The download tools use these
+    jobs too, so an agent's downloads show on the page. A running job for the same md5/url is reused."""
+    key = body.get("md5") or f"{body.get('url')}|{body.get('format') or 'mp4'}"  # mp3 and mp4 of one video differ
+    running = next((j for j in _jobs.values() if j["status"] == "running" and j.get("key") == key), None)
+    if running:
+        return running
+    job = {"id": next(_job_ids), "key": key, "label": body.get("label") or body.get("md5") or body.get("url"),
+           "folder": body.get("save_dir") or ("~/Downloads/books" if body.get("md5") else "~/Downloads/media"),
            "status": "running", "progress": "", "fraction": None, "result": "", "started": time.time()}
     _jobs[job["id"]] = job
     trim(_jobs, 50)
@@ -379,10 +393,12 @@ def _start_download(body: dict, media_download, book_download) -> dict:
     async def work():
         try:
             if body.get("md5"):
-                job["result"] = await book_download(md5=body["md5"])
+                job["result"] = await book_download(md5=body["md5"], save_dir=job["folder"])
             else:
-                job["result"] = await media_download(url=body["url"], format=body.get("format") or "mp4",
-                                                     ctx=Progress())
+                job["result"] = await media_download(
+                    url=body["url"], format=body.get("format") or "mp4", max_height=int(body.get("max_height") or 1080),
+                    save_dir=job["folder"], playlist=bool(body.get("playlist")), subtitles=bool(body.get("subtitles")),
+                    ctx=Progress())
             job["status"] = "done"
         except asyncio.CancelledError:
             job["status"], job["result"] = "cancelled", "Cancelled. A partial file may be left in the folder."
