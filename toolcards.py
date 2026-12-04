@@ -122,7 +122,7 @@ META.update({
                      "searching reddit by topic: knowledge_search sites=[reddit]"),
     "deep_research": ("Multi-source cited research report", "report in-depth thorough investigate multi source cited comprehensive survey landscape pros cons write up many sources long research question rounds",
                       "a cited report (slow, minutes)", {"question": "Is uv ready to replace poetry?"}, "a quick answer: web_search"),
-    "media_search": ("Find books, films, anime, games, music", "books book novel novels ebook epub comics manga manhwa anime movies films tv series shows games music albums audiobooks subtitles torrents magazines software apps libgen annas archive where to get download watch read pdf",
+    "media_search": ("Find books, films, anime, games, music", "books book novel novels ebook epub comics manga manhwa anime episodes season movies films tv series shows games apk android windows mac music albums audiobooks subtitles torrents magazines software apps libgen annas archive where to get download watch read pdf",
                      "per-source results with ids, magnets and md5s", {"query": "dune frank herbert", "category": "books"},
                      "ratings: reviews; facts about a film: web_search"),
     "release_watch": ("Notify me when a title releases", "notify alert notification when released release web-dl bluray quality watch list wait for movie episode tv anime",

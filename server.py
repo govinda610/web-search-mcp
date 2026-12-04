@@ -1322,12 +1322,20 @@ async def media_search(
         "never invent results."))] = "all",
     num_results: Annotated[int, Field(description="Results per source.", ge=1, le=30)] = 10,
     sites: Annotated[list[MediaSite] | None, Field(description="Only ask these sources. Empty = all sources for the category.")] = None,
+    platform: Annotated[Literal["", *media.PLATFORMS], Field(description=(
+        "Only files for this system (also asks the torrent indexes for their category, e.g. Android apps). "
+        "Empty = any."))] = "",
+    format: Annotated[Literal["", *media.FORMATS], Field(description=(  # noqa: A002 - the user's word for it
+        'Only this file format, e.g. "epub", "cbz", "flac", "apk". Empty = any.'))] = "",
+    min_size_mb: Annotated[float, Field(description="Only files at least this big (MB). 0 = no limit.", ge=0)] = 0,
+    max_size_mb: Annotated[float, Field(description="Only files at most this big (MB), e.g. 4000. 0 = no limit.", ge=0)] = 0,
 ) -> str:
     """Find books, comics, magazines, manga, anime, films, TV, games, audiobooks, music, podcasts,
     software and subtitles across many sources. Returns what it is (format, episodes, status) and where
     to get it: torrents with magnet and seeders (media_download), books with an md5 (book_download),
     install commands for packages and app stores, or direct links."""
-    catalog, found, notes = await media.search(query, category, num_results, sites)
+    catalog, found, notes = await media.search(query, category, num_results, sites, platform, format,
+                                               min_size_mb, max_size_mb)
     if not catalog and not found:
         return f"Nothing found. sources: {', '.join(notes)}"
     return media.format_results(catalog, found, notes, num_results)
