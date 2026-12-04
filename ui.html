@@ -971,7 +971,7 @@ async function search(push = true) {
   if (push && location.search !== urlState(q)) history.pushState(null, "", urlState(q));
   document.title = `${q} · web-search`;
   Object.assign(state, { query: q, panels: {}, merged: null, started: performance.now(), finished: 0, error: "", text: null,
-                         coverage: null, solo: null, cur: null, seen: new Set(), painted: false, faultsOpen: false });
+                         coverage: null, hint: null, solo: null, cur: null, seen: new Set(), painted: false, faultsOpen: false });
   if (isText()) return runText(q, signal);
   const sel = selected(), all = available(), val = id => $(id)?.value;
   const p = new URLSearchParams({ tab: state.tab, q });
@@ -1018,6 +1018,7 @@ function handle(ev) {
     state.pending.delete(ev.name);
   }
   else if (ev.type === "merged") state.merged = ev;
+  else if (ev.type === "hint") state.hint = ev;
   else if (ev.type === "done") { state.pending.clear(); state.finished = performance.now(); }
   schedule();
 }
@@ -1242,6 +1243,9 @@ function render() {
     let html = "";
     if (state.error) html += notice("bad", "alert", `The search didn't run: ${esc(state.error)}`,
       "The server may be restarting. Your query is still in the box.", `<button class="act main" type="button" data-retry>${icon("retry")}<span>Try again</span></button>`);
+    if (state.tab === "web" && state.hint) html += notice("", "download", "Looking for a download?",
+      `Web search doesn't reach torrent indexes or app stores. Media → ${esc(pretty(state.hint.category))} searches them.`,
+      `<button class="act main" type="button" data-hint>${icon("search")}<span>Search Media → ${esc(pretty(state.hint.category))}</span></button>`);
     if (state.tab === "news" && state.coverage) html += coverageBlock();
     if (state.solo) html += `<p class="solo">Showing only <b>${esc(pretty(state.solo))}</b><button class="act" type="button" data-solo="">${icon("x")}<span>Show every source</span></button></p>`;
     if (state.view === "sources" && !state.solo) html += `<div class="wide">${bySource()}</div>`;
@@ -1874,7 +1878,7 @@ function switchTab(tab) {
   $("q").focus();
 }
 document.addEventListener("click", e => {
-  const t = e.target.closest("[data-tab],[data-kind],[data-v],[data-solo],[data-act],[data-try],[data-retry],[data-retry-q],[data-clearfilters],[data-showcam],[data-collapse],[data-reread],[data-cancel],[data-hide],[data-copypath]");
+  const t = e.target.closest("[data-tab],[data-kind],[data-v],[data-solo],[data-act],[data-try],[data-retry],[data-retry-q],[data-clearfilters],[data-showcam],[data-collapse],[data-reread],[data-cancel],[data-hide],[data-copypath],[data-hint]");
   if (!t) {
     const r = e.target.closest("#results [data-i]");
     if (r && !e.target.closest("a, button")) setCursor(r, false);
@@ -1887,6 +1891,14 @@ document.addEventListener("click", e => {
   else if (d.solo !== undefined) { state.solo = d.solo && state.solo !== d.solo ? d.solo : null; render(); }
   else if (d.act) { const r = t.closest("[data-i]"); setCursor(r, false); doAct(d.act, shown[+r.dataset.i], t); }
   else if (d.try) { $("q").value = d.try; search(); }
+  else if ("hint" in d && state.hint) {  // the same query, in Media under the category it looked like
+    const { category, query } = state.hint;
+    switchTab("media");
+    state.category = category === "all" ? "" : category;
+    renderOptions();
+    $("q").value = query;
+    search();
+  }
   else if (d.retryQ) { $("q").value = d.retryQ; search(); }
   else if (d.retry !== undefined) search(false);
   else if (d.clearfilters !== undefined) {

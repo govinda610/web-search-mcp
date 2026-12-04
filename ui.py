@@ -82,7 +82,8 @@ async def _media_merged(query: str, category: str, lists: list) -> dict:
     show with nothing downloadable offers the tool's retry queries as buttons."""
     runtime = await movies.runtime_min(query, category) if category in ("movies", "tv") else None
     catalog, found, _ = media._merge(lists, runtime)
-    found = media.dedupe_similar(found)
+    catalog = media.on_topic(catalog, query, category)
+    found = media.flag_subscription_builds(media.dedupe_similar(media.on_topic(found, query, category)))
     retries = await media._retry_queries(query, category) if category in ("movies", "tv") and not found else []
     return {"type": "merged", "catalog": catalog, "results": found,
             "retries": [{"why": why, "query": q} for why, q in retries]}
@@ -200,6 +201,8 @@ def register(mcp, env: dict, fetch_page, media_download, book_download) -> None:
 
         async def events():
             yield _json({"type": "start", "query": query}) + "\n"
+            if tab == "web" and (wanted := media.download_category(query)):
+                yield _json({"type": "hint", "tab": "media", "category": wanted, "query": query}) + "\n"
             lists = []
             for done in asyncio.as_completed(jobs):
                 out = await done

@@ -95,6 +95,21 @@ def _reset():
 
 
 async def unit_tests():
+    cases = {"Red Dead Redemption apk": "software", "gta v fitgirl repack": "games", "the bear s03e02": "tv",
+             "atomic habits epub": "books", "ubuntu torrent": "torrents", "red dead redemption": "",
+             "best apple product": ""}
+    got = {q: media.download_category(q) for q in cases}
+    ok("unit: download-looking web queries point to the media category", got == cases, str(got))
+    rows = [{"title": t} for t in ("Red Dead Redemption", "EverEdit", "CapCut - Video Editor", "Red Hat Enterprise")]
+    kept = [r["title"] for r in media.on_topic(rows, "Red Dead Redemption apk", "software")]
+    ok("unit: media drops file words and off-topic store rows",
+       media.search_terms("Red Dead Redemption apk", "software") == "Red Dead Redemption"
+       and media.search_terms("Free Guy 1080p", "movies") == "Free Guy 1080p" and kept == ["Red Dead Redemption"],
+       str(kept))
+    flagged = media.flag_subscription_builds([{"title": "Red Dead Redemption NETFLIX 1.58", "source": "apkmirror"},
+                                              {"title": "Red Dead Redemption", "source": "googleplay"}])
+    ok("unit: Netflix Games builds carry a membership warning",
+       bool(flagged[0].get("warnings")) and not flagged[1].get("warnings"), str(flagged)[:120])
     ok("logic: domain include subdomain", server._domain_ok("https://old.reddit.com/x", ["reddit.com"], None))
     ok("logic: domain exclude", not server._domain_ok("https://a.reddit.com/x", None, ["reddit.com"]))
     ok("logic: domain no substring match", not server._domain_ok("https://dropbox.com/x", ["x.com"], None))
@@ -613,7 +628,7 @@ async def media_tests():
     for name, query, category in [("knaben", "dune part two", "movies"), ("piratebay", "dune part two", "movies"),
                                   ("torrents_csv", "dune part two", ""), ("yts", "dune", ""),
                                   ("nyaa", "berserk", "anime"), ("subsplease", "one piece", ""),
-                                  ("animetosho", "frieren", ""), ("fitgirl", "elden ring", ""),
+                                  ("animetosho", "frieren", ""), ("fitgirl", "red dead redemption", ""),
                                   ("libgen", "dune frank herbert", "books"), ("getcomics", "saga", ""),
                                   ("mangadex", "solo leveling", ""), ("anilist", "frieren", "anime"),
                                   ("tvmaze", "crash landing on you", ""), ("eztv", "the bear", "tv"),
