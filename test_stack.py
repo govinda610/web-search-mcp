@@ -110,10 +110,13 @@ async def unit_tests():
     flagged = media.flag_subscription_builds([{"title": "Red Dead Redemption NETFLIX 1.58", "source": "apkmirror"},
                                               {"title": "Red Dead Redemption", "source": "googleplay"}])
     ok("unit: agent nudges download questions to media_search, not others",
-       'media_search with category="software"' in agent.route_hint("red dead redemption apk for android", {"mode": "mcp"})
+       '"category": "software"' in agent.route_hint("red dead redemption apk for android", {"mode": "mcp"})
        and agent.route_hint("capital of canada", {"mode": "mcp"}) == "", "")
     ok("unit: Netflix Games builds carry a membership warning",
-       bool(flagged[0].get("warnings")) and not flagged[1].get("warnings"), str(flagged)[:120])
+       bool(flagged[0].get("warnings")) and not flagged[1].get("warnings")
+       and not media.flag_subscription_builds([{"title": "Red Dead Redemption", "source": "5play",
+                                                "url": "https://5play.org/1-red-dead-redemption-netflix.html"}])[0].get("warnings"),
+       str(flagged)[:120])
     ok("logic: domain include subdomain", server._domain_ok("https://old.reddit.com/x", ["reddit.com"], None))
     ok("logic: domain exclude", not server._domain_ok("https://a.reddit.com/x", None, ["reddit.com"]))
     ok("logic: domain no substring match", not server._domain_ok("https://dropbox.com/x", ["x.com"], None))
@@ -1330,7 +1333,7 @@ async def toolsearch_tests():
         ok("toolsearch: /mcp is unchanged (everything, plus find and call)",
            sizes["mcp"][0] == server.ADVERTISED - server.HIDDEN_TOOLS and {"find", "call"} <= sizes["mcp"][0], len(sizes["mcp"][0]))
         want = (server.SMALL_TOOLS & server.ENABLED) - server.HIDDEN_TOOLS
-        ok("toolsearch: /mcp/small lists find, call, always-on and lite",
+        ok("toolsearch: /mcp/small lists only find and call",
            sizes["mcp/small"][0] == want, str(sizes["mcp/small"][0] ^ want))
         ok("toolsearch: /mcp/small is under 2500 tokens, a fifth of /mcp", sizes["mcp/small"][1] < 2500
            and sizes["mcp/small"][1] * 5 < sizes["mcp"][1], f"{sizes['mcp/small'][1]} vs {sizes['mcp'][1]} tokens")

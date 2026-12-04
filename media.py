@@ -1283,6 +1283,32 @@ async def apkmirror(query: str, limit: int, category: str = "") -> list[dict]:
     return out
 
 
+MOD_SITES = {"an1", "5play"}  # Android sites that mostly host modified builds (Netflix/licence checks removed)
+MOD_APK_WARNING = "modified APK from a third-party site, not the publisher: it may be altered; scan it before installing"
+
+
+async def an1(query: str, limit: int, category: str = "") -> list[dict]:
+    """AN1: Android games and apps, often modified ("MOD, Unlocked") versions of paid or subscription titles."""
+    r = await http(f"https://an1.com/index.php?do=search&subaction=search&story={quote(query)}", timeout=20)
+    out = []
+    for url, title in re.findall(r'<div class="name"><a href="(https://an1\.com/[^"]+)" title="([^"]+)"', r.text)[:limit]:
+        title = htmllib.unescape(title)
+        out.append({"source": "an1", "title": title, "size": "", "seeders": 0, "year": "", "url": url,
+                    "info": "Android APK page on AN1",
+                    **({"warnings": [MOD_APK_WARNING]} if re.search(r"\bmod\b|unlocked|premium", title, re.I) else {})})
+    return out
+
+
+async def fiveplay(query: str, limit: int, category: str = "") -> list[dict]:
+    """5play: Android games and apps with original and modified APKs, newest versions."""
+    r = await http(f"https://5play.org/index.php?do=search&subaction=search&story={quote(query)}", timeout=20)
+    rows = re.findall(r'nx-app__title[^>]*><a href="(https://5play\.org/[^"]+)">([^<]+)</a>'
+                      r'.*?nx-app__ver" title="([^"]*)"', r.text, re.DOTALL)
+    return [{"source": "5play", "title": htmllib.unescape(title).strip(), "size": "", "seeders": 0, "year": "",
+             "url": url, "info": " · ".join(x for x in (version, "Android APK page on 5play") if x),
+             "warnings": [MOD_APK_WARNING]} for url, title, version in rows[:limit]]
+
+
 STEAM_DETAILS = 5
 
 
@@ -1397,10 +1423,10 @@ SOURCES = {
     "music": [itunes, archive_org, knaben, limetorrents, torrentgalaxy, torlock, x1337],
     "podcasts": [itunes],
     "games": [steam, fitgirl, archive_org, torlink, xatab, onlinefix, knaben, piratebay, torrents_csv, nyaa,
-              limetorrents, x1337, torrentgalaxy, torlock, prowlarr, jackett],
+              limetorrents, x1337, torrentgalaxy, torlock, prowlarr, jackett, an1, fiveplay],
     "software": [archive_org, knaben, piratebay, torrents_csv, nyaa, limetorrents, x1337, torrentgalaxy, torlock,
                  prowlarr, jackett, homebrew, winget, chocolatey, fdroid, flathub, snapcraft, itunes, googleplay,
-                 apkmirror],
+                 apkmirror, an1, fiveplay],
     "magazines": [libgen, annas_archive],
     "torrents": [knaben, piratebay, torrents_csv, nyaa, limetorrents, x1337, prowlarr, jackett, torrentgalaxy, torlock],
     "hentai": [knaben, sukebei],
@@ -1433,20 +1459,25 @@ def search_terms(query: str, category: str) -> str:
     return q or query
 
 
+_ROMAN = {"ii": "2", "iii": "3", "iv": "4", "vi": "6", "vii": "7", "viii": "8", "ix": "9"}
+
+
 def _words(text: str) -> set[str]:
-    return {w for w in re.findall(r"\w+", text.lower()) if (len(w) > 2 or w.isdigit()) and w not in _STOP}
+    """Significant words: no stop words, Roman numerals as digits ("Part II" matches "part 2")."""
+    words = (_ROMAN.get(w, w) for w in re.findall(r"\w+", text.lower()))
+    return {w for w in words if (len(w) > 2 or w.isdigit()) and w not in _STOP}
 
 
 def on_topic(rows: list[dict], query: str, category: str) -> list[dict]:
     """For software, games and torrents: only rows whose title carries the query's significant words
-    (at least two of them, or half, whichever is fewer). Store searches and torrent indexes answer a
+    (all of them for up to three, else 60%). Store searches and torrent indexes answer a
     query they can't match with unrelated popular items; films, shows and books keep alternate titles."""
     if category not in ("software", "games", "torrents"):
         return rows
-    want = _words(search_terms(query, category))
+    want = {w for w in _words(search_terms(query, category)) if not w.isdigit()}  # a sequel number alone matches anything
     if not want:
         return rows
-    need = min(2, max(1, (len(want) + 1) // 2))
+    need = len(want) if len(want) <= 3 else max(3, -(-len(want) * 3 // 5))  # short names: every word; long: 60%
     return [r for r in rows if len(want & _words(r.get("title", ""))) >= need]
 
 
@@ -1455,6 +1486,8 @@ def flag_subscription_builds(rows: list[dict]) -> list[dict]:
     membership at launch and stop working once the game leaves Netflix's catalogue."""
     for r in rows:
         text = f"{r.get('title', '')} {r.get('url', '')} {r.get('download', '')}"
+        if r.get("source") in MOD_SITES or re.search(r"\bmod\b|unlocked", r.get("title", ""), re.I):
+            continue  # mod sites repackage these builds with the Netflix check removed
         if re.search(r"\bnetflix\b|com\.netflix\.ngp", text, re.I) and "netflix" not in r.get("source", "").lower():
             r["warnings"] = [*r.get("warnings", []), ("Netflix Games build: needs an active Netflix membership and "
                                                       "stops working once the game leaves Netflix; prefer the "
@@ -1655,15 +1688,17 @@ def format_results(catalog: list[dict], found: list[dict], notes: list[str], lim
         meta = " | ".join(x for x in (r.get("year"), r.get("size"), r.get("quality_label"),
                                       (f"{r['seeders']}S/{r['leechers']}L" if r.get("leechers") is not None and r.get("seeders") is not None else (f"{r['seeders']} seeders" if r.get("seeders") else "")), r.get("info")) if x)
         out = f"{head}\n  {meta}" if meta else head
-        for k in ("url", "magnet"):
-            if r.get(k):
-                out += f"\n  {r[k]}"
+        if r.get("url"):
+            out += f"\n  {r['url']}"
+        if r.get("magnet"):  # the hash is enough for media_download; the title is already above
+            out += f"\n  {r['magnet'].split('&')[0]}"
         if r.get("download"):
             out += f"\n  download: {r['download']}"
         if r.get("md5"):
             out += f"\n  md5: {r['md5']} (book_download)"
         for w in r.get("warnings") or []:
-            out += f"\n  ⚠ {w}"
+            if w not in common:
+                out += f"\n  ⚠ {w}"
         return out
 
     def quality_sort(r):
@@ -1680,6 +1715,9 @@ def format_results(catalog: list[dict], found: list[dict], notes: list[str], lim
     where = sorted((r for r in torrents if not r["is_cam"]), key=quality_sort) + other
     cinema = sorted((r for r in torrents if r["is_cam"]), key=quality_sort)
 
+    # a warning every torrent row carries is said once, not on each row
+    tor_warnings = [set(r.get("warnings") or []) for r in where if r.get("magnet")]
+    common = set.intersection(*tor_warnings) if len(tor_warnings) > 1 else set()
     parts = [f"sources: {', '.join(notes)}"]
     if catalog:
         parts.append("WHAT IT IS:\n" + "\n".join(line(r) for r in catalog[:limit]))
@@ -1687,8 +1725,13 @@ def format_results(catalog: list[dict], found: list[dict], notes: list[str], lim
         # A large torrent set must not consume the whole budget before install/direct/page links.
         primary = [r for r in where if _availability_rank(r)[0] == 0]
         secondary = [r for r in where if _availability_rank(r)[0] != 0]
-        shown = primary[:limit * 3] + secondary[:limit * 3]
-        parts.append("WHERE TO GET IT:\n" + "\n".join(line(r) for r in shown))
+        if primary:
+            head = "TORRENTS AND FILES" + (f" (every torrent: {'; '.join(sorted(common))})" if common else "")
+            more = f"\n({len(primary) - limit} more; raise num_results to see them)" if len(primary) > limit else ""
+            parts.append(f"{head}:\n" + "\n".join(line(r) for r in primary[:limit]) + more)
+        if secondary:
+            more = f"\n({len(secondary) - limit} more)" if len(secondary) > limit else ""
+            parts.append("STORES, APK AND DOWNLOAD PAGES:\n" + "\n".join(line(r) for r in secondary[:limit]) + more)
     if cinema:
         parts.append("Cinema recordings (low quality, filmed in a theatre):\n"
                       + "\n".join(line(r) for r in cinema[:limit]))
