@@ -1455,6 +1455,8 @@ def search_terms(query: str, category: str) -> str:
     q = re.sub(_FORMAT_WORDS, " ", query, flags=re.I)
     if category in ("software", "games", "all", "torrents"):
         q = re.sub(_CRACK_WORDS, " ", q, flags=re.I)
+    if category in ("books", "comics", "magazines", "manga", "audiobooks", "all"):
+        q = re.sub(r"\b(?:e-?books?|epub|mobi|azw3?|pdf|djvu|fb2|cbz|cbr|kindle|audiobook|m4b)\b", " ", q, flags=re.I)
     q = re.sub(r"\s+", " ", q).strip(" -:|")
     return q or query
 
@@ -1493,6 +1495,17 @@ def flag_subscription_builds(rows: list[dict]) -> list[dict]:
                                                       "stops working once the game leaves Netflix; prefer the "
                                                       "standalone store version")]
     return rows
+
+
+def _plain(text: str) -> str:
+    return " ".join(re.findall(r"\w+", text.lower()))
+
+
+def phrase_first(rows: list[dict], query: str, category: str) -> list[dict]:
+    """Rows whose title contains the searched name as a phrase first (stable otherwise): "the end of everything"
+    puts "The End of Everything by Katie Mack" above "Don't Believe Everything You Think ... End of"."""
+    phrase = _plain(search_terms(query, category))
+    return sorted(rows, key=lambda r: phrase not in _plain(r.get("title", ""))) if phrase else rows
 
 
 def download_category(query: str) -> str:
@@ -1679,7 +1692,10 @@ async def search(query: str, category: str = "all", limit: int = 10,
     found = [r for r in found
              if r.get("magnet") or r.get("download") or r.get("md5") or (r.get("seeders") or 0) > 0
              or (isinstance(r.get("url"), str) and r["url"].startswith(("http://", "https://")))]
-    return catalog, sorted(dedupe_similar(found), key=_availability_rank), notes
+    found = sorted(dedupe_similar(found), key=_availability_rank)
+    if category in ("books", "comics", "magazines", "audiobooks"):
+        found = phrase_first(found, query, category)
+    return catalog, found, notes
 
 
 def format_results(catalog: list[dict], found: list[dict], notes: list[str], limit: int) -> str:

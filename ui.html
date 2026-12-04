@@ -590,6 +590,11 @@ body[data-mode="agent"] #main, body[data-mode="agent"] #tools { display: none; }
 .call.err .res { color: var(--bad); }
 .call .led { background: var(--warn); }
 .call.sys { margin-bottom: var(--s2); }
+.seg.cats { flex-wrap: wrap; }
+.dl-block { max-width: 880px; margin-bottom: var(--s5); padding: var(--s4); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel); }
+.dl-block > h2.sec { display: flex; align-items: center; gap: var(--s2); margin-top: 0; }
+.dl-block > h2.sec .i { width: 16px; height: 16px; color: var(--accent, var(--ink-2)); }
+.dl-block .row:last-of-type { border-bottom: 0; }
 .obs-args { margin: 0; padding: var(--s2) var(--s3); border-top: 1px solid var(--line-soft); color: var(--ink-2); font-size: var(--t-xs); white-space: pre-wrap; word-break: break-word; }
 .peek { margin: -4px 0 0; padding: 0 var(--s3); color: var(--ink-3); font-size: var(--t-xs); white-space: pre-wrap; word-break: break-word; max-height: 4.8em; overflow: hidden; }
 .peek:empty, details[open] + .peek { display: none; }
@@ -876,10 +881,18 @@ function renderTabs() {
 }
 const opt = (v, label, cur) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(label)}</option>`;
 const perSource = (v = 10) => `<label class="lbl">Per source <input class="ctl num" id="limit" type="number" min="1" max="50" value="${v}"></label>`;
+const MEDIA_ORDER = ["books", "movies", "tv", "anime", "games", "software", "music", "audiobooks", "comics", "manga",
+  "magazines", "podcasts", "subtitles", "torrents", "hentai"];
+const MEDIA_LABEL = { all: "Everything", books: "Ebooks", movies: "Films", software: "Apps & software" };
 function renderOptions() {
   const t = state.tab, o = [];
   const srcBtn = `<button class="ctl" id="srcBtn" type="button" popovertarget="srcPop">${icon("mark")}<span id="srcLabel"></span>${icon("chev")}</button>`;
-  if (categories().length) {
+  if (t === "media") {
+    const cur = state.category || "all", order = ["all", ...MEDIA_ORDER.filter(c => categories().includes(c)),
+      ...categories().filter(c => c !== "all" && !MEDIA_ORDER.includes(c))];
+    o.push(`<div class="seg cats" role="group" aria-label="Category">${order.map(c =>
+      `<button type="button" data-cat="${esc(c)}" aria-pressed="${c === cur}">${esc(MEDIA_LABEL[c] || pretty(c))}</button>`).join("")}</div>`);
+  } else if (categories().length) {
     const cur = state.category || (t === "web" ? "general" : "all");
     o.push(`<label><span class="vh">Category</span><select class="ctl" id="cat">${categories().map(c => opt(c, pretty(c), cur)).join("")}</select></label>`);
   }
@@ -978,7 +991,7 @@ async function search(push = true) {
   if (push && location.search !== urlState(q)) history.pushState(null, "", urlState(q));
   document.title = `${q} · web-search`;
   Object.assign(state, { query: q, panels: {}, merged: null, started: performance.now(), finished: 0, error: "", text: null,
-                         coverage: null, hint: null, solo: null, cur: null, seen: new Set(), painted: false, faultsOpen: false });
+                         coverage: null, hint: null, downloads: null, solo: null, cur: null, seen: new Set(), painted: false, faultsOpen: false });
   if (isText()) return runText(q, signal);
   const sel = selected(), all = available(), val = id => $(id)?.value;
   const p = new URLSearchParams({ tab: state.tab, q });
@@ -1026,6 +1039,12 @@ function handle(ev) {
   }
   else if (ev.type === "merged") state.merged = ev;
   else if (ev.type === "hint") state.hint = ev;
+  else if (ev.type === "downloads") state.downloads = ev;
+  else if (ev.type === "start" && state.tab === "media" && ev.category && ev.category !== (state.category || "all")) {
+    state.category = ev.category === "all" ? "" : ev.category;  // the server read "epub", "apk", ... in the query
+    state.pending = new Set(available());
+    renderOptions();
+  }
   else if (ev.type === "done") { state.pending.clear(); state.finished = performance.now(); }
   schedule();
 }
@@ -1157,7 +1176,8 @@ function rowNews(r, i, f) {
 }
 function rowRelease(r, i, f) {
   const q = r.is_cam ? "cam" : r.tier >= 5 ? "hi" : r.tier != null && r.tier <= 2 ? "lo" : "";
-  const label = r.quality_label && r.quality_label !== "unknown" ? r.quality_label : r.resolution || "Unknown quality";
+  const ext = /\b(epub|pdf|mobi|azw3|cbz|cbr|djvu|m4b|mp3|flac|apk)\b/i.exec(r.title || "");  // not a video: name the format
+  const label = r.quality_label && r.quality_label !== "unknown" ? r.quality_label : r.resolution || (ext ? ext[1].toUpperCase() : "Unknown quality");
   const year = r.year && !String(r.info || "").includes(r.year) && !String(r.title || "").includes(r.year) ? r.year : "";
   const meta = [pretty(r.source || r._src || ""), r.info, year, r.date ? fmtDate(r.date) : ""].filter(Boolean);
   const peers = r.seeders != null || r.leechers != null
@@ -1250,9 +1270,7 @@ function render() {
     let html = "";
     if (state.error) html += notice("bad", "alert", `The search didn't run: ${esc(state.error)}`,
       "The server may be restarting. Your query is still in the box.", `<button class="act main" type="button" data-retry>${icon("retry")}<span>Try again</span></button>`);
-    if (state.tab === "web" && state.hint) html += notice("", "download", "Looking for a download?",
-      `Web search doesn't reach torrent indexes or app stores. Media → ${esc(pretty(state.hint.category))} searches them.`,
-      `<button class="act main" type="button" data-hint>${icon("search")}<span>Search Media → ${esc(pretty(state.hint.category))}</span></button>`);
+    if (state.tab === "web" && state.hint) html += downloadsBlock();
     if (state.tab === "news" && state.coverage) html += coverageBlock();
     if (state.solo) html += `<p class="solo">Showing only <b>${esc(pretty(state.solo))}</b><button class="act" type="button" data-solo="">${icon("x")}<span>Show every source</span></button></p>`;
     if (state.view === "sources" && !state.solo) html += `<div class="wide">${bySource()}</div>`;
@@ -1262,6 +1280,22 @@ function render() {
     if (shown.length) state.painted = true;  // the first batch lands quietly; later arrivals are marked
   }
   restoreCursor();
+}
+function downloadsBlock() {  // a web query asking for a file: the media sources' answer, above the web results
+  const h = state.hint, dl = state.downloads, label = MEDIA_LABEL[h.category] || pretty(h.category);
+  const more = `<button class="act" type="button" data-hint>${icon("search")}<span>All results in Media → ${esc(label)}</span></button>`;
+  if (h.category === "all") return notice("", "download", "Looking for a download?",
+    "Web search doesn't reach torrent indexes, book or app sites. Media searches them.", more);
+  let body;
+  if (!dl) body = `<p class="dim dl-wait">Searching the ${esc(label.toLowerCase())} sources…</p>` + skeleton(2);
+  else if (!dl.results.length && !dl.catalog.length)
+    body = `<p class="dim">${dl.error ? `The ${esc(label.toLowerCase())} sources failed: ${esc(dl.error)}` : `Nothing found in the ${esc(label.toLowerCase())} sources.`}</p>`;
+  else body = (dl.catalog.length ? `<div class="cat">${dl.catalog.map(r => catCard(r, shown.push(r) - 1)).join("")}</div>` : "")
+    + dl.results.map(r => { const i = shown.push(r) - 1; return r.magnet || r.tier != null ? rowRelease(r, i, "") : rowItem(r, i, ""); }).join("");
+  const n = dl?.total > dl?.results.length ? ` <span class="dim">top ${dl.results.length} of ${dl.total}</span>` : "";
+  const head = { books: "Ebook", movies: "Film", games: "Game", software: "App and software", tv: "TV" }[h.category] || label;
+  return `<section class="dl-block"><h2 class="sec">${icon("download")}${esc(head)} downloads${n}</h2>${body}<div class="acts">${more}</div></section>`
+    + `<h2 class="sec">Web results</h2>`;
 }
 function plainMerged() {
   const all = mergedList(), list = filtered(all);
@@ -1885,7 +1919,7 @@ function switchTab(tab) {
   $("q").focus();
 }
 document.addEventListener("click", e => {
-  const t = e.target.closest("[data-tab],[data-kind],[data-v],[data-solo],[data-act],[data-try],[data-retry],[data-retry-q],[data-clearfilters],[data-showcam],[data-collapse],[data-reread],[data-cancel],[data-hide],[data-copypath],[data-hint]");
+  const t = e.target.closest("[data-tab],[data-kind],[data-v],[data-solo],[data-act],[data-try],[data-retry],[data-retry-q],[data-clearfilters],[data-showcam],[data-collapse],[data-reread],[data-cancel],[data-hide],[data-copypath],[data-hint],[data-cat]");
   if (!t) {
     const r = e.target.closest("#results [data-i]");
     if (r && !e.target.closest("a, button")) setCursor(r, false);
@@ -1898,6 +1932,11 @@ document.addEventListener("click", e => {
   else if (d.solo !== undefined) { state.solo = d.solo && state.solo !== d.solo ? d.solo : null; render(); }
   else if (d.act) { const r = t.closest("[data-i]"); setCursor(r, false); doAct(d.act, shown[+r.dataset.i], t); }
   else if (d.try) { $("q").value = d.try; search(); }
+  else if (d.cat) {
+    state.category = d.cat === "all" ? "" : d.cat;
+    renderOptions();
+    if (state.started && $("q").value.trim()) search(); else $("q").focus();
+  }
   else if ("hint" in d && state.hint) {  // the same query, in Media under the category it looked like
     const { category, query } = state.hint;
     switchTab("media");
