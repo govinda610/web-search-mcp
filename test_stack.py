@@ -101,6 +101,11 @@ async def unit_tests():
              "best apple product": ""}
     got = {q: media.download_category(q) for q in cases}
     ok("unit: download-looking web queries point to the media category", got == cases, str(got))
+    ok("unit: book searches drop format words and put the exact title first",
+       media.search_terms("the end of everything epub", "books") == "the end of everything"
+       and [r["title"] for r in media.phrase_first([{"title": "Don't Believe Everything You Think ... End of"},
+                                                     {"title": "The End of Everything by Katie Mack EPUB"}],
+                                                    "the end of everything epub", "books")][0].startswith("The End"), "")
     rows = [{"title": t} for t in ("Red Dead Redemption", "EverEdit", "CapCut - Video Editor", "Red Hat Enterprise")]
     kept = [r["title"] for r in media.on_topic(rows, "Red Dead Redemption apk", "software")]
     ok("unit: media drops file words and off-topic store rows",

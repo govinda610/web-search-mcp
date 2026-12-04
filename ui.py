@@ -191,23 +191,37 @@ def register(mcp, env: dict, fetch_page, media_download, book_download) -> None:
         if tab == "knowledge":
             names = [s for s in chosen if s in knowledge.SOURCES] or knowledge.DEFAULT
             jobs += [_run(n, lambda n=n: knowledge.SOURCES[n](query, limit)) for n in names]
+        wanted = media.download_category(query) if tab in ("web", "media") else ""
+        if tab == "web" and wanted not in ("", "all"):
+            async def downloads() -> dict:  # the media sources for what the query asks for, shown above the web results
+                try:
+                    catalog, found, _ = await media.search(query, wanted, 5)
+                except Exception as e:  # noqa: BLE001 - the web results still stand
+                    return {"type": "downloads", "category": wanted, "catalog": [], "results": [], "error": str(e)[:160]}
+                found = media.phrase_first(found, query, wanted)
+                return {"type": "downloads", "category": wanted, "catalog": catalog[:3], "results": found[:8],
+                        "total": len(found)}
+            jobs.append(downloads())
         media_fns = []
         if tab == "media":
             category = category if category in media.SOURCES else "all"
+            every = {f.__name__ for f in media.SOURCES["all"]}  # the page sends every name when none was picked
+            if category == "all" and wanted not in ("", "all") and (not chosen or set(chosen) >= every):
+                category = wanted  # "... epub" under Everything: the book sources, not all 51
             media_fns = [f for f in media.SOURCES[category] if not chosen or f.__name__ in chosen]
             # media._cached records health and caches each source's results for the tools too
             jobs += [_run(f.__name__, lambda f=f: media._cached(f, query, limit, category), record=False)
                      for f in media_fns]
 
         async def events():
-            yield _json({"type": "start", "query": query}) + "\n"
-            if tab == "web" and (wanted := media.download_category(query)):
+            yield _json({"type": "start", "query": query, **({"category": category} if tab == "media" else {})}) + "\n"
+            if tab == "web" and wanted:
                 yield _json({"type": "hint", "tab": "media", "category": wanted, "query": query}) + "\n"
             lists = []
             for done in asyncio.as_completed(jobs):
                 out = await done
                 for ev in out if isinstance(out, list) else [out]:
-                    if media_fns and ev["status"] == "ok":
+                    if media_fns and ev.get("status") == "ok":
                         lists.append((ev["name"] in media.CATALOGS, ev["results"]))
                     yield _json(ev) + "\n"
             if media_fns:
