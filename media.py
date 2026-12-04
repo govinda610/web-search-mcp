@@ -308,6 +308,8 @@ async def nyaa(query: str, limit: int, category: str = "") -> list[dict]:
         r = await http(f"{base}/?page=rss&q={quote(query)}&c={cat}&f=0")
         if "<rss" not in r.text:
             raise RuntimeError("not a Nyaa RSS feed")
+        if "<item>" in r.text and not re.search(r"<nyaa:infoHash>\s*[0-9a-fA-F]{40}", r.text):
+            raise RuntimeError("clone feed without info hashes")  # e.g. nyaa.mom: listings copied, hashes blanked
         return r.text
     xml = await mirrors.call("nyaa", ["https://nyaa.si"], {"prowlarr": "nyaasi"}, attempt)
     out = []
@@ -1405,6 +1407,67 @@ SOURCES = {
 }
 SOURCES["all"] = list(dict.fromkeys(f for fns in SOURCES.values() for f in fns))
 
+_INTENT = [  # (pattern, category): the first match wins, most specific first
+    (r"\bs\d{1,2}\s?e\d{1,3}\b|\bseason \d+ (?:complete|episode)", "tv"),
+    (r"\b(?:epub|mobi|azw3?|djvu)\b", "books"),
+    (r"\b(?:repack|fitgirl|dodi|elamigos|kaoskrew|skidrow|codex|pc game|gog)\b", "games"),
+    (r"\b(?:x?apks?|mod apk|ipa|exe|dmg|msi|iso|crack(?:ed)?|keygen|portable|activator)\b", "software"),
+    (r"\b(?:1080p|720p|2160p|4k|blu-?ray|web-?dl|webrip|x26[45]|hevc|yify|yts)\b", "movies"),
+    (r"\b(?:torrents?|magnet|seeders?)\b", "torrents"),
+    (r"\b(?:free download|download free|download)\b", "all"),
+]
+
+
+_FORMAT_WORDS = r"\b(?:x?apks?|mod apk|free download|download free|for free|download|torrents?|magnet|latest version|full version)\b"
+_CRACK_WORDS = r"\b(?:crack(?:ed)?|keygen|activator|setup|installer)\b"
+_STOP = {"the", "and", "for", "with", "from", "of", "a", "an", "to", "in", "on", "by", "version", "pc", "android", "mod"}
+
+
+def search_terms(query: str, category: str) -> str:
+    """The query as sources should see it: words describing the file rather than naming it ("apk",
+    "torrent", "free download"; "crack"/"setup" for software and games) removed, never down to nothing."""
+    q = re.sub(_FORMAT_WORDS, " ", query, flags=re.I)
+    if category in ("software", "games", "all", "torrents"):
+        q = re.sub(_CRACK_WORDS, " ", q, flags=re.I)
+    q = re.sub(r"\s+", " ", q).strip(" -:|")
+    return q or query
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in re.findall(r"\w+", text.lower()) if (len(w) > 2 or w.isdigit()) and w not in _STOP}
+
+
+def on_topic(rows: list[dict], query: str, category: str) -> list[dict]:
+    """For software, games and torrents: only rows whose title carries the query's significant words
+    (at least two of them, or half, whichever is fewer). Store searches and torrent indexes answer a
+    query they can't match with unrelated popular items; films, shows and books keep alternate titles."""
+    if category not in ("software", "games", "torrents"):
+        return rows
+    want = _words(search_terms(query, category))
+    if not want:
+        return rows
+    need = min(2, max(1, (len(want) + 1) // 2))
+    return [r for r in rows if len(want & _words(r.get("title", ""))) >= need]
+
+
+def flag_subscription_builds(rows: list[dict]) -> list[dict]:
+    """Warn on Netflix Games builds (title "... NETFLIX", package com.netflix.NGP.*): they check for a Netflix
+    membership at launch and stop working once the game leaves Netflix's catalogue."""
+    for r in rows:
+        text = f"{r.get('title', '')} {r.get('url', '')} {r.get('download', '')}"
+        if re.search(r"\bnetflix\b|com\.netflix\.ngp", text, re.I) and "netflix" not in r.get("source", "").lower():
+            r["warnings"] = [*r.get("warnings", []), ("Netflix Games build: needs an active Netflix membership and "
+                                                      "stops working once the game leaves Netflix; prefer the "
+                                                      "standalone store version")]
+    return rows
+
+
+def download_category(query: str) -> str:
+    """The media category a web query is really after ("red dead redemption apk" -> software), or "" when it
+    doesn't look like a download. Web search never reaches torrent indexes or app stores; media_search does."""
+    q = query.lower()
+    return next((category for pattern, category in _INTENT if re.search(pattern, q)), "")
+
 
 EPISODE_RE = re.compile(r"[\s\-_.]*(s\d{1,2}\s?e\d{1,3}|\d{1,2}x\d{1,3}|season\s*\d+\s*episode\s*\d+|episode\s*\d+)\b", re.I)
 
@@ -1419,7 +1482,7 @@ async def _cached(fn, query: str, limit: int, category: str):
         health.record(fn.__name__, True)
         return hit[1]
     try:
-        results = await asyncio.wait_for(fn(query, limit, category), timeout=150)
+        results = await asyncio.wait_for(fn(search_terms(query, category), limit, category), timeout=150)
     except Exception:
         health.record(fn.__name__, False)
         raise
@@ -1577,6 +1640,7 @@ async def search(query: str, category: str = "all", limit: int = 10,
                 row["warnings"] = row.get("warnings", []) + [
                     "unverified game/software torrent — scan it and prefer an official/store download"]
 
+    found, catalog = flag_subscription_builds(on_topic(found, query, category)), on_topic(catalog, query, category)
     # Keep useful page/package/store URLs, but rank them below magnets, seeded rows and files.
     # Only truly empty rows are noise; dedicated metadata sources stay in the catalog section.
     found = [r for r in found
@@ -1797,6 +1861,20 @@ async def _annas_get(url: str, save_to: Path, tries: int = 10):
 MAX_DOWNLOAD_BYTES = 1024**3  # 1 GB; book/comic/paper files are never legitimately larger
 
 
+_BOOK_MAGIC = [(0, b"%PDF", "pdf"), (60, b"BOOKMOBI", "mobi"), (0, b"AT&TFORM", "djvu"), (0, b"Rar!", "cbr"),
+               (0, b"7z\xbc\xaf", "cb7")]
+
+
+def _sniff_ext(head: bytes) -> str:
+    """A book file's extension from its first bytes, for mirrors that send neither a file name nor a
+    content type ("application/octet-stream"). "" when unknown."""
+    if head.startswith(b"PK\x03\x04"):  # zip: an EPUB names its mimetype first; any other zip is a comic
+        return "epub" if b"application/epub+zip" in head[:100] else "cbz"
+    if b"<FictionBook" in head[:1000]:
+        return "fb2"
+    return next((ext for at, magic, ext in _BOOK_MAGIC if head[at:at + len(magic)] == magic), "")
+
+
 def save_download(r, md5: str, save_dir: str) -> str:
     """Save a download under its Content-Disposition name, never outside save_dir and never
     over an existing file. Rejects an HTML response (a login/error page, not the file), a size
@@ -1815,7 +1893,14 @@ def save_download(r, md5: str, save_dir: str) -> str:
     header["content-disposition"] = r.headers.get("content-disposition", "")
     name = Path(header.get_filename() or "").name  # get_filename decodes filename*=UTF-8''...
     if name.strip(". ") == "":
-        name = f"{md5}.{(r.headers.get('content-type', '').split('/')[-1].split(';')[0] or 'bin')}"
+        if streamed:
+            with r.path.open("rb") as f:
+                head = f.read(1024)
+        else:
+            head = r.content[:1024]
+        kind = r.headers.get("content-type", "").split("/")[-1].split(";")[0].strip()
+        ext = _sniff_ext(head) or ("" if kind in ("", "octet-stream", "x-download", "force-download") else kind)
+        name = f"{md5}.{ext or 'bin'}"
     folder = Path(save_dir).expanduser()
     folder.mkdir(parents=True, exist_ok=True)
     path, n = folder / name, 1

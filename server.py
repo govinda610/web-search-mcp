@@ -614,6 +614,9 @@ async def web_search(
         out = "Direct answer: " + " | ".join(_short(a, 300) for a in direct) + "\n\n" + out
     if related := [r for r in extras.get("suggestions", []) if r.strip().lower() not in asked][:6]:
         out += "\nRelated searches: " + " · ".join(related) + "\n"
+    if wanted := next((c for c in map(media.download_category, queries) if c), ""):
+        out += (f"\n(For the file itself use media_search category={wanted}: web search does not reach torrent "
+                "indexes or app stores.)\n")
     if errors:
         out += f"\n(note: {len(errors)} provider call(s) failed or found nothing: " + "; ".join(errors)[:400] + ")"
     return out
