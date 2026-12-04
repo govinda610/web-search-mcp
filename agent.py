@@ -248,7 +248,8 @@ QUERIES = ("Write search queries, don't paste the question: use the real names o
 SAVE = ("Only when the user asks to download or save something, save it: {book} for a book found with an md5 (Anna's Archive, LibGen, "
         "Z-Library; saves to ~/Downloads/books), {media} for a magnet link or a video URL (saves to "
         "~/Downloads/media; a torrent download keeps running in the background). Use the md5 or magnet from the "
-        "earlier results; do not search again for something already found. A reply saying it is still downloading "
+        "earlier results; do not search again for something already found. Z-Library results have a zlib key "
+        "instead of an md5: pass that as md5, exactly as shown. A reply saying it is still downloading "
         "means it is running in the background: tell the user where it will be saved, do not start it again. ")
 ANSWER = ("Read a page when snippets are not enough. Answer with the options you found and the source URLs; say "
           "which one is official when there is one. Never write a URL or number that is not in a tool result.")

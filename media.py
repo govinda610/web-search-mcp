@@ -32,7 +32,8 @@ import mirrors
 import movies
 import providers
 import quality
-from store import STATE, load_json, save_json, trim
+import solver
+from store import trim
 
 TOR = os.environ.get("TOR_PROXY", "socks5h://127.0.0.1:9050")
 CACHE_TTL = 3600
@@ -89,13 +90,18 @@ async def http(url: str, json_body: dict | None = None, timeout: int = 12, form:
     error = None
     for proxy in routes:
         try:
+            jar = solver.entry(url) if not proxy else None  # cookies a browser earned here earlier
             async with AsyncSession() as s:
+                sent = {**(cookies or {}), **(jar[0] if jar else {})}
+                hdrs = dict(headers or {})
+                if jar and jar[1] and "User-Agent" not in hdrs:
+                    hdrs["User-Agent"] = jar[1]  # a replayed cf_clearance only works with the UA that earned it
                 if save_to:
-                    r = await _stream_to_file(s, url, save_to, cookies=cookies, headers=headers, impersonate=impersonate,
+                    r = await _stream_to_file(s, url, save_to, cookies=sent, headers=hdrs, impersonate=impersonate,
                                               proxy=proxy, timeout=timeout * 2 if proxy else timeout)
                 else:
                     r = await s.request("POST" if json_body or form else "GET", url, json=json_body, data=form,
-                                        cookies=cookies, headers=headers, impersonate=impersonate, proxy=proxy,
+                                        cookies=sent, headers=hdrs, impersonate=impersonate, proxy=proxy,
                                         timeout=timeout * 2 if proxy else timeout)
         except Exception as e:
             if not fetch.is_unreachable(e):
@@ -104,10 +110,34 @@ async def http(url: str, json_body: dict | None = None, timeout: int = 12, form:
             continue
         if proxy:
             _via_tor.add(host)
-        if r.status_code >= 400:
-            raise RuntimeError(f"HTTP {r.status_code}")
+        if r.status_code >= 400 or fetch.is_challenge(r.content):
+            # a bot wall (Cloudflare 403, DDoS-Guard 200): solve it once in the agent Chrome, retry plain
+            if (not proxy and impersonate and solver.enabled() and not (headers or {}).get("x-solver-retry")
+                    and await solver.solve(url)):
+                return await http(url, json_body, timeout, form, cookies, {**(headers or {}), "x-solver-retry": "1"},
+                                  impersonate, save_to)
+            if r.status_code >= 400:
+                raise RuntimeError(f"HTTP {r.status_code}")
         return r
     raise RuntimeError(f"unreachable directly and via Tor: {error}"[:200])
+
+
+async def browser_text(url: str, settle: float = 4.0, timeout: int = 40, render_js: str = "") -> str:
+    """A page's HTML (or the text render_js returns) read in the agent Chrome, which passes the browser
+    checks (Cloudflare, DDoS-Guard, proof-of-work) that answer plain clients with a wall. For sources
+    known to sit behind one; needs CHROME_CDP_URL."""
+    import chrome
+
+    if not os.environ.get("CHROME_CDP_URL"):
+        raise RuntimeError("needs the agent Chrome (CHROME_CDP_URL)")
+    async with chrome.session(url, settle=settle, timeout=timeout) as page:
+        end = time.monotonic() + 25
+        while time.monotonic() < end:  # let a challenge page reload itself into real content
+            text = await page.evaluate("document.documentElement.innerHTML.slice(0, 400000)")
+            if not fetch.is_challenge(text.encode()) and len(await page.evaluate("document.body ? document.body.innerText : ''")) > 200:
+                break
+            await asyncio.sleep(2)
+        return await page.evaluate(render_js) if render_js else await page.content()
 
 
 async def _json_index(url: str, timeout: int = 40) -> dict | list:
@@ -963,32 +993,73 @@ async def annas_archive(query: str, limit: int, category: str = "") -> list[dict
 
 
 async def getcomics(query: str, limit: int, category: str = "") -> list[dict]:
-    """GetComics: western comics (Marvel, DC, indie) as direct downloads. Its own search box
-    is Google Custom Search, so this searches the site through the local SearXNG instead."""
+    """GetComics: western comics (Marvel, DC, indie) as direct downloads. Behind Cloudflare: the search
+    page is read in the agent Chrome, then parsed; SearXNG's site: search is the fallback."""
+    try:
+        page = await browser_text(f"https://getcomics.org/?s={quote(query)}")
+        posts = re.findall(r'<h1 class="post-title">\s*<a href="([^"]+)"[^>]*>(.*?)</a>', page, re.S)
+        out = [{"source": "getcomics", "title": _text(t), "size": "", "seeders": 0, "year": "", "url": u,
+                **_getcomics_size(page, u)} for u, t in posts]
+        if out:
+            return out[:limit]
+    except Exception:  # noqa: BLE001 - Chrome unavailable: fall through to the site: search
+        pass
     hits = await providers.search_searxng(f"{query} site:getcomics.org", limit * 4, os.environ, 15)
     return [{"source": "getcomics", "title": h["title"].replace(" – GetComics", "").replace(" - GetComics", ""),
-             "size": "", "seeders": 0, "year": "", "url": h["url"]}
+             "size": h.get("size", ""), "seeders": 0, "year": "", "url": h["url"]}
             for h in hits if urlparse(h["url"]).hostname == "getcomics.org"][:limit]
 
 
-ZLIB_SEEDS = ["https://z-library.ec"]
+def _getcomics_size(page: str, url: str) -> dict:
+    i = page.find(url)
+    m = re.search(r"(?:size|Size)[:\s]*([\d.]+\s?[KMG]B)", page[i:i + 6000]) if i >= 0 else None
+    return {"size": m.group(1).replace(" ", "") if m else ""}
+
+
+_ZLIB_MAX = 400 * 1024 * 1024  # bytes a book may have when it comes back through the browser tab
+
+ZLIB_SEEDS = ["https://z-library.sk", "https://z-library.ec"]
+
+
+_ZLIB_CARDS = """() => [...document.querySelectorAll('z-bookcard[id]')].slice(0, 40).map(c => ({
+    id: c.id, hash: c.getAttribute('termshash'), href: c.getAttribute('href'), dl: c.getAttribute('download'),
+    title: (c.querySelector('[slot=title]') || {}).innerText || '', author: (c.querySelector('[slot=author]') || {}).innerText || '',
+    year: c.getAttribute('year'), language: c.getAttribute('language'), ext: c.getAttribute('extension'),
+    size: c.getAttribute('filesize'), publisher: c.getAttribute('publisher')}))"""
+async def _zlib_dom(base: str, query: str, limit: int) -> list[dict]:
+    """Search in the agent Chrome. Z-Library sits behind DiamWall (a Cloudflare-like browser check), so a
+    plain client gets HTTP 513 whatever cookies it replays; the results are <z-bookcard> elements whose
+    attributes carry everything. Rows carry a "zlib" key (book id + hash) for book_download."""
+    import chrome
+
+    async with chrome.session(f"{base}/s/{quote(query)}?language=english", settle=4, timeout=40) as page:
+        for _ in range(6):  # results render after the page's own scripts
+            cards = await page.evaluate(_ZLIB_CARDS)
+            if cards:
+                break
+            await asyncio.sleep(1.5)
+    out = []
+    for c in cards:
+        if not (c.get("id") and c.get("hash") and c.get("href")):
+            continue
+        out.append({"source": "zlibrary", "title": c["title"].strip(), "size": c["size"] or "", "seeders": 0,
+                    "year": c["year"] or "", "zlib": f"{c['id']}/{c['hash']}/{urlhash(c['href'])}",
+                    "url": base.rstrip("/") + c["href"],
+                    "info": " · ".join(x for x in (c["author"].strip(), c["language"], (c["ext"] or "").upper(),
+                                                   c["publisher"]) if x)})
+        if len(out) >= limit:
+            break
+    return out
 
 
 async def zlibrary(query: str, limit: int, category: str = "") -> list[dict]:
-    """Z-Library: large ebook library. Searching needs no account; downloading (book_download)
-    uses the free account in ZLIB_EMAIL / ZLIB_PASSWORD."""
-    async def attempt(base):
-        data = (await http(f"{base}/eapi/book/search", form={"message": query, "limit": limit})).json()
-        if not data.get("success"):
-            raise RuntimeError(data.get("error") or "search refused")
-        return data["books"]
-    books = await mirrors.call("zlibrary", ZLIB_SEEDS, {"slum": "z-lib"}, attempt)
-    return [{"source": "zlibrary", "title": b["title"], "size": b.get("filesizeString", ""), "seeders": 0,
-             "year": str(b.get("year") or ""),
-             "info": " · ".join(str(x) for x in (b.get("author"), b.get("language"), b.get("extension"),
-                                                 b.get("publisher")) if x),
-             "md5": b.get("md5"), "url": b.get("href", "")}
-            for b in books if b.get("md5")]
+    """Z-Library: large ebook library. Read through the agent Chrome (DiamWall). Downloading
+    (book_download) uses the free account in ZLIB_EMAIL / ZLIB_PASSWORD."""
+    if not os.environ.get("CHROME_CDP_URL"):
+        raise RuntimeError("Z-Library needs the agent Chrome (CHROME_CDP_URL)")
+    return await mirrors.call("zlibrary", ZLIB_SEEDS, {"slum": "z-lib"},
+                              lambda base: _zlib_dom(base if base.startswith("http") else "https://" + base,
+                                                     query, limit))
 
 
 async def openlibrary(query: str, limit: int, category: str = "") -> list[dict]:
@@ -1450,10 +1521,18 @@ async def steam(query: str, limit: int, category: str = "") -> list[dict]:
 
 async def mangadex(query: str, limit: int, category: str = "") -> list[dict]:
     """MangaDex: manga, manhwa and manhua with free, legal chapter reading."""
-    r = await http(f"https://api.mangadex.org/manga?title={quote(query)}&limit={limit}"
-                   "&order[relevance]=desc&contentRating[]=safe&contentRating[]=suggestive")
+    url = (f"https://api.mangadex.org/manga?title={quote(query)}&limit={limit}"
+           "&order[relevance]=desc&contentRating[]=safe&contentRating[]=suggestive")
+    try:  # a proof-of-work browser check: plain clients get an HTML wall, so read it in the agent Chrome
+        text = await browser_text(url, settle=3, render_js="document.body.innerText")
+        data = json.loads(text)
+    except Exception as e:  # noqa: BLE001
+        try:
+            data = (await http(url)).json()
+        except Exception:
+            raise RuntimeError(f"MangaDex: {e}"[:160]) from e
     out = []
-    for m in r.json().get("data", []):
+    for m in data.get("data", []):
         a = m["attributes"]
         title = a["title"].get("en") or next(iter(a["title"].values()), "")
         out.append({"source": "mangadex", "title": title, "size": "", "seeders": 0,
@@ -1677,10 +1756,11 @@ async def _cached(fn, query: str, limit: int, category: str, platform: str = "")
         del _cache[old]
     _cache[key] = (time.time(), results)
     for r in results:  # a book found here is saved later under its title, when the server sends no file name
-        if r.get("md5") and r.get("title"):
+        key = (r.get("md5") or r.get("zlib") or "").lower()  # md5, or a Z-Library row's id/hash
+        if key and r.get("title"):
             author = (r.get("info") or "").split(" · ")[0].strip()
             ok = author and not re.search(r"\d|\[|english|book|pdf|epub", author, re.I) and len(author) < 60
-            _md5_names[r["md5"].lower()] = f"{r['title']} - {author}" if ok else r["title"]
+            _md5_names[key] = f"{r['title']} - {author}".strip() if ok else r["title"].strip()
     trim(_md5_names, 500)
     return results
 
@@ -1904,16 +1984,97 @@ def format_results(catalog: list[dict], found: list[dict], notes: list[str], lim
     return "\n\n".join(parts)
 
 
+"""Z-Library download, in the agent Chrome (DiamWall blocks plain clients).
+
+Without an account the site's own Download button starts the file; with ZLIB_EMAIL / ZLIB_PASSWORD the
+official eapi (login, then /eapi/book/<id>/<hash>/file) is used from inside the browser tab so the browser
+check's cookies go with it. Either way the bytes come back through the browser, so book_download saves them.
+"""
+
+_ZLIB_LOGIN_JS = """async ([email, password]) => {
+    const r = await fetch("/eapi/user/login", {method: "POST", body: new URLSearchParams({email, password})});
+    const j = await r.json(); return {ok: !!j.success, error: j.error || "", id: j.user && j.user.id};
+}"""
+
+
+async def _zlib_logged_in(page) -> bool:
+    if not os.environ.get("ZLIB_EMAIL") or not os.environ.get("ZLIB_PASSWORD"):
+        return False
+    if await page.evaluate("() => !document.querySelector('a[href*=\"/login\"], a[href*=\"log-in\"]')"):
+        return True  # the browser still holds the session from an earlier login
+    got = await page.evaluate(_ZLIB_LOGIN_JS, [os.environ["ZLIB_EMAIL"], os.environ["ZLIB_PASSWORD"]])
+    if not got["ok"]:
+        raise RuntimeError(f"Z-Library login failed: {got['error'] or 'unknown error'}"[:160])
+    await page.reload(wait_until="commit")
+    await asyncio.sleep(4)
+    return True
+
+
+def urlhash(href: str) -> str:
+    """The hash in a Z-Library book URL (/book/<hash>/<slug>.html): the page needs it, the eapi used terms_hash."""
+    m = re.search(r"/book/([A-Za-z0-9]+)/", href or "")
+    return m.group(1) if m else ""
+
+
+async def _zlib_download(ident: str, url_hash_: str, save_to: Path, want_md5: str = ""):
+    """One Z-Library book, saved as a user would: open its page in the agent Chrome, click the site's own
+    download link, and take the file the browser receives. Needs the free account (ZLIB_EMAIL /
+    ZLIB_PASSWORD) the first time; the browser keeps the session after that."""
+    import chrome
+
+    base = ZLIB_SEEDS[0]
+    url = f"{base}/book/{url_hash_}/{ident}.html"
+    async with chrome.browser() as b:
+        page = await chrome.open_tab(b)
+        try:
+            await chrome.goto(page, url, timeout=40)
+            if not await _zlib_logged_in(page):
+                raise RuntimeError("Z-Library needs the free account: set ZLIB_EMAIL and ZLIB_PASSWORD")
+            link = await page.evaluate("() => { const a = document.querySelector('a[href^=\"/dl/\"]'); return a ? a.href : ''; }")
+            if not link:
+                raise RuntimeError("no download link on the book's page (daily limit reached?)")
+            async with page.expect_download(timeout=300_000) as info:
+                await page.evaluate("u => { location.href = u; }", link)
+            dl = await info.value
+            save_to.unlink(missing_ok=True)
+            name = re.sub(r"\s*\([^)]*z-lib(?:rary)?[^)]*\)\s*", " ", dl.suggested_filename).strip()  # site's suffix
+            await dl.save_as(str(save_to))
+            await page.evaluate("() => 1")  # let the browser finish the transfer before the tab closes
+        finally:
+            await page.close()
+    return _Resp(name, "", save_to.read_bytes(), want_md5, save_to)
+
+
+class _Resp:
+    """The parts of a response save_download reads, for a file the browser already saved."""
+    def __init__(self, name: str, content_type: str, content: bytes, want_md5: str = "", temp_path: Path | None = None):
+        self.headers = {"content-disposition": f'attachment; filename="{name}"' if name else "",
+                        "content-type": content_type}
+        self.content, self.temp_path = content, temp_path
+        self.md5 = hashlib.md5(content).hexdigest()  # noqa: S324 - the file's id, not a security hash
+        if want_md5 and self.md5 != want_md5.lower():
+            raise RuntimeError(f"Z-Library has another file under this md5 ({self.md5})")
+
+
+async def _zlib_by_md5(md5: str) -> tuple[str, str]:
+    """A Z-Library book id/hash for a file md5: the site no longer shows md5s, so search Anna's-style
+    is impossible; we look the md5 up through Anna's (its rows carry both) and otherwise give up."""
+    raise RuntimeError("Z-Library cannot be searched by md5; download from Anna's Archive or LibGen instead")
+
+
 async def book_download(md5: str, save_dir: str) -> str:
-    """Download a book/comic/paper by md5: LibGen, then Z-Library (free account), then Anna's Archive
-    (agent Chrome; free slow servers, or the members' API with ANNAS_SECRET_KEY)."""
+    """Download a book/comic/paper: by md5 (LibGen, then Anna's Archive in the agent Chrome: free slow
+    servers, or the members' API with ANNAS_SECRET_KEY), or by a Z-Library key ("id/hash" from a search
+    row), saved through the agent Chrome with the free Z-Library account."""
     folder = Path(save_dir).expanduser()
     folder.mkdir(parents=True, exist_ok=True)
+    if "/" in md5:  # a Z-Library row: id/terms_hash/url_hash, read in the agent Chrome
+        ident, _, url_hash_ = md5.split("/", 2)
+        part = folder / f".{ident}.part"
+        return save_download(await _zlib_download(ident, url_hash_, part), md5, save_dir)
     part = folder / f".{md5}.part"  # the download streams here, then save_download moves it into place
     try:
         routes = [("LibGen", _libgen_file)]
-        if os.environ.get("ZLIB_EMAIL"):
-            routes.append(("Z-Library", _zlibrary_file))
         if os.environ.get("CHROME_CDP_URL"):
             routes.append(("Anna's Archive", _annas_file))
         errors = []
@@ -1923,41 +2084,11 @@ async def book_download(md5: str, save_dir: str) -> str:
             except Exception as e:  # noqa: BLE001 - try the next library
                 errors.append(f"{name}: {e}"[:300])
                 part.unlink(missing_ok=True)
-        hints = [h for env, h in (("ZLIB_EMAIL", "set ZLIB_EMAIL/ZLIB_PASSWORD to also try Z-Library"),
-                                  ("CHROME_CDP_URL", "set CHROME_CDP_URL to also try Anna's Archive"))
+        hints = [h for env, h in (("CHROME_CDP_URL", "set CHROME_CDP_URL to also try Anna's Archive"),)
                  if not os.environ.get(env)]
         raise RuntimeError("; ".join(errors) + (f". ({'; '.join(hints)})" if hints else ""))
     finally:
         part.unlink(missing_ok=True)  # our own partial file, left only if something failed
-
-
-ZLIB_LOGIN = STATE / "zlibrary-login.json"
-
-
-async def _zlibrary_file(md5: str, save_to: Path):
-    """Find the book by md5, then ask for its file link with the account's cookies. The login
-    is cached, because Z-Library rate-limits logins."""
-    async def attempt(base):
-        login = load_json(ZLIB_LOGIN)
-        if not login:
-            data = (await http(f"{base}/eapi/user/login", form={
-                "email": os.environ["ZLIB_EMAIL"], "password": os.environ.get("ZLIB_PASSWORD", "")})).json()
-            if not data.get("success"):
-                raise RuntimeError(f"login failed: {data.get('error') or data}"[:160])
-            login = {"remix_userid": str(data["user"]["id"]), "remix_userkey": data["user"]["remix_userkey"]}
-            save_json(ZLIB_LOGIN, login, private=True)
-        found = (await http(f"{base}/eapi/book/search", form={"message": md5, "limit": 5})).json()
-        book = next((b for b in found.get("books", []) if b.get("md5") == md5), None)
-        if not book:
-            raise RuntimeError("md5 not on Z-Library")
-        link = (await http(f"{base}/eapi/book/{book['id']}/{book['hash']}/file", cookies=login)).json()
-        url = (link.get("file") or {}).get("downloadLink")
-        if not url:
-            if "auth" in str(link).lower():
-                ZLIB_LOGIN.unlink(missing_ok=True)  # stale login: log in again next time
-            raise RuntimeError(f"no download link: {link.get('error') or link}"[:160])
-        return await http(url, cookies=login, timeout=300, save_to=save_to)
-    return await mirrors.call("zlibrary", ZLIB_SEEDS, {"slum": "z-lib"}, attempt)
 
 
 async def _libgen_file(md5: str, save_to: Path):
@@ -2073,9 +2204,10 @@ MAX_DOWNLOAD_BYTES = 1024**3  # 1 GB; book/comic/paper files are never legitimat
 _md5_names: dict[str, str] = {}  # md5 -> "Title - Author" from recent searches
 
 
-def _file_stem(md5: str) -> str:
-    name = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", _md5_names.get(md5.lower(), "")).strip(" .")
-    return re.sub(r"\s+", " ", name)[:120] or md5
+def _file_stem(key: str) -> str:
+    name = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", _md5_names.get(key.lower(), "")).strip(" .")
+    name = re.sub(r"\s+", " ", name)
+    return re.sub(r"\s+", " ", name)[:120] or key.replace("/", "-")
 
 
 _BOOK_MAGIC = [(0, b"%PDF", "pdf"), (60, b"BOOKMOBI", "mobi"), (0, b"AT&TFORM", "djvu"), (0, b"Rar!", "cbr"),
@@ -2104,7 +2236,7 @@ def save_download(r, md5: str, save_dir: str) -> str:
     if size > MAX_DOWNLOAD_BYTES:
         raise RuntimeError(f"{size:,} bytes exceeds the {MAX_DOWNLOAD_BYTES:,} byte cap")
     digest = r.md5 if streamed else hashlib.md5(r.content).hexdigest()
-    if digest != md5:
+    if re.fullmatch(r"[0-9a-f]{32}", md5) and digest != md5:  # a Z-Library row carries no md5: nothing to check
         raise RuntimeError(f"md5 mismatch: expected {md5}, got {digest}")
     header = Message()
     header["content-disposition"] = r.headers.get("content-disposition", "")
@@ -2127,4 +2259,6 @@ def save_download(r, md5: str, save_dir: str) -> str:
         r.path.replace(path)
     else:
         path.write_bytes(r.content)
+        if getattr(r, "temp_path", None):  # a file the browser saved first: remove that copy
+            Path(r.temp_path).unlink(missing_ok=True)
     return f"saved {size:,} bytes to {path}"

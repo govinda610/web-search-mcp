@@ -27,6 +27,7 @@ from curl_cffi import AsyncSession
 
 import index
 import ocr
+import solver
 import store
 from store import STATE
 
@@ -179,9 +180,16 @@ async def _curl_cffi(url: str, timeout: int, proxy: str | None = None, deadline:
                      impersonate: str | None = "chrome"):
     """Follows redirects by hand (allow_redirects=False) so every hop is SSRF-checked before
     it's requested, not just the URL the caller passed in."""
+    solved = False
     for _ in range(MAX_REDIRECTS + 1):
         await check_url(url)
         kwargs = {"impersonate": impersonate} if impersonate else {"headers": {"User-Agent": PLAIN_UA}}
+        jar = solver.entry(url) if not proxy else None  # a replayed challenge cookie must match the browser's UA
+        if jar:
+            cookies, ua = jar
+            kwargs["cookies"] = cookies
+            if ua:
+                kwargs["headers"] = {**(kwargs.get("headers") or {}), "User-Agent": ua}
         async with AsyncSession() as s, s.stream("GET", url, timeout=_cap(timeout, deadline),
                                                  allow_redirects=False, proxy=proxy, **kwargs) as r:
             if not proxy:  # via a proxy primary_ip is the proxy itself (Tor: 127.0.0.1); the exit resolves the host
@@ -197,7 +205,14 @@ async def _curl_cffi(url: str, timeout: int, proxy: str | None = None, deadline:
                     if r.quit_now:
                         r.quit_now.set()
                     break
-            return r.status_code, r.headers.get("content-type", ""), bytes(body[:MAX_BODY_BYTES])
+            status, ctype, out = r.status_code, r.headers.get("content-type", ""), bytes(body[:MAX_BODY_BYTES])
+            if not solved and not proxy and impersonate and solver.enabled() and (
+                    status in RETRYABLE or is_challenge(out)):
+                # blocked like a bot: pass the challenge once in the agent Chrome, then replay plain
+                solved = True
+                if await solver.solve(url, timeout=min(45, _cap(timeout, deadline) + 10)):
+                    return await _curl_cffi(url, timeout, proxy, deadline, impersonate)
+            return status, ctype, out
     raise FetchError(f"too many redirects (>{MAX_REDIRECTS})")
 
 
@@ -367,6 +382,7 @@ async def _chrome_cdp(url: str, timeout: int, proxy: str | None = None, deadline
     try:
         final_url, html, _ = await chrome.render(url, _cap(timeout, deadline) * 2, 'call again with method="chrome"')
         await check_url(final_url)  # a redirect the tab followed could land on a private address
+        await solver.harvest(final_url)  # the browser just proved itself here: plain requests can reuse that
     except chrome.LoginRequired as e:
         raise LoginWall(str(e)) from e
     except Exception as e:  # Chrome down, no profile to start it: let the next stage try
