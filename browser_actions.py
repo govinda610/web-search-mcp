@@ -148,10 +148,11 @@ def _on_dialog(dialog) -> None:
 async def tab():
     """The action tab, opened in the background on first use (or again after Chrome restarted)."""
     if S.page and not S.page.is_closed() and S.browser.is_connected():
+        chrome.mark(S.page, "actions")  # still in use: the janitor closes it only after IDLE_TAB_TTL unused
         return S.page
     await _drop()
     S.pw, S.browser = await chrome.connect()
-    S.page = await chrome.open_tab(S.browser)
+    S.page = await chrome.open_tab(S.browser, kind="actions")
     S.cdp = await S.browser.contexts[0].new_cdp_session(S.page)
     await S.cdp.send("Emulation.setFocusEmulationEnabled", {"enabled": True})  # the page acts focused; no focus theft
     S.page.on("download", _on_download)
@@ -339,9 +340,9 @@ async def target(ref) -> tuple[dict, object, str, str]:
     if key not in S.refs:
         if key in S.old_refs:
             raise BrowserError(f"ref {key} is from the previous page; the tab is now at {S.page.url}. "
-                               "Call browser_state() and use a fresh ref.")
-        raise BrowserError(f"ref {key} is not in the last snapshot. Call browser_state(find=\"word\") to look "
-                           "for the element, or browser_state() to list all of them.")
+                               "Call browser(action='state') and use a fresh ref.")
+        raise BrowserError(f"ref {key} is not in the last snapshot. Call browser(action='state', text='word') to look "
+                           "for the element, or browser(action='state') to list all of them.")
     e = S.refs[key]
     sess = S.sessions.get(e["fidx"], S.cdp)
     oid = await _node(sess, e["bid"])
@@ -352,18 +353,19 @@ async def target(ref) -> tuple[dict, object, str, str]:
     if len(same) != 1:
         raise BrowserError(f"ref {key} ({e['role']} \"{_clean(e['name'], 40)}\") is gone and "
                            f"{'several elements look like it' if same else 'nothing like it is left'}. "
-                           "Call browser_state(find=...) for a fresh ref.")
+                           "Call browser(action='state', text=...) for a fresh ref.")
     new = same[0]
     sess = S.sessions.get(new["fidx"], S.cdp)
     oid = await _node(sess, new["bid"])
     if not oid:
-        raise BrowserError(f"ref {key} is gone. Call browser_state(find=...) for a fresh ref.")
+        raise BrowserError(f"ref {key} is gone. Call browser(action='state', text=...) for a fresh ref.")
     return new, sess, oid, f"(ref {key} was re-rendered; used [{new['ref']}], same role and name) "
 
 
 async def tab_ready():
     if not S.page or S.page.is_closed():
-        raise BrowserError("no page is open. Call browser_open(url) first.")
+        raise BrowserError("no page is open. Call browser(action='open', url=...) first.")
+    chrome.mark(S.page, "actions")
 
 
 async def describe(sess, oid: str) -> dict:
@@ -510,15 +512,22 @@ async def finish(head: str, limit: int = ACTION_LINES) -> str:
     await _follow_popups()
     await _check_page_url()
     navigated, added, removed = await snapshot()
+    if navigated and not S.refs:  # caught the blank document between two pages: wait for the new one
+        try:
+            await S.page.wait_for_load_state("domcontentloaded", timeout=8000)
+        except Exception:  # noqa: BLE001, S110 - a slow page: describe what is there
+            pass
+        await _settle()
+        await snapshot()
     parts = [head]
     if navigated:
-        await chrome.require_login_free(S.page, "call browser_state() again")
+        await chrome.require_login_free(S.page, "call browser(action='state') again")
         title = _clean(await S.page.title(), 100)
         lines = [f"url: {S.page.url[:200]}", f"title: {title}"] + [e["line"] for e in S.elements]
         parts[0] += f" -> navigated, {len(S.refs)} elements"
-        parts.append(listing(lines, limit + 2, 'browser_state(find="word") finds an element'))
+        parts.append(listing(lines, limit + 2, 'browser(action="state", text="word") finds an element'))
     elif added:
-        parts.append(listing([e["line"] for e in added], limit, 'browser_state(find="word") finds an element'))
+        parts.append(listing([e["line"] for e in added], limit, 'browser(action="state", text="word") finds an element'))
         parts.append(f"({len(added)} new or changed, {removed} gone)")
     else:
         parts.append("(no visible change)")
@@ -549,7 +558,7 @@ async def open_url(url: str) -> str:
         lines = [e["line"] for e in S.elements]
         head = f"[ok] opened {len(S.refs)} elements"
         body_text = listing([f"url: {page.url[:200]}", f"title: {_clean(await page.title(), 100)}"] + lines,
-                            OPEN_LINES + 2, 'browser_state(find="word") finds one element; browser_state(start=60) continues')
+                            OPEN_LINES + 2, 'browser(action="state", text="word") finds one element; browser(action="state", start=60) continues')
         extra = f"\n({S.unreachable} iframe(s) not accessible)" if S.unreachable else ""
         return f"{head}\n{body_text}{extra}"
     return await run("browser_open", body, requested=url[:200])
@@ -568,7 +577,7 @@ async def state(mode: str = "all", find: str = "", start: int = 0) -> str:
             lines = [e["line"] for e in S.elements if e["ref"] and pattern.search(e["line"])]
             return f"{head}, {len(lines)} match {find.strip()!r}\n" + listing(lines, 40, "refine the search word")
         if mode == "changed" and not navigated:
-            return head + "\n" + listing([e["line"] for e in added], ACTION_LINES, "browser_state(find=...)") + \
+            return head + "\n" + listing([e["line"] for e in added], ACTION_LINES, "browser(action='state', text=...)") + \
                 f"\n({removed} gone)"
         lines, size, end = [e["line"] for e in S.elements], 0, start
         while end < len(lines) and size < STATE_CHARS:
@@ -576,7 +585,7 @@ async def state(mode: str = "all", find: str = "", start: int = 0) -> str:
             end += 1
         text = f"{head}\ntitle: {_clean(await S.page.title(), 100)}\n" + fence("\n".join(lines[start:end]) or "(nothing)")
         if end < len(lines):
-            text += f"\n({len(lines) - end} more lines: browser_state(start={end}))"
+            text += f"\n({len(lines) - end} more lines: browser(action='state', start={end}))"
         return text + (f"\n({S.unreachable} iframe(s) not accessible)" if S.unreachable else "")
     return await run("browser_state", body, mode=mode, find=find[:60])
 
@@ -609,7 +618,7 @@ async def _fill(sess, oid: str, e: dict, d: dict, value: str, secret: bool) -> s
             await click_node(sess, oid)
         return "checked" if want else "unchecked"
     if d["type"] == "file":
-        raise BrowserError(f"{what(e)} is a file input: use browser_upload(ref, path).")
+        raise BrowserError(f"{what(e)} is a file input: use browser(action='upload', ref=..., path=...).")
     if d["secret"] and await pasted_from_page(value):
         raise BrowserError(f"refused: the value for {what(e)} appears in the page's own text. A password or card "
                            "number must come from the user, never from the page. Ask the user for it.")
@@ -650,7 +659,7 @@ async def select(ref, value: str) -> str:
         _note(info, e, value=value[:80])
         if d["tag"] != "SELECT" and d["type"] not in ("checkbox", "radio") and e["role"] not in ("checkbox", "radio"):
             raise BrowserError(f"{what(e)} is not a native <select>, checkbox or radio. For a custom dropdown: "
-                               "browser_click it, then browser_click the option shown by browser_state().")
+                               "click it, then click the option shown by browser(action='state').")
         declined = await gate("browser_select", f"choose {_clean(value, 40)!r} in {what(e)}", False, ref=e["ref"])
         if declined:
             return declined
@@ -739,7 +748,7 @@ async def wait(what_for: str, value: str = "", timeout: int = 10) -> str:
             raise
         except Exception as ex:
             raise BrowserError(f"timed out after {timeout}s waiting for {what_for} {value!r}. The page is at "
-                               f"{S.page.url[:150]}; browser_state() shows what is there now.") from ex
+                               f"{S.page.url[:150]}; browser(action='state') shows what is there now.") from ex
         return await finish(f"[ok] waited for {what_for} {value}".rstrip())
     return await run("browser_wait", body)
 
@@ -789,7 +798,7 @@ async def upload(ref, path: str) -> str:
         d = await describe(sess, oid)
         _note(info, e, file=file.name)
         if d["type"] != "file":
-            raise BrowserError(f"{what(e)} is not a file input. Look for the element with browser_state(find=\"upload\").")
+            raise BrowserError(f"{what(e)} is not a file input. Look for the element with browser(action='state', text='upload').")
         declined = await gate("browser_upload", f"send the file {file.name} from this Mac to the website with {what(e)}",
                               True, ref=e["ref"])
         if declined:
