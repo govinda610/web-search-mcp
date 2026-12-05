@@ -2,18 +2,26 @@
 tabs in the background so they don't steal focus, and detect login walls. Read-only: callers
 render and read pages, never post, like or follow."""
 import asyncio
+import fcntl
 import json
 import os
 import random
 import re
+import secrets
 import subprocess
+import tempfile
 import time
-from contextlib import asynccontextmanager
+import weakref
+from contextlib import asynccontextmanager, contextmanager
+from pathlib import Path
 from urllib.parse import urlparse
 
 import httpx
 
+import store
+
 START_WAIT = 15  # seconds to wait for a Chrome we just started to open its debugging port
+CONNECT_TIMEOUT = 30_000  # ms to attach over CDP: a Chrome with many tabs open takes up to ~25 s
 PACE = (2.5, 5.0)  # seconds between page loads on one host: human-like, never a burst
 _last_load: dict[str, float] = {}
 _pace_lock = asyncio.Lock()
@@ -67,6 +75,114 @@ async def ensure_running() -> str:
     raise RuntimeError(f"started Chrome with profile {profile} but port {port} did not open within {START_WAIT}s")
 
 
+# ---- tab bookkeeping. Every tab this server opens is recorded (shared by every process using this Chrome) until
+# it is gone, so a tab left behind by a timeout, a cancelled call or a dropped connection is closed by sweep()
+# instead of piling up and eating memory.
+# One file for every process sharing this Chrome (tests use their own state/ dir, so not under it).
+TABS_FILE = Path(tempfile.gettempdir()) / "web-search-mcp" / "chrome-tabs.json"
+TAB_MAX_AGE = 20 * 60  # a working tab open longer than this is stuck (the longest download waits about 7 min)
+LOGIN_TAB_TTL = 30 * 60  # a login page left open for the user
+IDLE_TAB_TTL = 15 * 60  # the browser tool's tab, unused this long
+BLANK_GRACE = 60  # an untracked blank tab seen this long ago (and still blank) is an orphan
+SWEEP_EVERY = 60
+MAX_TABS = int(os.environ.get("CHROME_MAX_TABS", "6"))  # working tabs one process keeps open at once
+_tab_slots = asyncio.Semaphore(MAX_TABS)
+_tab_ids: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()  # page -> target id
+_blank_seen: dict[str, float] = {}
+_last_sweep = 0.0
+
+
+@contextmanager
+def _tabs_locked():
+    """The shared tab records, read and written under a file lock (tests and scripts share this Chrome)."""
+    TABS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with open(TABS_FILE.with_suffix(".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        records = store.load_json(TABS_FILE)
+        yield records
+        store.save_json(TABS_FILE, records)
+
+
+def _record(target_id: str, kind: str) -> None:
+    with _tabs_locked() as records:
+        records[target_id] = {"pid": os.getpid(), "kind": kind, "touched": time.time()}
+
+
+def mark(page, kind: str) -> None:
+    """Set a tab's kind (login: left open for the user) and restart its clock; also call it on every use of a
+    long-lived tab so the janitor sees it is still in use."""
+    target_id = _tab_ids.get(page)
+    if target_id:
+        try:
+            _record(target_id, kind)
+        except OSError:
+            pass
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+async def sweep(force: bool = False) -> list[str]:
+    """Close the agent Chrome's leftover tabs: ones whose process is gone, stuck working tabs, login pages
+    nobody used, the browser tool's idle tab, and orphaned blank tabs. Never the user's own tabs (they are
+    not recorded), and never the last tab. Returns the URLs closed."""
+    global _last_sweep
+    base = os.environ.get("CHROME_CDP_URL", "").rstrip("/")
+    now = time.time()
+    if not base or (not force and now - _last_sweep < SWEEP_EVERY):
+        return []
+    _last_sweep = now
+    try:
+        async with httpx.AsyncClient(timeout=3) as c:
+            pages = {t["id"]: t for t in (await c.get(f"{base}/json/list")).json() if t.get("type") == "page"}
+    except Exception:  # noqa: BLE001 - Chrome not running: nothing to sweep
+        return []
+    doomed = []
+    with _tabs_locked() as records:
+        for target_id in [t for t in records if t not in pages]:
+            del records[target_id]  # closed already
+        for target_id, r in list(records.items()):
+            limit = {"login": LOGIN_TAB_TTL, "actions": IDLE_TAB_TTL}.get(r.get("kind"), TAB_MAX_AGE)
+            gone = r.get("kind") != "login" and not _pid_alive(int(r.get("pid", 0)))
+            if gone or now - r.get("touched", 0) > limit:
+                doomed.append(target_id)
+                del records[target_id]
+        for target_id, t in pages.items():
+            if target_id in records or target_id in doomed or t.get("url") not in ("about:blank", ""):
+                _blank_seen.pop(target_id, None)
+                continue
+            if now - _blank_seen.setdefault(target_id, now) > BLANK_GRACE:
+                doomed.append(target_id)
+    doomed = doomed[:max(0, len(pages) - 1)]  # a Chrome with no tab at all breaks the next connection
+    closed = []
+    async with httpx.AsyncClient(timeout=3) as c:
+        for target_id in doomed:
+            try:
+                await c.get(f"{base}/json/close/{target_id}")
+                closed.append(pages[target_id].get("url", ""))
+                _blank_seen.pop(target_id, None)
+            except Exception:  # noqa: BLE001, S110 - closed meanwhile
+                pass
+    return closed
+
+
+async def sweep_forever() -> None:
+    """The HTTP server's background janitor."""
+    while True:
+        await asyncio.sleep(SWEEP_EVERY)
+        try:
+            await sweep(force=True)
+        except Exception:  # noqa: BLE001, S110 - a bad sweep must not stop the next one
+            pass
+
+
 async def _ensure_page(url: str) -> None:
     """A Mac Chrome with every window closed keeps running with no browser context, and playwright's
     connect_over_cdp then fails ("Browser context management is not supported"). Give it one blank tab."""
@@ -91,8 +207,9 @@ async def browser():
 
     url = await ensure_running()
     await _ensure_page(url)
+    await sweep()
     async with async_playwright() as p:
-        b = await p.chromium.connect_over_cdp(url, timeout=5000)
+        b = await p.chromium.connect_over_cdp(url, timeout=CONNECT_TIMEOUT)
         try:
             yield b
         finally:
@@ -108,20 +225,29 @@ async def connect():
     await _ensure_page(url)
     p = await async_playwright().start()
     try:
-        return p, await p.chromium.connect_over_cdp(url, timeout=5000)
+        return p, await p.chromium.connect_over_cdp(url, timeout=CONNECT_TIMEOUT)
     except BaseException:
         await p.stop()
         raise
 
 
-async def open_tab(b, url: str = "about:blank"):
+async def open_tab(b, url: str = "about:blank", kind: str = "work"):
     """A new tab opened in the background (context.new_page() raises the window; Target.createTarget
-    with background=true does not)."""
+    with background=true does not), recorded so sweep() closes it if nobody else does."""
     ctx = b.contexts[0]
     session = await b.new_browser_cdp_session()
-    async with ctx.expect_page() as info:
-        await session.send("Target.createTarget", {"url": url, "background": True})
-    return await info.value
+    marker = f"about:blank#wsm-{secrets.token_hex(6)}"  # tells our tab apart from one another caller opens meanwhile
+    async with ctx.expect_page(lambda p: p.url == marker, timeout=30_000) as info:
+        created = await session.send("Target.createTarget", {"url": marker, "background": True})
+        try:
+            _record(created["targetId"], kind)
+        except (OSError, KeyError):
+            pass
+    page = await info.value
+    _tab_ids[page] = created.get("targetId")
+    if url != "about:blank":
+        await page.goto(url, wait_until="commit")
+    return page
 
 
 async def pace(host: str) -> None:
@@ -160,6 +286,7 @@ async def require_login_free(page, retry_hint: str) -> None:
     if waiting:
         await page.close()
         page = waiting[0]
+    mark(page, "login")  # kept open for the user, for LOGIN_TAB_TTL
     try:
         await page.bring_to_front()
     except Exception:  # noqa: BLE001, S110 - a tab that can't be raised is still open
@@ -169,6 +296,11 @@ async def require_login_free(page, retry_hint: str) -> None:
 
 
 async def goto(page, url: str, timeout: int = 20) -> None:
+    """Load url in the tab. Only public addresses: this browser carries the user's logins, so it must never
+    be steered at a service on this machine or network (the same check fetch_page applies)."""
+    import fetch  # here, not at the top: fetch imports this module lazily too
+
+    await fetch.check_url(url)
     await page.goto(url, wait_until="domcontentloaded", timeout=timeout * 1000)
     try:
         await page.wait_for_load_state("networkidle", timeout=5000)
@@ -183,7 +315,7 @@ async def render(url: str, timeout: int = 20, retry_hint: str = "call again", se
     A login wall raises LoginRequired and leaves the tab open; otherwise the tab is closed."""
     host = urlparse(url).hostname or ""
     await pace(host)
-    async with browser() as b:
+    async with _tab_slots, browser() as b:  # at most MAX_TABS working tabs at once
         page = await open_tab(b)
         try:
             await goto(page, url, timeout)
@@ -208,7 +340,7 @@ async def session(url: str, retry_hint: str = "call again", settle: float = 1.5,
     """A background tab loaded at url, login-checked, for callers that drive the DOM themselves.
     The tab closes on exit, except when a login wall was found (it stays open for the user)."""
     await pace(urlparse(url).hostname or "")
-    async with browser() as b:
+    async with _tab_slots, browser() as b:  # at most MAX_TABS working tabs at once
         page = await open_tab(b)
         try:
             await goto(page, url, timeout)
