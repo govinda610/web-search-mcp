@@ -2,6 +2,7 @@
 rates (Frankfurter, ECB data), crypto prices (CoinGecko), weather (Open-Meteo), economic
 indicators (World Bank, FRED), flights (Google Flights, Flightradar24), sports (Cricbuzz, ESPN,
 Jolpica), weather alerts (NWS, IMD, MeteoAlarm), Spotify and Twitch."""
+import asyncio
 import base64
 import datetime
 import html as htmllib
@@ -17,7 +18,7 @@ import httpx
 
 import datasets
 import providers
-from media import http
+from net import http
 
 WEATHER_CODES = {0: "clear", 1: "mainly clear", 2: "partly cloudy", 3: "overcast", 45: "fog", 48: "fog",
                  51: "light drizzle", 53: "drizzle", 55: "heavy drizzle", 61: "light rain", 63: "rain",
@@ -185,12 +186,29 @@ WB_ALIASES = {"us": "united states", "usa": "united states", "america": "united 
 _wb_countries: dict[str, str] | None = None
 
 
+async def _wb_get(url: str, tries: int = 2) -> dict:
+    """The World Bank's API is slow and flaky; a longer timeout and one retry get most calls through."""
+    for attempt in range(tries):
+        try:
+            return (await http(url, timeout=30)).json()
+        except Exception:  # a timeout here is transient
+            if attempt + 1 == tries:
+                raise
+            await asyncio.sleep(1.5)
+
+
 async def _wb_country_codes() -> dict[str, str]:
-    """World Bank's own country/aggregate list, name -> id, fetched once and cached."""
+    """World Bank's own country/aggregate list, name -> id, fetched once and cached. The IMF's
+    country list is the fallback when the World Bank is slow."""
     global _wb_countries
     if _wb_countries is None:
-        data = (await http("https://api.worldbank.org/v2/country?format=json&per_page=400")).json()
-        _wb_countries = {c["name"].lower(): c["id"] for c in data[1]}
+        try:
+            data = await _wb_get("https://api.worldbank.org/v2/country?format=json&per_page=400")
+            _wb_countries = {c["name"].lower(): c["id"] for c in data[1]}
+        except Exception:  # noqa: BLE001 - the IMF publishes the same names and ISO3 codes
+            countries = (await http("https://www.imf.org/external/datamapper/api/v1/countries",
+                                    timeout=30)).json().get("countries", {})
+            _wb_countries = {c["label"].lower(): code for code, c in countries.items()}
     return _wb_countries
 
 
@@ -299,8 +317,9 @@ async def _imf(query: str) -> str:
                          + ", ".join(IMF_INDICATORS) + ".")
     code = IMF_INDICATORS[name]
     iso = countries[country]
-    meta = (await http("https://www.imf.org/external/datamapper/api/v1/indicators")).json()["indicators"][code]
-    values = (await http(f"https://www.imf.org/external/datamapper/api/v1/{code}/{iso}")).json()["values"][code]
+    meta = (await http("https://www.imf.org/external/datamapper/api/v1/indicators", timeout=25)).json()["indicators"][code]
+    values = (await http(f"https://www.imf.org/external/datamapper/api/v1/{code}/{iso}",
+                         timeout=25)).json()["values"][code]
     series = values.get(iso)
     if not series:
         raise ValueError(f"The IMF has no {name} series for {country.title()} ({iso}).")
@@ -397,8 +416,14 @@ async def economy(query: str) -> str:
         country = WB_ALIASES.get(alias)
     if indicator and country:
         code_id = countries[country]
-        data = (await http(f"https://api.worldbank.org/v2/country/{code_id}/indicator/{indicator}"
-                           "?format=json&per_page=20")).json()
+        try:
+            data = await _wb_get(f"https://api.worldbank.org/v2/country/{code_id}/indicator/{indicator}"
+                                  "?format=json&per_page=20")
+        except Exception as e:  # noqa: BLE001 - the IMF's World Economic Outlook has the same series
+            try:
+                return await _imf(query)
+            except Exception:  # noqa: BLE001 - say what went wrong with the World Bank too
+                raise RuntimeError(f"The World Bank's API did not answer ({e}); the IMF's DataMapper neither.") from e
         points = [p for p in data[1] if p.get("value") is not None][:8] if len(data) > 1 else []
         if not points:
             return f"No World Bank data for {country.title()} / {indicator}."

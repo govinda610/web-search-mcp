@@ -110,7 +110,7 @@ def _keys() -> None:
     reg("courtlistener", "keys", "CourtListener token", "Higher rate limit for US case-law search",
         "Free account, then Profile > API token", "https://www.courtlistener.com/profile/api/",
         env_vars=["COURTLISTENER_TOKEN"], check="courtlistener", value=3)
-    reg("zlibrary", "keys", "Z-Library account", "book_download falls back to Z-Library when LibGen fails",
+    reg("zlibrary", "keys", "Z-Library account", "Downloads Z-Library books, comics and manga (book_download)",
         "Free account at z-library; put email and password in .env", "https://z-library.ec/",
         env_vars=["ZLIB_EMAIL", "ZLIB_PASSWORD"], auth="user_session", check="zlibrary", value=6,
         risk=["credentials_in_env_file"])
@@ -183,10 +183,6 @@ def _infra() -> None:
     reg("searxng", "infra", "SearXNG", "Local metasearch: the main engine behind web_search, news and images",
         "docker compose up -d searxng in deploy/; set SEARXNG_URL", "", env_vars=["SEARXNG_URL"], auth="local_service",
         check="searxng", value=10)
-    reg("crawl4ai", "infra", "Crawl4AI", "Renders JavaScript pages for fetch_page and crawl_site",
-        "docker compose up -d crawl4ai in deploy/; set CRAWL4AI_URL (and CRAWL4AI_TOKEN)", "",
-        env_vars=["CRAWL4AI_URL", "CRAWL4AI_TOKEN"], required=["CRAWL4AI_URL"], auth="local_service",
-        check="crawl4ai", value=6)
     reg("tor", "infra", "Tor", "Reaches sites your ISP blocks (media and mirrors fall back to it)",
         "brew install tor && brew services start tor", "", env_vars=["TOR_PROXY"], required=[],
         auth="local_service", check="tor", value=4)
@@ -430,17 +426,19 @@ async def _jackett(s, deep):
 
 
 async def _zlibrary(s, deep):
-    if (STATE / "zlibrary-login.json").exists():
-        return "login cached by the server"
-    if not deep:
-        raise Needs("unknown", "credentials set; run test to try a login (Z-Library rate-limits logins)")
+    """Z-Library is read through the agent Chrome (DiamWall blocks plain clients), so the account is checked
+    there: a logged-in page shows profile links. deep logs in when it is not."""
+    import chrome
     import media
 
-    r = await media.http(f"{media.ZLIB_SEEDS[0]}/eapi/user/login", form={"email": env("ZLIB_EMAIL"), "password": env("ZLIB_PASSWORD")})
-    data = r.json()
-    if not data.get("success"):
-        raise RuntimeError(f"login failed: {data.get('error') or 'rejected'}"[:120])
-    return "login ok"
+    if not os.environ.get("CHROME_CDP_URL"):
+        raise Needs("needs_setup", "Z-Library works through the agent Chrome: set CHROME_CDP_URL")
+    if not deep:
+        raise Needs("unknown", "credentials set; run test to log in through the agent Chrome")
+    async with chrome.session(media.ZLIB_SEEDS[0] + "/", settle=3, timeout=40) as page:
+        if await media._zlib_logged_in(page):
+            return "logged in through the agent Chrome"
+    raise RuntimeError("not logged in")
 
 
 async def _annas(s, deep):
@@ -463,12 +461,6 @@ async def _annas(s, deep):
 
 async def _searxng(s, deep):
     _need_ok(await _call("GET", env("SEARXNG_URL").rstrip("/") + "/"))
-    return "reachable"
-
-
-async def _crawl4ai(s, deep):
-    token = env("CRAWL4AI_TOKEN")
-    _need_ok(await _call("GET", env("CRAWL4AI_URL").rstrip("/") + "/health", headers={"Authorization": f"Bearer {token}"} if token else {}))
     return "reachable"
 
 
@@ -533,7 +525,7 @@ async def _llm_provider(s, deep):
 CHECKS = {"tinyfish": _tinyfish, "brightdata": _brightdata, "github": _github, "stackexchange": _stackexchange, "courtlistener": _courtlistener, "fred": _fred,
           "core": _core, "semanticscholar": _semanticscholar, "openalex": _openalex, "producthunt": _producthunt,
           "amadeus": _amadeus, "spotify": _spotify, "twitch": _twitch, "yelp": _yelp, "prowlarr": _prowlarr,
-          "jackett": _jackett, "zlibrary": _zlibrary, "annas": _annas, "searxng": _searxng, "crawl4ai": _crawl4ai,
+          "jackett": _jackett, "zlibrary": _zlibrary, "annas": _annas, "searxng": _searxng,
           "tor": _tor, "docker": _docker, "bin": _binary, "whisper": _whisper, "chrome": _chrome, "llm": _llm_provider}
 OPTIONAL_KEY_NOTE = "optional: the feature still works without it"
 
@@ -760,5 +752,5 @@ async def _open_login(site: str) -> None:
     host = urlparse(login).hostname.removeprefix("www.")
     async with chrome.browser() as b:
         pages = [p for p in b.contexts[0].pages if host in (urlparse(p.url).hostname or "")]
-        page = pages[0] if pages else await chrome.open_tab(b, login)
+        page = pages[0] if pages else await chrome.open_tab(b, login, kind="login")
         await page.bring_to_front()

@@ -2,7 +2,7 @@
 code, tech discussion, ML papers and models, packages.
 
 Each source is one small async function: query -> list of {source, title, url, snippet, date, info}.
-Requests go through media.http, so they share its politeness (1 request/second/host) and
+Requests go through net.http, so they share its politeness (1 request/second/host) and
 Tor fallback.
 """
 import asyncio
@@ -24,7 +24,7 @@ import index
 import providers
 import sources
 import transcribe
-from media import http
+from net import http
 
 _UA = "web-search-mcp/1.0 (+https://github.com/govinda610/web-search-mcp)"
 
@@ -376,6 +376,11 @@ async def wikidata(query: str, limit: int) -> list[dict]:
 
 # ---------------------------------------------------------------- domain-specific
 
+class SkipSource(Exception):
+    """A source that cannot run without an optional key. It is reported as skipped, not failed:
+    the other sources still answer the query."""
+
+
 async def clinicaltrials(query: str, limit: int) -> list[dict]:
     r = await http(f"https://clinicaltrials.gov/api/v2/studies?query.term={quote(query)}&pageSize={limit}"
                    "&fields=NCTId,BriefTitle,OverallStatus,Phase,StartDate,LeadSponsorName,Condition")
@@ -415,11 +420,12 @@ async def openfda(query: str, limit: int) -> list[dict]:
 
 async def courtlistener(query: str, limit: int) -> list[dict]:
     """US case law search. Needs COURTLISTENER_TOKEN (free account at courtlistener.com): since late 2026
-    the search API refuses anonymous requests."""
+    the search API refuses anonymous requests. Without the key the source is skipped, not failed."""
     headers = {"Accept": "application/json"}  # DRF serves an HTML browsable page for Chrome's default Accept
     token = os.environ.get("COURTLISTENER_TOKEN")
     if not token:
-        raise RuntimeError("needs COURTLISTENER_TOKEN (free at courtlistener.com/sign-in; setup_connect courtlistener)")
+        raise SkipSource("needs a free key (COURTLISTENER_TOKEN, free at courtlistener.com/sign-in; "
+                         "setup_connect courtlistener)")
     headers["Authorization"] = f"Token {token}"
     r = await http(f"https://www.courtlistener.com/api/rest/v4/search/?q={quote(query)}&type=o",
                    headers=headers, timeout=20)
@@ -964,6 +970,8 @@ async def _guarded(name: str, query: str, limit: int):
         return "skipped", wait
     try:
         res = await SOURCES[name](query, limit)
+    except SkipSource as e:
+        return "needs_key", str(e)  # a missing optional key is not a broken source: do not mark it down
     except Exception as e:  # noqa: BLE001 - one bad source shouldn't cancel the others
         health.record(name, False)
         return "error", e
@@ -977,6 +985,9 @@ async def search(query: str, names: list[str], limit: int) -> str:
     for name, (status, payload) in zip(names, runs):
         if status == "skipped":
             notes.append(f"{name}: skipped, retrying in {int(payload // 60) + 1} min")
+            continue
+        if status == "needs_key":
+            notes.append(f"{name}: skipped: {payload}")
             continue
         if status == "error":
             notes.append(f"{name}: failed ({type(payload).__name__}: {payload})"[:160])
