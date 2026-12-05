@@ -2,8 +2,7 @@
 
 Chain: curl_cffi (Chrome TLS fingerprint) -> Camoufox headless (stealth Firefox, solves
 JS/Cloudflare challenges) -> your own Chrome over the DevTools protocol (only if CHROME_CDP_URL
-is set; logged-in sites) -> Crawl4AI (only if CRAWL4AI_URL is set; its Chromium renders JS pages)
--> Camoufox in a visible window (passes DataDome) -> Jina reader
+is set; logged-in sites) -> Camoufox in a visible window (passes DataDome) -> Jina reader
 (only if JINA_API_KEY is set). A site your ISP blocks (the connection itself fails) is retried
 through Tor with the same chain, and remembered as Tor-only. HTML -> markdown via trafilatura,
 PDF -> text via pymupdf (scanned pages, and PNG/JPEG images, -> text via OCR; see ocr.py). Extracted
@@ -93,6 +92,32 @@ class Page(NamedTuple):
     text: str
 
 
+# Phrases of a bot-check or holding page that came back with HTTP 200 (eBay, Newegg, Akamai, PerimeterX, DataDome).
+_WALL_TEXT = re.compile(r"checking your browser|verify(?:ing)? (?:that )?you are (?:a )?human|are you a (?:robot|human)|"
+                        r"\bhuman\?|robot or human|unusual traffic|access denied|pardon our interruption|"
+                        r"enable javascript and cookies|please enable (?:javascript|js)|press (?:&|and) hold|"
+                        r"request unsuccessful|^\W*loading\W*$", re.IGNORECASE | re.MULTILINE)
+_PRICE = re.compile(r"(?:₹|rs\.?|inr|\$|usd|€|£)\s?\d", re.IGNORECASE)
+_SHOP_SEARCH = re.compile(r"[?&](?:q|k|text|keyword|searchterm|search|query|st)=|/search\b|/s\?", re.IGNORECASE)
+
+
+def is_wall_text(text: str) -> bool:
+    """A short page whose text is a bot check or a holding screen, not content."""
+    return len(text) < 1200 and bool(_WALL_TEXT.search(text))
+
+
+def is_shell(url: str, text: str, body: bytes) -> bool:
+    """HTML that only becomes content after JavaScript runs: a script-heavy page with little text, or a
+    store search page whose scripts carry ten times the prices its visible text shows (rendered client-side)."""
+    scripts = body.count(b"<script")
+    if scripts >= 5 and ((len(text) < 1500 and len(body) > 10_000) or (len(text) < 2000 and len(body) > 300_000)):
+        return True
+    if not _SHOP_SEARCH.search(url):
+        return False
+    in_html = len(_PRICE.findall(body[:2_000_000].decode("utf-8", "ignore")))
+    return in_html >= 50 and in_html >= 10 * len(_PRICE.findall(text))
+
+
 def is_challenge(body: bytes) -> bool:
     head = body[:60000].decode("utf-8", errors="ignore").lower()
     return any(m in head for m in CHALLENGE_MARKERS)
@@ -151,6 +176,21 @@ def strip_html(html: str) -> str:
     return re.sub(r"\s+", " ", htmllib.unescape(html)).strip()
 
 
+_BLOCK = re.compile(r"(?i)<(?:/?(?:div|li|p|tr|h[1-6]|section|article|ul|ol|table|header|footer|nav)\b[^>]*|br\s*/?)>")
+
+
+def _listing_text(html: str) -> str:
+    """A listing page's visible text, one block per line, repeated lines (menus, badges) kept once."""
+    html = re.sub(r"(?s)<(script|style|noscript|svg|template)\b.*?</\1>", " ", html)
+    lines, seen = [], set()
+    for line in _BLOCK.sub("\n", html).split("\n"):
+        line = re.sub(r"\s+", " ", htmllib.unescape(re.sub(r"<[^>]+>", " ", line))).strip()
+        if line and (len(line) > 40 or line not in seen):
+            seen.add(line)
+            lines.append(line)
+    return "\n".join(lines)
+
+
 def to_text(url: str, content_type: str, body: bytes) -> str:
     if is_pdf(content_type, body):
         return ocr.pdf_text(body)  # text layer per page; scanned pages OCRed, labelled
@@ -159,7 +199,14 @@ def to_text(url: str, content_type: str, body: bytes) -> str:
     if "html" in content_type or body.lstrip()[:1] == b"<":
         markdown = trafilatura.extract(body, url=url, output_format="markdown",
                                        with_metadata=True, include_comments=False)
-        return markdown or strip_html(body.decode("utf-8", errors="replace"))
+        html = body.decode("utf-8", errors="replace")
+        listing = _listing_text(html)
+        shown = len(_PRICE.findall(listing))
+        if shown >= 10 and shown >= 10 * len(_PRICE.findall(markdown or "")):
+            # a shop or catalogue listing: the article extractor drops product cards as boilerplate
+            front = (markdown or "").split("\n---", 1)[0] + "\n---\n" if (markdown or "").startswith("---") else ""
+            return front + listing
+        return markdown or strip_html(html)
     return body.decode("utf-8", errors="replace")
 
 
@@ -289,11 +336,15 @@ async def _camoufox(url: str, timeout: int, proxy: str | None = None, headless: 
                 await page.wait_for_load_state("networkidle", timeout=5000)
             except Exception:  # noqa: BLE001 - pages with long-polling never go idle; content is fine
                 pass
+            if _SHOP_SEARCH.search(url):  # store listings arrive after load and as you scroll
+                for _ in range(6):
+                    if len(_PRICE.findall(await page.evaluate("document.body ? document.body.innerText : ''"))) >= 3:
+                        break
+                    await page.mouse.wheel(0, 1500)
+                    await page.wait_for_timeout(1000)
             body = (await page.content()).encode()
             if not headless and not is_challenge(body):
-                COOKIES.parent.mkdir(parents=True, exist_ok=True)
-                await page.context.storage_state(path=COOKIES)
-                COOKIES.chmod(0o600)  # logged-in session cookies
+                store.save_json(COOKIES, await page.context.storage_state(), private=True)  # atomic, 0600 from the start
     finally:
         BROWSER_SLOTS.release()
     # A solved challenge still reports its 403/503, so only a hard status (404, 410, ...) is kept;
@@ -319,26 +370,6 @@ async def _jina(url: str, timeout: int, proxy: str | None = None,
     if match:
         raise FetchError(f"jina: {match.group(0)}")
     return r.status_code, "text/markdown", r.content
-
-
-async def _crawl4ai(url: str, timeout: int, proxy: str | None = None, deadline: float | None = None):
-    """Local Crawl4AI container: renders the page in its own Chromium and returns the HTML, so JS
-    sites work for fetch_page and crawl_site. Opt-in: CRAWL4AI_URL (and CRAWL4AI_TOKEN)."""
-    endpoint = os.environ.get("CRAWL4AI_URL")
-    if not endpoint:
-        raise FetchError("CRAWL4AI_URL not set")
-    if proxy:
-        raise FetchError("skipped: Crawl4AI can't be routed through Tor")
-    await check_url(url)
-    headers = {"Authorization": f"Bearer {os.environ.get('CRAWL4AI_TOKEN', '')}"}
-    async with httpx.AsyncClient(timeout=max(_cap(timeout, deadline), 30)) as c:
-        r = await c.post(f"{endpoint.rstrip('/')}/crawl", headers=headers, json={"urls": [url]})
-    r.raise_for_status()
-    result = r.json()["results"][0]
-    if not result["success"]:
-        raise FetchError(f"crawl4ai: {str(result['error_message'])[:150]}")
-    await check_url(result.get("redirected_url") or url)  # a redirect it followed could land on a private address
-    return result["status_code"] or 200, "text/html", result["html"].encode()
 
 
 async def _firecrawl(url: str, timeout: int, proxy: str | None = None, deadline: float | None = None):
@@ -391,13 +422,13 @@ async def _chrome_cdp(url: str, timeout: int, proxy: str | None = None, deadline
 
 
 STAGES = [("curl_cffi", _curl_cffi), ("camoufox", _camoufox), ("chrome_cdp", _chrome_cdp),
-          ("crawl4ai", _crawl4ai), ("camoufox_visible", _camoufox_visible),
+          ("camoufox_visible", _camoufox_visible),
           ("firecrawl", _firecrawl), ("jina", _jina)]
 # method= forces a single stage (or pair) instead of the full escalation chain.
 METHOD_STAGES = {
     "plain": [("curl_cffi", _curl_cffi)],
     "tor": [("curl_cffi", _curl_cffi)],
-    "browser": [("camoufox", _camoufox), ("crawl4ai", _crawl4ai), ("camoufox_visible", _camoufox_visible)],
+    "browser": [("camoufox", _camoufox), ("camoufox_visible", _camoufox_visible)],
     "chrome": [("chrome_cdp", _chrome_cdp)],
 }
 METHODS = ("auto", "plain", "browser", "chrome", "tor", "archive")
@@ -587,9 +618,12 @@ async def _escalate(url: str, timeout: int, proxy: str | None, interactive: bool
         text = await asyncio.to_thread(to_text, url, content_type, body)  # pymupdf/trafilatura/OCR are CPU-bound
         if ocr.is_image(content_type, body) and not text.strip():  # a photo: no browser stage will find text either
             raise FetchError(f"{name}: an image with no readable text ({content_type}, {len(body):,} bytes)")
-        # A JS app shell: lots of HTML, almost no text. The browser stage renders it.
-        if name == "curl_cffi" and len(text) < 300 and (len(body) > 20000 or (len(body) > 2000 and b"<script" in body)):
-            attempts.append(f"{name}: JS shell ({len(body)}B html -> {len(text)} chars text)")
+        if is_wall_text(text):  # a bot check served with HTTP 200: a stealthier stage may pass it
+            attempts.append(f"{name}: blocked (bot check page)")
+            continue
+        # A JS app shell: lots of HTML, little or no content text. The browser stage renders it.
+        if name == "curl_cffi" and is_shell(url, text, body):
+            attempts.append(f"{name}: JS shell ({len(body):,}B html -> {len(text):,} chars text)")
             continue
         if not text.strip():
             attempts.append(f"{name}: empty")
@@ -657,7 +691,7 @@ def cache_put(url: str, text: str, indexed: bool = True) -> None:
     if now - _last_prune > CACHE_PRUNE_INTERVAL:
         _prune_cache(now)
         _last_prune = now
-    _cache_file(url).write_text(text)
+    store.write_text_atomic(_cache_file(url), text)
     if indexed:
         index.add_page(url, text)
 

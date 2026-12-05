@@ -10,7 +10,7 @@ import asyncio
 import re
 import time
 
-from media import http
+from net import http
 from store import STATE, load_json, save_json
 
 SNAPSHOT = STATE / "discovery.json"
