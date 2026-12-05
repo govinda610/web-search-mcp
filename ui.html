@@ -184,6 +184,9 @@ main { padding-bottom: 120px; transition: padding-right .25s var(--ease); }
 .filter { position: relative; display: inline-flex; align-items: center; }
 .filter .i { position: absolute; left: 10px; width: 14px; height: 14px; color: var(--ink-3); pointer-events: none; }
 .filter input { padding-left: 30px; width: 200px; }
+#filterPanel { display: contents; }  /* one box with the filter, media filters and sort: the box is what narrow screens fold away */
+#filterBtn { display: none; }
+#filterBtn[aria-expanded="true"] .chev { transform: rotate(180deg); }
 .tools .end { margin-left: auto; }
 .mf { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
 .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--s3); margin-top: 6px; }
@@ -292,6 +295,7 @@ h2.sec .dim { font-weight: 400; font-size: var(--t-sm); }
 .notice p + p { margin-top: 4px; color: var(--ink-2); font-size: var(--t-sm); }
 .notice .acts { margin-top: 8px; }
 .notice .act { color: var(--ink-2); }
+.notice .acts .prog { flex: 1 1 100%; height: 6px; margin: 6px 0 2px 8px; }
 .solo { display: flex; align-items: center; gap: var(--s2); margin: var(--s2) 0 0; font-size: var(--t-sm); color: var(--ink-2); }
 .skel { padding: 16px 0 12px; }
 .skel i { display: block; height: 10px; border-radius: var(--r-pill); background: var(--panel); margin-bottom: 10px; width: var(--w, 60%);
@@ -404,6 +408,11 @@ body.reading .tray { right: calc(min(620px, 100vw) + var(--s4)); }
 .post:first-of-type { border-top: 0; padding-top: 0; }
 .post .meta { margin: 0 0 6px; }
 .post p { color: var(--ink); }
+.post .pt { margin: 0 0 2px; font-size: var(--t-lg); font-weight: 560; line-height: 1.35; overflow-wrap: anywhere; }
+.post .pt a { text-decoration: none; }
+.post .pt a:hover { text-decoration: underline; text-decoration-color: var(--ink-3); }
+.post .pu { margin: 0; font: var(--t-xs)/1.5 var(--mono); color: var(--ink-3); overflow-wrap: anywhere; }
+.post .pm { margin: 2px 0 0; font-size: var(--t-sm); color: var(--ink-3); }
 .chart { display: flex; align-items: flex-end; gap: 3px; height: 96px; margin: var(--s3) 0 var(--s1); }
 .chart i { flex: 1; min-width: 4px; height: calc(var(--v) * 100%); min-height: 2px; border-radius: var(--r-bar) var(--r-bar) 0 0; background: var(--ink-3); }
 .chart i:hover { background: var(--ink); }
@@ -418,9 +427,9 @@ body.reading .tray { right: calc(min(620px, 100vw) + var(--s4)); }
              color: var(--ink-2); font-size: var(--t-sm); text-decoration: none; white-space: nowrap; }
 .acct-chip:hover, .acct-chip[aria-current="page"] { background: var(--raise); color: var(--ink); }
 .acct-chip .i { width: 18px; height: 18px; }
-.acct-chip .led { background: var(--warn); }
-.acct-chip.clear .led { background: var(--ok); }
-.acct-chip.idle .led { display: none; }
+.count { min-width: 16px; height: 16px; padding: 0 4px; border-radius: var(--r-pill); background: var(--raise); color: var(--ink-2);
+         font: 600 10px/16px var(--font); text-align: center; font-variant-numeric: tabular-nums; }
+.count.warn { background: var(--warn-soft); color: var(--warn); }
 body[data-mode="accounts"] .ask, body[data-mode="accounts"] .opts, body[data-mode="accounts"] .strip,
 body[data-mode="accounts"] #main, body[data-mode="accounts"] #tools { display: none; }
 body[data-mode="accounts"] .tab[aria-selected="true"]::after { display: none; }
@@ -443,7 +452,6 @@ body[data-mode="accounts"] .tab[aria-selected="true"] { color: var(--ink-3); }
 .abtn.go:disabled { filter: none; border-color: var(--accent); background: var(--accent); }
 .spin .i { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
-.acct-chip .cnt { display: none; }
 .acct-head h1:focus { outline: none; }
 .next { display: flex; align-items: center; gap: var(--s4); max-width: 800px; margin: var(--s4) 0 0; padding: var(--s4) var(--s5);
         border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--panel); }
@@ -498,10 +506,10 @@ body[data-mode="accounts"] .tab[aria-selected="true"] { color: var(--ink-3); }
   .next { flex-direction: column; align-items: stretch; padding: var(--s4); }
   .next .abtn { align-self: flex-start; }
   .acct-chip .full { display: none; }
+  .acct-chip { padding: 0 var(--s2); }
   .ar-t { grid-template-columns: 7px 1fr 16px; }
   .ar-t .st { grid-column: 2; grid-row: 2; }
   .ar-t .tx { grid-column: 2; grid-row: 1; }
-  .acct-chip .cnt { display: inline; }
   .ar-t .i { grid-column: 3; grid-row: 1; }
   .abtn { height: 36px; }
   .kf input { height: 36px; width: 100%; }
@@ -520,9 +528,11 @@ body[data-mode="accounts"] .tab[aria-selected="true"] { color: var(--ink-3); }
   .sum { width: 100%; }
   .channels { order: 3; width: 100%; flex: none; }
   .faultlist { grid-template-columns: 1fr; }
+  #filterBtn { display: inline-flex; margin-left: auto; }
+  #filterPanel { display: none; flex: 1 1 100%; flex-wrap: wrap; align-items: center; gap: var(--s2); padding-top: var(--s2); }
+  body.filters-open #filterPanel { display: flex; }
+  .filter { flex: 1 1 100%; }
   .filter input { width: 100%; }
-  .filter { flex: 1 1 100%; order: 3; }
-  .mf { order: 4; }
   .cat { grid-auto-flow: column; grid-auto-columns: 82%; grid-template-columns: none; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; }
   .cat > * { scroll-snap-align: start; }
   .foot .acts { margin: 2px 0 0 -8px; flex-basis: 100%; }
@@ -677,7 +687,7 @@ body.reading .agent-cols { grid-template-columns: minmax(0, 1fr); }
       <div class="mark"><svg class="i"><use href="#i-mark"/></svg><span>web-search</span></div>
       <nav class="tabs" id="tabs" role="tablist" aria-label="What to search"></nav>
       <div class="topend">
-        <a class="acct-chip" id="acctBtn" href="?view=accounts" aria-label="Accounts and keys"><svg class="i" aria-hidden="true"><use href="#i-user"/></svg><span class="led" aria-hidden="true"></span><span class="full">Accounts</span><span class="cnt"></span></a>
+        <a class="acct-chip" id="acctBtn" href="?view=accounts" aria-label="Accounts and keys"><svg class="i" aria-hidden="true"><use href="#i-user"/></svg><span class="full">Accounts</span><span class="count warn" id="acctCount" hidden></span></a>
         <button class="icon-btn" id="trayBtn" type="button" aria-label="Downloads" aria-expanded="false" aria-controls="tray">
           <svg class="i"><use href="#i-download"/></svg><span class="badge" id="trayCount" hidden></span></button>
         <button class="icon-btn" type="button" popovertarget="keys" aria-label="Keyboard shortcuts">
@@ -712,10 +722,12 @@ body.reading .agent-cols { grid-template-columns: minmax(0, 1fr); }
         <button type="button" data-v="merged" aria-pressed="true">Merged</button>
         <button type="button" data-v="sources" aria-pressed="false">By source</button>
       </div>
+      <button class="ctl" id="filterBtn" type="button" aria-expanded="false" aria-controls="filterPanel">Filters<span class="count" id="filterCount" hidden></span><svg class="i chev" aria-hidden="true"><use href="#i-chev"/></svg></button>
+      <div id="filterPanel">
       <label class="filter"><svg class="i"><use href="#i-filter"/></svg><span class="vh">Filter results</span>
         <input class="ctl" id="filter" type="search" placeholder="Filter these results"></label>
       <span id="mediaFilters" class="mf" hidden>
-        <label><span class="vh">Platform</span><select class="ctl" id="platform">
+        <label data-for=",games,software,torrents"><span class="vh">Platform</span><select class="ctl" id="platform">
           <option value="">Any system</option><option value="windows">Windows</option><option value="mac">Mac</option>
           <option value="linux">Linux</option><option value="android">Android</option><option value="ios">iPhone / iPad</option>
           <option value="playstation">PlayStation</option><option value="xbox">Xbox</option><option value="switch">Switch</option></select></label>
@@ -729,15 +741,16 @@ body.reading .agent-cols { grid-template-columns: minmax(0, 1fr); }
         <label class="lbl">Size <input class="ctl num" id="minMb" type="number" min="0" placeholder="min" style="width:64px">
           – <input class="ctl num" id="maxMb" type="number" min="0" placeholder="max" style="width:64px"> MB</label>
         <label class="lbl">Min seeders <input class="ctl num" id="minSeed" type="number" min="0" value="0" style="width:60px"></label>
-        <label class="lbl"><span class="vh">Resolution</span><select class="ctl" id="res">
+        <label class="lbl" data-for=",movies,tv,anime,torrents,hentai"><span class="vh">Resolution</span><select class="ctl" id="res">
           <option value="">Any resolution</option><option value="2160">2160p</option><option value="1080">1080p</option>
           <option value="720">720p</option><option value="480">480p</option></select></label>
-        <label class="check"><input type="checkbox" id="hideCam" checked> Hide cinema recordings</label>
+        <label class="check" data-for=",movies,tv,anime,torrents"><input type="checkbox" id="hideCam" checked> Hide cinema recordings</label>
         <label class="check"><input type="checkbox" id="hideFlagged"> Hide flagged</label>
       </span>
       <label class="lbl end">Sort <select class="ctl" id="sort"><option value="">Best first</option>
         <option value="seeders">Most seeders</option><option value="size">Largest</option>
         <option value="date">Newest</option><option value="title">Title</option></select></label>
+      </div>
     </div>
     <div class="results" id="results"></div>
   </div>
@@ -794,6 +807,7 @@ body.reading .agent-cols { grid-template-columns: minmax(0, 1fr); }
     <dt><kbd>c</kbd></dt><dd>Copy magnet or link</dd>
     <dt><kbd>s</kbd></dt><dd>Choose sources</dd>
     <dt><kbd>Esc</kbd></dt><dd>Close the reader, tray or menu</dd>
+    <dt><kbd>?</kbd></dt><dd>Show these keys</dd>
   </dl>
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -838,20 +852,20 @@ const pretty = n => NAMES[n] || NAMES[String(n).replace(/-/g, "_")] || String(n)
 Object.assign(NAMES, { sec_filings: "SEC filings", weather_alerts: "Weather alerts", tv: "TV", all: "Everything", "social media": "Social media", it: "IT" });
 // tabs whose `needs` key is missing from /ui/api/sources stay hidden, so an older server still works
 const TABS = {
-  web: { label: "Web", blurb: "Every SearXNG engine answers on its own channel; the merged list keeps SearXNG's order.",
+  web: { label: "Web", blurb: "Many search engines at once, in one list. Each result shows which engine found it; open it in a new tab or read it here without the clutter.",
          examples: ["rust async runtime", "site:docs.python.org asyncio timeout", "e-ink tablet review"] },
-  news: { label: "News", needs: "news", blurb: "SearXNG's news engines and Google News, kept inside the window you pick. Add the coverage trend to see when a story peaked.",
-          examples: ["openai", "monsoon forecast", "chip export rules"] },
-  papers: { label: "Papers", blurb: "arXiv, OpenAlex, Crossref, bioRxiv and SearXNG's science engines, merged and de-duplicated by title.",
+  news: { label: "News", needs: "news", blurb: "The last day, week, month or year of coverage, from several news engines and Google News. Tick Coverage trend to see when a story peaked.",
+          examples: ["monsoon forecast", "chip export rules", "AI regulation"] },
+  papers: { label: "Papers", blurb: "By topic, title or author, across arXiv, PubMed, OpenAlex and more. Duplicates are removed, and the PDF opens in the reader here.",
             examples: ["sparse autoencoders interpretability", "retrieval augmented generation survey", "protein language models"] },
-  knowledge: { label: "Knowledge", blurb: "Sites search engines index poorly, asked through their own APIs: Wikipedia, Hacker News, Stack Overflow, GitHub and more.",
+  knowledge: { label: "Knowledge", blurb: "Wikipedia, Stack Overflow, GitHub, Hacker News and more, asked directly. Good for code, maths and machine-learning questions.",
                examples: ["tokio", "sqlite wal mode", "llama.cpp"] },
-  media: { label: "Media", blurb: "Films, TV, books, anime, games and more. Releases are graded, cinema recordings and fakes are flagged, near-duplicates are shown once.",
+  media: { label: "Media", blurb: "Find a film, show, book, game or app to download. The best-quality copies come first; camera recordings and fakes are flagged.",
            examples: ["dune", "the expanse", "project hail mary"] },
   social: { label: "Social", needs: "social", text: true, blurb: "Read a public post, profile or subreddit without logging in.",
-            examples: ["r/rust", "@jay.bsky.team", "https://bsky.app/profile/bsky.app"] },
-  live: { label: "Live", needs: "live", text: true, blurb: "Current numbers from keyless public APIs.",
-          examples: { stock: ["AAPL", "RELIANCE.NS", "nifty 50"], currency: ["USD INR", "100 EUR to USD"], crypto: ["bitcoin", "ETH"],
+            examples: ["r/rust", "@jay.bsky.team", "https://www.instagram.com/nasa/"] },
+  live: { label: "Live", needs: "live", text: true, blurb: "Share prices, exchange rates, weather, flights, sports scores and more, answered on the spot.",
+          examples: { stock: ["AAPL", "RELIANCE.NS", "nifty 50"], currency: ["USD INR", "100 EUR to USD"], crypto: ["bitcoin", "ethereum"],
                       weather: ["Bengaluru", "Berlin"], economy: ["India GDP growth", "US inflation", "fred fed funds rate"],
                       places: ["cafe near Koramangala, Bangalore"], sec_filings: ["AAPL 10-K", "tesla 8-K"], flights: ["BLR to DEL next friday", "AI101 status"],
                       sports: ["IPL", "premier league table"], weather_alerts: ["Mumbai"],
@@ -895,6 +909,11 @@ const PLACEHOLDER = { web: "Search the web", news: "Search the news", papers: "T
 function renderTabs() {
   $("tabs").innerHTML = Object.entries(TABS).filter(([k]) => tabOn(k)).map(([k, t]) =>
     `<button class="tab" role="tab" type="button" data-tab="${k}" aria-selected="${k === (document.body.dataset.mode === "agent" ? "agent" : state.tab)}">${t.label}</button>`).join("");
+  const on = $("tabs").querySelector('[aria-selected="true"]'), strip = $("tabs");  // a phone shows two or three tabs: keep the chosen one in view
+  if (on && strip.scrollWidth > strip.clientWidth) {
+    const r = on.getBoundingClientRect(), box = strip.getBoundingClientRect();
+    strip.scrollLeft += r.left - box.left - (strip.clientWidth - r.width) / 2;
+  }
 }
 const opt = (v, label, cur) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(label)}</option>`;
 const perSource = (v = 10) => `<label class="lbl">Per source <input class="ctl num" id="limit" type="number" min="1" max="50" value="${v}"></label>`;
@@ -931,6 +950,8 @@ function renderOptions() {
       `<button type="button" data-kind="${esc(k)}" aria-pressed="${k === state.kind}">${esc(pretty(k))}</button>`).join("")}</div>`);
   }
   $("options").innerHTML = o.join("");
+  const on = $("options").querySelector('[aria-pressed="true"]'), row = $("options");  // a phone shows a few: keep the chosen one in view
+  if (on && row.scrollWidth > row.clientWidth) row.scrollLeft += on.getBoundingClientRect().left - row.getBoundingClientRect().left - (row.clientWidth - on.offsetWidth) / 2;
   $("q").placeholder = t === "live" ? `e.g. ${(TABS.live.examples[state.kind] || [""])[0]}` : PLACEHOLDER[t];
   renderSrcLabel();
 }
@@ -1006,6 +1027,8 @@ async function search(push = true) {
   run = new AbortController();
   const signal = run.signal;
   remember(q);
+  $("q").blur();  // the box lets go, so j / k / r / d work on the results at once (/ comes back); on a phone the keyboard closes
+  if (push) window.scrollTo(0, 0);
   if (push && location.search !== urlState(q)) history.pushState(null, "", urlState(q));
   document.title = `${q} · web-search`;
   Object.assign(state, { query: q, panels: {}, merged: null, started: performance.now(), finished: 0, error: "", text: null,
@@ -1095,7 +1118,7 @@ async function loadCoverage(q, recency, signal) {
 // ---------- lists: filter, sort, merge (no new search) ----------
 const sizeBytes = s => { const m = /([\d.]+)\s*([KMGT]?i?B)/i.exec(s || ""); if (!m) return 0;
   return +m[1] * 1024 ** ("BKMGT".indexOf(m[2][0].toUpperCase())); };
-const keyOf = r => r.hash || r.md5 || (r.url || r.magnet || "").replace(/^https?:\/\/(www\.)?/, "").replace(/[/#]+$/, "").toLowerCase() || r.title;
+const keyOf = r => r.hash || r.md5 || r.zlib || (r.url || r.magnet || "").replace(/^https?:\/\/(www\.)?/, "").replace(/[/#]+$/, "").toLowerCase() || r.title;
 function filtered(list) {
   const f = $("filter").value.toLowerCase().trim(), media = state.tab === "media";
   const minSeed = +$("minSeed").value || 0, res = $("res").value;
@@ -1152,14 +1175,14 @@ function actions(r) {
   const b = (act, ic, label, key = "", main = false) => `<button class="act${main ? " main" : ""}" type="button" data-act="${act}">` +
     `${icon(ic)}<span>${label}</span>${key ? `<kbd>${key}</kbd>` : ""}</button>`;
   if (r.magnet) a.push(b("copy", "magnet", "Copy magnet", "c", true), b("dl", "download", "Download", "d"));
-  if (r.md5) a.push(b("book", "download", "Download book", "d", true));
+  if (r.md5 || r.zlib) a.push(b("book", "download", "Download book", "d", true));  // a Z-Library row carries "id/hash/hash" in zlib
   if (pdf) a.push(b("readpdf", "file", "Read PDF", "r"));
   if (web) a.push(b("read", "read", "Read", pdf ? "" : "r"));
   if (state.tab === "web" && ["videos", "music"].includes(state.category) && web)
     a.push(b("mp4", "download", "Save video", "d"), b("mp3", "download", "Save audio"));
   if (safeUrl(r.download) && !/^magnet:/.test(r.download))
     a.push(`<a class="act" href="${esc(r.download)}" target="_blank" rel="noopener noreferrer">${icon("external")}<span>Download page</span></a>`);
-  if (web && !r.magnet) a.push(b("copylink", "copy", "Copy link", r.md5 ? "" : "c"));
+  if (web && !r.magnet) a.push(b("copylink", "copy", "Copy link", r.md5 || r.zlib ? "" : "c"));
   return a.length ? `<div class="acts">${a.join("")}</div>` : "";
 }
 function rowWeb(r, i, f) {
@@ -1260,7 +1283,7 @@ function renderStrip() {
   const quiet = panels.filter(p => !p.results.length && !failed(p)), total = ok.reduce((s, p) => s + p.results.length, 0);
   const max = Math.max(1, ...ok.map(p => p.results.length)), asked = panels.length + state.pending.size;
   $("sum").innerHTML = state.pending.size
-    ? `Searching · <b>${panels.length}</b> of ${asked} in${total ? ` · <b>${fmtN(total)}</b> results` : ""}`
+    ? `Searching · <b>${panels.length}</b> of ${asked} answered${total ? ` · <b>${fmtN(total)}</b> results` : ""}`
     : `<b>${panels.length - bad.length}</b> of ${asked} sources answered · <b>${fmtN(total)}</b> results · ${secs(state.finished - state.started)}`;
   $("channels").innerHTML = [
     ...ok.sort((a, b) => b.results.length - a.results.length).map(p => chan(p.name, "", p.results.length, p.ms, p.results.length / max)),
@@ -1282,12 +1305,27 @@ const skeleton = n => `<div class="measure" aria-hidden="true">${'<div class="sk
 const notice = (kind, ic, title, sub = "", acts = "") => `<div class="notice ${kind}" role="${kind === "bad" ? "alert" : "status"}">${icon(ic)}` +
   `<div><p>${title}</p>${sub ? `<p>${sub}</p>` : ""}${acts ? `<div class="acts">${acts}</div>` : ""}</div></div>`;
 const clearBtn = `<button class="act" type="button" data-clearfilters>${icon("x")}<span>Clear filters</span></button>`;
+function renderFilterBtn() {  // the Filters button of narrow screens carries how many settings are off their defaults
+  const v = id => $(id).value, media = state.tab === "media";
+  const n = [v("filter").trim(), v("sort"), media && v("platform"), media && v("fmt"), media && (+v("minMb") || +v("maxMb")),
+             media && +v("minSeed"), media && v("res"), media && !$("hideCam").checked, media && $("hideFlagged").checked].filter(Boolean).length;
+  $("filterCount").hidden = !n;
+  $("filterCount").textContent = n;
+}
+function renderMediaControls() {  // only the filters that mean something for the category: a book has no resolution
+  $("mediaFilters").hidden = state.tab !== "media";
+  $("mediaFilters").querySelectorAll("[data-for]").forEach(el => {
+    el.hidden = !el.dataset.for.split(",").includes(state.category || "");
+    if (el.hidden) el.querySelectorAll("select").forEach(s => { s.value = ""; });  // a hidden filter must not filter
+  });
+}
 function render() {
   renderStrip();
   const res = $("results");
   shown = [];
   $("tools").hidden = !state.started || isText();
-  $("mediaFilters").hidden = state.tab !== "media";
+  renderMediaControls();
+  renderFilterBtn();
   document.querySelectorAll("#view button").forEach(b => b.setAttribute("aria-pressed", b.dataset.v === state.view));
   if (!state.started) res.innerHTML = intro();
   else if (isText()) res.innerHTML = textResult();
@@ -1340,7 +1378,8 @@ function emptyOrLoading(unfiltered) {
 function bySource() {
   const panels = Object.values(state.panels).sort((a, b) => b.results.length - a.results.length || a.name.localeCompare(b.name));
   if (!panels.length) return skeleton(4);
-  return panels.map(p => {
+  const bare = !state.pending.size && !panels.some(p => p.results.length);  // nothing anywhere: say so, and what to try next, as the merged view does
+  return (bare ? emptyOrLoading(0) : "") + panels.map(p => {
     const list = filtered(p.results), open = p.results.length > 0 && !state.collapsed.has(p.name);
     const cls = failed(p) ? "bad" : p.results.length ? "" : "empty";
     const count = p.results.length ? (list.length !== p.results.length ? `${list.length} of ${p.results.length}` : plural(p.results.length, "result"))
@@ -1353,9 +1392,16 @@ function bySource() {
 function mediaMerged() {
   const m = state.merged;
   if (!m) {
-    const n = Object.values(state.panels).reduce((s, p) => s + p.results.length, 0);
-    return notice("", "dot", state.pending.size ? `Grading and merging once every source has answered. ${state.pending.size} still searching.` : "Merging…",
-      n ? `${plural(n, "result")} are in already.` : "", n ? `<button class="act" type="button" data-v="sources">See them by source</button>` : "") + skeleton(3);
+    const answered = Object.values(state.panels), n = answered.reduce((s, p) => s + p.results.length, 0);
+    if (!state.pending.size) return notice("", "dot", "Sorting what came in…", n ? `${plural(n, "result")} to grade.` : "") + skeleton(3);
+    const total = answered.length + state.pending.size, left = [...state.pending].map(pretty);
+    const wait = state.category ? "The list is graded and sorted once every source has answered."
+      : `Everything asks ${plural(total, "source")} and can take a minute. Picking a category such as Films or Ebooks is faster.`;
+    return notice("", "dot", `<b>${fmtN(answered.length)}</b> of ${fmtN(total)} sources have answered`,
+      [n ? `${plural(n, "result")} in so far.` : "",
+       `Still waiting on ${left.slice(0, 4).join(", ")}${left.length > 4 ? ` and ${left.length - 4} more` : ""}.`, wait].filter(Boolean).join(" "),
+      (n ? `<button class="act main" type="button" data-v="sources">See them by source</button>` : "") +
+      `<div class="prog" role="progressbar" aria-label="Sources answered" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${answered.length}"><i style="--p:${answered.length / total}"></i></div>`) + skeleton(2);
   }
   const all = filtered(m.results), cams = all.filter(r => r.is_cam), main = all.filter(r => !r.is_cam);
   let html = "";
@@ -1367,7 +1413,8 @@ function mediaMerged() {
   html += `<h2 class="sec">Where to get it <span class="dim">${plural(main.length, "result")}${m.results.length > all.length ? ` of ${m.results.length - cams.length}` : ""}</span></h2>`;
   if (main.some(r => r.magnet)) html += `<div class="relhead" aria-hidden="true"><span>Quality</span><span>Release</span><span>Size</span><span>Seeds / leech</span></div>`;
   html += main.length ? main.map(row).join("")
-    : notice("", "search", m.results.length ? "Nothing matches the filters." : "Nothing downloadable found.", "", m.results.length ? clearBtn : "");
+    : notice("", "search", m.results.length ? "Nothing matches the filters." : "Nothing downloadable found.",
+             m.results.length || m.retries?.length ? "" : "Try just the title, another spelling, or another category above.", m.results.length ? clearBtn : "");
   if (cams.length && !$("hideCam").checked)
     html += `<h2 class="sec">Cinema recordings <span class="dim">filmed in a theatre · ${cams.length}</span></h2>${cams.map(row).join("")}`;
   else if (cams.length) html += `<p class="solo dim">${plural(cams.length, "cinema recording")} hidden.<button class="act" type="button" data-showcam>Show them</button></p>`;
@@ -1375,32 +1422,51 @@ function mediaMerged() {
     m.retries.map(t => `<button class="act main" type="button" data-retry-q="${esc(t.query)}" title="${esc(t.why)}">${icon("search")}<span>${esc(t.query)}</span></button>`).join(""));
   return html;
 }
+const KEYS = { text: [["/", "search"], ["?", "all keys"]],
+  plain: [["/", "search"], ["j k", "move"], ["Enter", "open"], ["r", "read"], ["c", "copy link"], ["s", "sources"]],
+  media: [["/", "search"], ["j k", "move"], ["Enter", "open"], ["c", "copy magnet"], ["d", "download"], ["s", "sources"]] };
 function intro() {
   const t = TABS[state.tab], ex = state.tab === "live" ? (t.examples[state.kind] || []) : t.examples;
-  const heads = { web: "Search the web", news: "Search the news", papers: "Search research papers", knowledge: "Search knowledge sites",
+  const heads = { web: "Search the web", news: "Search the news", papers: "Search research papers", knowledge: "Ask the specialist sites",
     media: "Find films, shows, books and games", social: "Read social posts", live: "Look up live numbers" };
-  const hist = store.get("history", []).slice(0, 8);
+  const hist = store.get("history", []).slice(0, 8), sites = (SOURCES?.social || []).map(pretty);
+  const where = state.tab === "social" && sites.length ? ` Works with ${esc(sites.slice(0, 5).join(", "))}${sites.length > 5 ? ` and ${plural(sites.length - 5, "more")}` : ""}.` : "";
+  const keys = KEYS[isText() ? "text" : state.tab === "media" ? "media" : "plain"];  // only the keys that do something on this tab
   const chips = list => `<div class="chips">${list.map(q => `<button class="chip" type="button" data-try="${esc(q)}">${esc(q)}</button>`).join("")}</div>`;
-  return `<section class="intro"><h1>${heads[state.tab]}</h1><p>${esc(t.blurb)}${state.tab === "social" && SOURCES?.social ? ` Works with ${esc(SOURCES.social.map(pretty).join(", "))}.` : ""}</p>
+  return `<section class="intro"><h1>${heads[state.tab]}</h1><p>${esc(t.blurb)}${where}</p>
     ${ex.length ? `<h2>Try</h2>${chips(ex)}` : ""}${hist.length ? `<h2>Recent</h2>${chips(hist)}` : ""}
-    <h2 class="keyhint">Keys</h2><p class="dim keyhint"><kbd>/</kbd> search &nbsp; <kbd>j</kbd> <kbd>k</kbd> move &nbsp; <kbd>Enter</kbd> open &nbsp; <kbd>r</kbd> read &nbsp; <kbd>d</kbd> download &nbsp; <kbd>s</kbd> sources</p></section>`;
+    <h2 class="keyhint">Keys</h2><p class="dim keyhint">${keys.map(([k, what]) => `${k.split(" ").map(x => `<kbd>${x}</kbd>`).join(" ")} ${what}`).join(" &nbsp; ")}</p></section>`;
 }
 const linkify = s => esc(s).replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, (m, p, u) => `${p}<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`);
-function richText(text, titled) {  // the text tools' plain output, given structure: key: value rows, post headers, source notes
-  const lines = String(text || "").replace(/\r/g, "").split("\n");
+function richText(text, titled) {  // the text tools' plain output, given structure: key: value rows, feed posts, source notes
+  const lines = String(text || "").replace(/\r/g, "").split("\n"), tm = l => (l || "").trim();
   let html = "", kv = [], inPost = false;
   const flush = () => { if (kv.length) html += `<dl class="kv">${kv.join("")}</dl>`; kv = []; };
-  lines.forEach((l, n) => {
-    const s = l.trim();
-    if (!s) return flush();
-    if (titled && n === 0) { html += `<h2>${esc(s)}</h2>`; return; }
-    if (/^\(.*\)$/.test(s)) { flush(); html += `<p class="src-note">${esc(s.slice(1, -1))}</p>`; return; }
+  for (let n = 0; n < lines.length; n++) {
+    const s = tm(lines[n]);
+    if (!s) { flush(); continue; }
+    if (titled && n === 0) { html += `<h2>${esc(s)}</h2>`; continue; }
+    if (/^\(.*\)$/.test(s)) { flush(); html += `<p class="src-note">${esc(s.slice(1, -1))}</p>`; continue; }
+    if (s.startsWith("- ") && !inPost) {  // a feed's row: "- title", then its address, then "(author, score, …)": one post
+      let k = n + 1;
+      const u = /^https?:\/\/\S+$/.test(tm(lines[k])) ? tm(lines[k]) : "";
+      if (u) k++;
+      const meta = /^\(.*\)$/.test(tm(lines[k])) ? tm(lines[k]).slice(1, -1) : "";
+      if (meta) k++;
+      if (u || meta) {
+        flush();
+        html += `<div class="post"><p class="pt">${u ? `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(s.slice(2))}</a>` : esc(s.slice(2))}</p>` +
+          (u ? `<p class="pu">${esc(host(u) + (pathOf(u) ? " · " + pathOf(u) : ""))}</p>` : "") + (meta ? `<p class="pm">${esc(meta)}</p>` : "") + "</div>";
+        n = k - 1;
+        continue;
+      }
+    }
     const m = /^([\w][\w .'/%-]{0,28}):\s+(.+)$/.exec(s);
-    if (m && !inPost && !/^https?$/i.test(m[1])) { kv.push(`<dt>${esc(m[1])}</dt><dd>${linkify(m[2])}</dd>`); return; }
+    if (m && !inPost && !/^https?$/i.test(m[1])) { kv.push(`<dt>${esc(m[1])}</dt><dd>${linkify(m[2])}</dd>`); continue; }
     flush();
-    if (/^-{3}/.test(s)) { html += `${inPost ? "</div>" : ""}<div class="post"><div class="meta">${esc(s.replace(/^-+\s*/, "")).replace(/·?\s*(https?:\/\/[^\s<]+)/, (x, u) => `· <a href="${u}" target="_blank" rel="noopener noreferrer">Open post</a>`)}</div>`; inPost = true; return; }
-    html += `<p>${linkify(l)}</p>`;
-  });
+    if (/^-{3}/.test(s)) { html += `${inPost ? "</div>" : ""}<div class="post"><div class="meta">${esc(s.replace(/^-+\s*/, "")).replace(/·?\s*(https?:\/\/[^\s<]+)/, (x, u) => `· <a href="${u}" target="_blank" rel="noopener noreferrer">Open post</a>`)}</div>`; inPost = true; continue; }
+    html += `<p>${linkify(lines[n])}</p>`;
+  }
   flush();
   return html + (inPost ? "</div>" : "");
 }
@@ -1479,7 +1545,7 @@ function doAct(act, r, btn) {
   if (act === "copy") return copy(withTrackers(r.magnet), `Magnet copied, with ${SOURCES?.trackers?.length || 0} public trackers added`, btn);
   if (act === "copylink") return copy(url, "Link copied", btn);
   if (act === "dl") return download({ url: r.magnet || url, label: r.title }, btn);
-  if (act === "book") return download({ md5: r.md5, label: r.title }, btn);
+  if (act === "book") return download({ md5: r.md5 || r.zlib, label: r.title }, btn);  // the server takes a Z-Library key in the md5 field
   if (act === "mp4" || act === "mp3") return download({ url, format: act, label: r.title }, btn);
 }
 function keyAct(key) {  // r / d / c / Enter on the cursor row: the same actions its buttons offer
@@ -1674,6 +1740,7 @@ const isOptional = r => r.status === "needs_key" && /optional/i.test(r.detail ||
 function akind(r) {
   if (isSoon(r)) return "soon";
   if (r.status === "ready") return "ready";
+  if (r.status === "unknown") return "unchecked";  // a saved key or account that was never tested: nothing is known to be wrong with it
   return isOptional(r) ? "optional" : "attention";
 }
 const eff = r => acct.polls.has(r.source) ? "waiting_for_user" : r.status;
@@ -1690,14 +1757,17 @@ function atone(r) {
 const byValue = (a, b) => b.value - a.value || a.title.localeCompare(b.title);
 const maskTxt = m => !m ? "" : m.startsWith("...") ? "…" + m.slice(3) : m;
 const attention = () => (acct.recs || []).filter(r => akind(r) === "attention");
+// The header stays quiet. It counts only what stops this page working: a local service that is down (search, Tor,
+// Chrome) stops everything, and a saved key or login that now fails stops the tab its source belongs to. Keys never
+// added, logins never made and accounts no tab uses wait inside Accounts.
+const pageSources = () => new Set([...Object.values(SOURCES?.media || {}).flat(), ...(SOURCES?.knowledge?.all || []), ...(SOURCES?.papers || []), ...(SOURCES?.social || [])]);
+const blocking = () => (acct.recs || []).filter(r => r.status === "broken" || (r.group === "infra" && ["needs_key", "needs_login"].includes(r.status)))
+  .filter(r => r.group === "infra" || pageSources().has(r.source.replace(/^chrome:/, "")));
 function acctChip() {
-  const el = $("acctBtn"), n = acct.recs ? attention().length : -1;
-  el.classList.toggle("idle", n < 0);
-  el.classList.toggle("clear", n === 0);
-  const txt = n < 0 ? "Accounts" : n === 0 ? "All set" : `${n} need${n === 1 ? "s" : ""} attention`;
-  el.querySelector(".full").textContent = txt;
-  el.querySelector(".cnt").textContent = n > 0 ? n : "";
-  el.setAttribute("aria-label", n < 0 ? "Accounts and keys" : `Accounts and keys: ${txt}`);
+  const n = blocking().length;
+  $("acctCount").hidden = !n;
+  $("acctCount").textContent = n;
+  $("acctBtn").setAttribute("aria-label", n ? `Accounts: ${plural(n, "problem")} to fix` : "Accounts and keys");
 }
 const SECRET = /KEY|TOKEN|SECRET|PASSWORD/;
 function keyForm(r) {
@@ -1747,22 +1817,24 @@ function rowHtml(r) {
 }
 function groupHtml([key, title, why], recs) {
   if (!recs.length) return "";
-  const att = recs.filter(r => akind(r) === "attention").sort(byValue), opt = recs.filter(r => akind(r) === "optional").sort(byValue);
-  const ok = recs.filter(r => akind(r) === "ready").sort(byValue), soon = recs.filter(r => akind(r) === "soon").sort(byValue);
+  const of = kind => recs.filter(r => akind(r) === kind).sort(byValue);
+  const att = of("attention"), opt = of("optional"), set = of("unchecked"), ok = of("ready"), soon = of("soon");
   const fold = (id, label, list) => !list.length ? "" : acct.more.has(id)
     ? list.map(rowHtml).join("") + `<li class="more"><button class="abtn quiet" type="button" data-ac="more" data-src="${id}">Hide ${esc(label)}</button></li>`
     : `<li class="more"><button class="abtn quiet" type="button" data-ac="more" data-src="${id}">Show ${list.length} ${esc(label)}</button></li>`;
-  const head = att.length ? `${att.length} to fix` : ok.length && !opt.length ? "all ready" : opt.length ? `${opt.length} optional` : "";
+  const head = att.length ? (att.every(r => r.status === "broken") ? `${att.length} broken` : `${att.length} to set up`)
+    : ok.length && !opt.length && !set.length ? "all ready" : opt.length ? `${opt.length} optional` : "";
   return `<section class="ag" aria-labelledby="ag-${key}"><div class="ag-head"><h2 id="ag-${key}">${esc(title)}</h2><span class="dim num">${head}</span></div>
     <p class="ag-why">${esc(why)}</p><ul class="alist">${att.map(rowHtml).join("")}${fold(key + ":opt", "optional, not set", opt)}
-    ${fold(key + ":ok", "ready", ok)}${soon.map(rowHtml).join("")}</ul></section>`;
+    ${fold(key + ":set", "set, not checked", set)}${fold(key + ":ok", "ready", ok)}${soon.map(rowHtml).join("")}</ul></section>`;
 }
 function nextCard() {
-  const todo = attention().sort(byValue);
+  const todo = attention().sort((a, b) => (b.status === "broken") - (a.status === "broken") || byValue(a, b));  // what broke comes first
   const r = todo[0] || (acct.recs || []).filter(x => akind(x) === "optional").sort(byValue)[0];
   if (!r) return "";
-  return `<div class="next"><div><h2>${todo[0] ? "Next: " : "Worth adding: "}${esc(r.title)}</h2><p>${esc(r.what_it_unlocks)}</p></div>
-    <button class="abtn go" type="button" data-ac="next" data-src="${esc(r.source)}">Set it up</button></div>`;
+  const broken = r.status === "broken";
+  return `<div class="next"><div><h2>${todo[0] ? (broken ? "Broken: " : "Next: ") : "Worth adding: "}${esc(r.title)}</h2><p>${esc(r.what_it_unlocks)}</p></div>
+    <button class="abtn go" type="button" data-ac="next" data-src="${esc(r.source)}">${broken ? "Fix it" : "Set it up"}</button></div>`;
 }
 function renderAccounts() {
   const box = $("acctBody"), keep = {}, act = document.activeElement;
@@ -1774,10 +1846,12 @@ function renderAccounts() {
       : `<p class="ag-why" role="status" style="padding-top:var(--s5)">Checking every source…</p>`;
     return;
   }
-  const n = { ok: 0, att: attention().length, opt: 0, soon: 0 };
-  acct.recs.forEach(r => { const k = akind(r); if (k === "ready") n.ok++; else if (k === "optional") n.opt++; else if (k === "soon") n.soon++; });
-  const bits = [`<b class="num">${n.ok}</b> ready`, `<b class="num">${n.att}</b> need${n.att === 1 ? "s" : ""} attention`,
-    n.opt ? `<span class="num">${n.opt}</span> optional not set` : "", n.soon ? `<span class="num">${n.soon}</span> coming soon` : ""].filter(Boolean);
+  const n = { ready: 0, unchecked: 0, optional: 0, soon: 0 }, att = attention();
+  acct.recs.forEach(r => { const k = akind(r); if (k in n) n[k]++; });
+  const broken = att.filter(r => r.status === "broken").length, todo = att.length - broken;
+  const bits = [`<b class="num">${n.ready}</b> ready`, broken ? `<b class="num">${broken}</b> broken` : "", todo ? `<b class="num">${todo}</b> to set up` : "",
+    n.optional ? `<span class="num">${n.optional}</span> optional, not set` : "", n.unchecked ? `<span class="num">${n.unchecked}</span> set, not checked` : "",
+    n.soon ? `<span class="num">${n.soon}</span> coming soon` : ""].filter(Boolean);
   const rc = acct.loading;
   box.innerHTML = `<div class="acct-head"><h1 tabindex="-1">Accounts</h1>
       <button class="abtn recheck ${rc ? "spin" : ""}" id="recheckBtn" type="button" data-ac="recheck" ${rc ? "disabled" : ""}>${icon("retry")}<span>${rc ? "Checking…" : "Re-check all"}</span></button>
@@ -1960,6 +2034,7 @@ document.addEventListener("click", e => {
   else if (d.cat) {
     state.category = d.cat === "all" ? "" : d.cat;
     renderOptions();
+    renderMediaControls();
     if (state.started && $("q").value.trim()) search(); else $("q").focus();
   }
   else if ("hint" in d && state.hint) {  // the same query, in Media under the category it looked like
@@ -1985,10 +2060,21 @@ document.addEventListener("click", e => {
   else if (d.copypath) copy(d.copypath, "Folder path copied. In Finder, press ⇧⌘G and paste it.", t);
 });
 $("ask").addEventListener("submit", e => { e.preventDefault(); search(); });
+$("filterBtn").addEventListener("click", () => {  // narrow screens keep the filter controls folded until asked for
+  const open = document.body.classList.toggle("filters-open");
+  $("filterBtn").setAttribute("aria-expanded", open);
+});
+function closeFilters() {
+  if (!$("filterBtn").offsetParent || !document.body.classList.contains("filters-open")) return false;
+  document.body.classList.remove("filters-open");
+  $("filterBtn").setAttribute("aria-expanded", "false");
+  return true;
+}
 $("options").addEventListener("change", e => {
   if (e.target.id !== "cat") return;
   state.category = e.target.value === (state.tab === "web" ? "general" : "all") ? "" : e.target.value;
   renderSrcLabel();
+  renderMediaControls();
   if (state.started && $("q").value.trim()) search();
 });
 ["filter", "minSeed", "res", "hideCam", "hideFlagged", "sort", "fmt", "minMb", "maxMb"].forEach(id => $(id).addEventListener("input", schedule));
@@ -1997,6 +2083,13 @@ $("platform").addEventListener("change", () => {  // the indexes filter by syste
 });
 $("faults").addEventListener("click", () => { state.faultsOpen = !state.faultsOpen; renderStrip(); });
 $("readClose").addEventListener("click", closeReader);
+// while the reader covers the page (narrower than 1200px) Tab stays inside it: the controls behind are out of sight
+$("reader").addEventListener("keydown", e => {
+  if (e.key !== "Tab" || innerWidth >= 1200) return;
+  const els = $("reader").querySelectorAll("a[href], button"), first = els[0], last = els[els.length - 1];
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+});
 $("readCopy").addEventListener("click", e => readText && copy(readText, "Page text copied", e.currentTarget));
 $("trayBtn").addEventListener("click", () => { if (!closeTray()) { openTray(); pollJobs(); } });
 $("trayClose").addEventListener("click", closeTray);
@@ -2009,6 +2102,7 @@ document.addEventListener("keydown", e => {
   if (e.key === "Escape") {
     if (document.querySelector(":popover-open")) return;  // a menu closes itself
     if (closeReader() || closeTray()) { e.preventDefault(); return; }
+    if (closeFilters()) { e.preventDefault(); return; }
     if (typing) { e.target.blur(); return; }
     if (state.solo) { state.solo = null; render(); return; }
     return setCursor(null);
@@ -2022,18 +2116,18 @@ document.addEventListener("keydown", e => {
   else if (e.key === "?") $("keys").togglePopover();
 });
 function fromUrl() {
-  const p = new URLSearchParams(location.search), tab = p.get("tab");
-  if (p.get("view") === "accounts") { openAccounts(false); return; }
-  closeAccounts();
-  if (tab === "agent") { openAgent(false); return; }
-  closeAgent();
+  const p = new URLSearchParams(location.search), tab = p.get("tab"), accounts = p.get("view") === "accounts";
+  if (!accounts) closeAccounts();
   reset();
   state.tab = TABS[tab] && tabOn(tab) ? tab : "web";
   state.category = p.get("category") || "";
   state.kind = p.get("kind") || state.kind;
   $("platform").value = p.get("platform") || "";
   $("q").value = p.get("q") || "";
-  renderTabs(); renderOptions(); render();
+  if (tab === "agent" && !accounts) { openAgent(false); return; }
+  closeAgent();
+  renderTabs(); renderOptions(); render();  // the tabs and options need SOURCES: this is the first point that has them
+  if (accounts) { openAccounts(false); return; }  // the same on the way in to Accounts, so the header is whole when the visitor leaves again
   if ($("q").value) search(false);
 }
 window.addEventListener("popstate", fromUrl);

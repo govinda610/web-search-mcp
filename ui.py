@@ -31,7 +31,6 @@ import movies
 import papers
 import providers
 import social
-import sources
 import torrent
 from store import trim
 
@@ -83,9 +82,7 @@ async def _media_merged(query: str, category: str, lists: list, platform: str = 
     show with nothing downloadable offers the tool's retry queries as buttons."""
     runtime = await movies.runtime_min(query, category) if category in ("movies", "tv") else None
     catalog, found, _ = media._merge(lists, runtime)
-    catalog = media.on_topic(catalog, query, category)
-    found = media.flag_subscription_builds(media.dedupe_similar(media.on_topic(found, query, category)))
-    found = media.apply_filters(found, platform)  # also labels each row's platforms and format for the page
+    catalog, found = media.finish(catalog, found, query, category, platform)  # the same finishing as media_search
     retries = await media._retry_queries(query, category) if category in ("movies", "tv") and not found else []
     return {"type": "merged", "catalog": catalog, "results": found,
             "retries": [{"why": why, "query": q} for why, q in retries]}
@@ -97,35 +94,29 @@ async def _google_news(query: str, recency: str, limit: int) -> list[dict]:
     return items
 
 
+_server = None  # the server module, set by register(): the page calls the same tool functions agents do
+
+
 async def _tool(body: dict) -> str:
-    """The text tools, called the way server.py's live_data, social_fetch and news_search(trends) call them."""
+    """The text tabs (Live, Social, the News coverage trend), answered by the server's own tools."""
     query, what = str(body.get("query", "")).strip(), body.get("tool")
     if not query:
         raise ValueError("empty query")
+    limit = int(body.get("limit") or 10)
     if what == "live":
-        kind = body.get("kind")
-        if kind == "places":
-            place, _, near = query.partition(" near ")
-            return await datasets.places(place.strip(), near.strip())
-        if kind == "sec_filings":
-            m = re.match(r"^(.*?)\s+(10-K|10-Q|8-K|S-1|20-F|6-K|DEF 14A|13F-HR|4)$", query, re.IGNORECASE)
-            company, form = (m.group(1), m.group(2).upper()) if m else (query, "")
-            return await datasets.sec_filings(company, form)
-        if kind not in live.KINDS:
-            raise ValueError(f"unknown kind {kind!r}")
-        return await live.KINDS[kind](query)
+        return await _server.live_data(kind=body.get("kind"), query=query)
     if what == "social":
-        limit = max(1, min(int(body.get("limit") or 10), 100))
-        if re.match(r"^/?r/\w+/?$", query) or sources.classify(query) == "reddit":
-            return await sources.reddit_fetch(query, sort=body.get("sort") or "hot", limit=limit)
-        return await social.read(query, min(limit, 50))
+        return await _server.social_fetch(target=query, num_results=max(1, min(limit, 100)),
+                                          sort=body.get("sort") or "hot")
     if what == "trends":
-        timespan = {"day": "1d", "week": "1w", "month": "1m", "year": "3m"}.get(body.get("recency"), "1w")
-        return await datasets.news_trends(query, timespan, max(1, min(int(body.get("limit") or 10), 20)))
+        return await _server.news_search(query=query, recency=body.get("recency") or "week", trends=True,
+                                         num_results=max(1, min(limit, 20)))
     raise ValueError(f"unknown tool {what!r}")
 
 
-def register(mcp, env: dict, fetch_page, media_download, book_download) -> None:
+def register(mcp, env: dict, fetch_page, media_download, book_download, server=None) -> None:
+    global _server
+    _server = server
     searxng_url = env.get("SEARXNG_URL", "").rstrip("/")
 
     async def searxng(query: str, category: str, engines: list[str], params: dict) -> list[dict]:
