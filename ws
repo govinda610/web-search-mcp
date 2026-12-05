@@ -28,7 +28,10 @@ HELP = """ws: web tools. Run with the bash tool, e.g. bash: ws search "query". L
   ws media NAME [--category c] [--platform p] [--format f]   files: software games movies tv books...; p = android mac...
   ws live KIND QUERY                    stock currency crypto weather flights sports economy
   ws reviews KIND QUERY                 ratings: product place film tv book game app employer
-  ws social URL                         reddit, x, bluesky, telegram
+  ws social URL                         reddit, x, bluesky, telegram, @handle, r/subreddit
+  ws download TARGET [--format mp3]     save a book (md5 / Z-Library key), torrent (magnet) or video (URL)
+  ws transcript URL [--episode words]   text of a video or podcast episode
+  ws prices PRODUCT [--country US] [--history]   prices across stores, or price history
   ws tools | ws help TOOL | ws find "need"   list tools, one tool's card, search
   ws call TOOL '{"arg": "value"}'       run any tool (browser, media...)
 Quote special characters. Page output ending "start=N": use --start N."""
@@ -117,7 +120,8 @@ def as_int(options: dict, key: str):
 
 TOOL_OF = {"search": "web_search", "fetch": "fetch_page", "news": "news_search", "papers": "paper_search",
            "paper-fetch": "paper_fetch", "knowledge": "knowledge_search", "live": "live_data", "reviews": "reviews",
-           "social": "social_fetch", "media": "media_search", "youtube": "youtube_transcript", "deep": "deep_research",
+           "social": "social_fetch", "media": "media_search", "youtube": "transcript", "transcript": "transcript",
+           "download": "download", "prices": "prices", "deep": "deep_research",
            "browse": "browser_open"}  # `ws help search` shows web_search's card
 WINDOWED = {"web_search", "fetch_page", "paper_fetch"}  # tools with a max_chars argument
 # ws browse SUBCOMMAND ...: the browser tools; the words after the subcommand fill these arguments in order
@@ -166,6 +170,16 @@ def request_for(command: str, rest: list[str]) -> tuple[str, dict]:
         words, o = parse(rest, {"-n": "num_results"} if command == "reviews" else {})
         tool = "live_data" if command == "live" else "reviews"
         args, needed = {"kind": words[0] if words else "", "query": " ".join(words[1:]), **o}, len(words) > 1
+    elif command == "download":
+        words, o = parse(rest, {"--format": "format", "--dir": "save_dir"})
+        tool, args, needed = "download", {"target": " ".join(words), **o}, bool(words)
+    elif command == "transcript":
+        words, o = parse(rest, {"--episode": "episode", "--start": "start", "--lang": "lang"})
+        tool, args, needed = "transcript", {"url": words[0] if words else "", **o}, bool(words)
+    elif command == "prices":
+        history = "--history" in rest
+        words, o = parse([w for w in rest if w != "--history"], {"--country": "country"})
+        tool, args, needed = "prices", {"query": " ".join(words), "history": history, **o}, bool(words)
     elif command == "social":
         words, o = parse(rest, {"-n": "num_results", "--sort": "sort", "--window": "window"})
         tool, args, needed = "social_fetch", {"target": " ".join(words), **o}, bool(words)

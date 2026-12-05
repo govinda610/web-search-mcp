@@ -42,7 +42,7 @@ def tokens(text: str) -> list[str]:
 # name: (short purpose in 6 words, keywords, returns, example args, optional "not for" hint)
 META: dict[str, tuple] = {}
 META.update({
-    "web_search": ("Search the web for anything", "google look up lookup general question topic answer information who why explain explanation history overview learn guide compare best tutorial genuine first-hand honest experiences real opinions",
+    "web_search": ("Search the web for anything", "who what when where which why how built invented founded fact facts famous meaning definition google look up lookup general question topic answer information who why explain explanation history overview learn guide compare best tutorial genuine first-hand honest experiences real opinions",
                    "numbered results: title, url, date, snippet", {"query": "uv vs poetry python"},
                    "recent events: news_search; reviews: reviews; forum threads by URL: social_fetch"),
     "similar_pages": ("Find sites like a given URL", "alternatives alternative resemble resembles related competitors similar like this site pages",
@@ -78,7 +78,7 @@ META.update({
     "alerts": ("What is new since the last visit", "alerts alert notifications new since last visit unread queue inbox updates subscribed watch subscription jobs posts releases feed downtime outage down recovered",
                "newest first, unread marked NEW, then the watchers", {"action": "list", "since": 24}, "to subscribe: alerts_subscribe"),
     "alerts_subscribe": ("Get alerts when something new appears", "subscribe alert notify watch follow track keyword new jobs hiring posts releases feed rss subreddit page changes saved search",
-                         "the watcher and when it is next checked", {"kind": "hn_hiring", "query": "LLM", "interval_hours": 6}, "a film or show release: release_watch; a page diff on demand: page_watch"),
+                         "the watcher and when it is next checked", {"kind": "hn_hiring", "query": "LLM", "interval_hours": 6}, "a film or show release: watch; a page diff on demand: page_watch"),
     "alerts_unsubscribe": ("Stop a subscription", "unsubscribe stop remove watch alert subscription cancel", "confirmation", {"watcher_id": 3}, ""),
     "whatsapp_chats": ("The user's WhatsApp chats", "whatsapp chats groups contacts conversations recent unread wa",
                        "chats: last message time, name, kind, unread", {"query": "family"}, ""),
@@ -113,7 +113,7 @@ META.update({
     "podcast_transcript": ("Text of a podcast episode", "podcast episode transcript rss feed audio show listen said",
                            "transcript with [m:ss] marks", {"feed": "https://feeds.example.com/show.xml", "episode": "AI"}, ""),
     "crawl_site": ("Read many pages of one site", "crawl docs documentation site follow links read many pages whole site section relevant pages spider",
-                   "matching passages from each page crawled", {"url": "docs.astral.sh/uv", "query": "lockfile"}, "just the URL list: site_map; one page: fetch_page"),
+                   "matching passages from each page crawled", {"url": "docs.astral.sh/uv", "query": "lockfile"}, "just the URL list: crawl_site; one page: fetch_page"),
     "page_history": ("Archived versions of a page", "wayback archive.org archive ago years year back look looked old versions snapshots previous earlier deleted removed used to say history past changed over time",
                      "snapshot dates with change notes", {"url": "example.com/pricing", "year_from": 2022},
                      "what changes from now on: page_watch"),
@@ -301,7 +301,7 @@ class Index:
                 fused[i] = fused.get(i, 0.0) + weight / (60 + place)
         found = [self.cards[i] for i in sorted(fused, key=lambda i: (-fused[i], i))]
         general = next((c for c in self.cards if c["name"] == "web_search"), None)
-        if general:  # the generic tool is the default: always within the first three
+        if general and general not in found[:3]:  # the generic tool is the default: always within the first three
             if general in found:
                 found.remove(general)
             found.insert(min(2, len(found)), general)
@@ -311,3 +311,22 @@ class Index:
 def catalogue(cards: list[dict]) -> str:
     """One line per tool: name - short purpose."""
     return "\n".join(f"{c['name']} - {c['short']}" for c in cards)
+
+
+# Merged tools (surface.py): keywords pooled from the tools each one replaces.
+META.update({
+    'download': ('Download a book, film, episode, app or video', 'save get grab fetch file download torrent magnet epub pdf mp3 mp4 video audio book comic manga apk md5 libgen annas archive paper youtube yt-dlp playlist music clip rip offline',
+        'returns the saved file path', {'target': '0123456789abcdef0123456789abcdef'}, 'finding what to download: media_search'),
+    'transcript': ('Text of a video or podcast episode', 'transcript captions subtitles what was said spoken words video youtube podcast episode comments watch lecture talk rss feed audio show listen',
+        'the transcript with [m:ss] marks', {'url': 'https://youtu.be/dQw4w9WgXcQ'}, 'a written article: fetch_page'),
+    'prices': ('Product prices across stores, or price history', 'price prices cost costs cheapest cheap deal deals buy buying compare store stores shop history drop comparison amazon flipkart croma reliance smartprix google shopping us uk india lowest lowest-ever all-time low ever been cheaper wait now good average highest mrp discount worth pricehistory tracking',
+        'prices cheapest first, or a price-history verdict', {'query': 'boat airdopes 141', 'country': 'IN'}, 'ratings and reviews: reviews'),
+    'watch': ('Alerts and watches: new posts, jobs, page changes, releases', 'watch alert alerts notify notification subscribe follow track monitor changes new release out notifications since last visit unread queue inbox updates subscribed subscription jobs posts releases feed downtime outage down recovered keyword hiring rss subreddit page saved search unsubscribe stop remove cancel diff updated price change changelog job listings when released web-dl bluray quality list wait for movie episode tv anime',
+        'new items, or the watch list', {'action': 'add', 'kind': 'page', 'query': 'https://example.com/pricing price'}, 'a one-off look at a page: fetch_page'),
+    'setup': ('Which sources work and how to connect the rest', 'setup status logged in configured keys api key missing logins connected services chrome infra what is available which sources connect login sign add enable source account link test recheck check again verify valid',
+        'one line per source, problems first', {'action': 'status'}, 'server usage and limits: server_status'),
+    'personal': ("The user's own mail, calendar, Drive, history, chats", 'my mine own personal inbox mail calendar drive history bookmarks whatsapp telegram chats browsing visited pages sites earlier yesterday last week that page I saw opened read before bookmarked saved links favourites favorites reading list email emails gmail message messages sent received from invoice receipt order confirmation booking ticket otp newsletter thread open body full text conversation reply schedule meetings meeting events appointments agenda busy free today tomorrow this next google docs doc sheets sheet slides spreadsheet document file files folder resume pdf stored contents groups contacts conversations recent unread wa said texted chat group find search what did latest in tg channels posted channel',
+        "the user's own records (read-only)", {'source': 'gmail', 'query': 'from:bank statement'}, 'public web pages: web_search'),
+    'browser': ('Click, type and fill forms in the logged-in browser', 'browser open page interact click type fill form login sign in log checkout buy book order submit navigate website account dashboard automate elements refs state list buttons links fields find on what is the press button link tab checkbox menu element ref enter text write into field search box input email password textbox select dropdown option choose pick tick untick radio key keyboard escape arrow shortcut scroll down up lazy load more content bottom top wait pause finish loading selector appears delay several at once register signup shipping address details upload attach file resume cv document photo downloads downloaded files saved by screenshot png image capture picture view close done finished end session',
+        'the page as numbered elements', {'action': 'open', 'url': 'https://github.com/notifications'}, 'just reading a page: fetch_page'),
+})
