@@ -14,10 +14,14 @@ import genuine
 import media
 import providers
 import quota
-from media import http
+from net import http
 
 _UA = "web-search-mcp/1.0 (+https://github.com/govinda610/web-search-mcp)"
 _chrome_lock = asyncio.Lock()
+# The agent Chrome is shared: a tab can be taken over by another caller, a navigation can be aborted,
+# and a busy browser can refuse the CDP handshake. All three are worth one more try.
+_TAB_DIED = "Target page, context or browser has been closed"
+_RETRYABLE = (_TAB_DIED, "net::ERR_ABORTED", "connect_over_cdp", "Target closed")
 
 
 def _clean(value: str, limit: int = 320) -> str:
@@ -80,10 +84,18 @@ def _result(source: str, title: str, url: str, rating="", count="", info="", rev
     return result
 
 
-async def _render(url: str, js: str = "", scrolls: int = 0):
-    async with _chrome_lock:  # simultaneous CDP targets can abort one another's navigation
-        return await chrome.render(url, timeout=50, retry_hint="call reviews again", settle=4,
-                                   js=js, scrolls=scrolls)
+async def _render(url: str, js: str = "", scrolls: int = 0, tries: int = 3):
+    """Render a page in the agent Chrome. The tab can die under us (another caller took it over,
+    or the site closed it), so a dead tab is retried with a fresh one."""
+    for attempt in range(tries):
+        try:
+            async with _chrome_lock:  # simultaneous CDP targets can abort one another's navigation
+                return await chrome.render(url, timeout=50, retry_hint="call reviews again", settle=4,
+                                           js=js, scrolls=scrolls)
+        except Exception as e:  # a closed target is worth one more try
+            if attempt + 1 == tries or not any(x in str(e) for x in _RETRYABLE):
+                raise
+            await asyncio.sleep(2 + attempt)
 
 
 async def _page(url: str):
@@ -318,6 +330,18 @@ _MAPS_JS = """() => JSON.stringify({title: document.querySelector('h1')?.innerTe
    stars: c.querySelector('[role=img]')?.getAttribute('aria-label') || ''})).filter(x => x.text)})"""
 
 
+async def _session(url: str, js: str, tries: int = 3):
+    """Run js in a tab of the agent Chrome, retrying when the tab dies under us."""
+    for attempt in range(tries):
+        try:
+            async with _chrome_lock, chrome.session(url, "call reviews again", settle=5, timeout=50) as page:
+                return json.loads(await page.evaluate(js))
+        except Exception as e:  # a closed target is worth one more try
+            if attempt + 1 == tries or not any(x in str(e) for x in _RETRYABLE):
+                raise
+            await asyncio.sleep(2 + attempt)
+
+
 async def google_maps(query: str, limit: int) -> list[dict]:
     # The key is billed (Text Search with reviews = an Enterprise + Atmosphere SKU, ~1,000 free calls a month);
     # count every call and use the agent Chrome once this month's cap is spent.
@@ -327,8 +351,7 @@ async def google_maps(query: str, limit: int) -> list[dict]:
         quota.record("google_places")
         return await _google_places_api(query, limit, key)
     url = f"https://www.google.com/maps/search/{quote(query)}"
-    async with _chrome_lock, chrome.session(url, "call reviews again", settle=5, timeout=50) as page:
-        data = json.loads(await page.evaluate(_MAPS_JS))
+    data = await _session(url, _MAPS_JS)
     rating = re.search(r"[\d.]+", data.get("rating", ""))
     count = re.search(r"\([\d,]+\)", data.get("rating", ""))
     reviews = [_review(x["text"], re.search(r"[\d.]+", x["stars"]).group(0)
@@ -364,6 +387,8 @@ def _tripadvisor_reviews(page: str, limit: int) -> list[dict]:
 
 
 async def tripadvisor(query: str, limit: int) -> list[dict]:
+    """A place on Tripadvisor: its rating and a few review excerpts. Plain HTTP is refused (403),
+    so the agent Chrome reads the page."""
     _, search, _ = await _page(f"https://www.tripadvisor.com/Search?q={quote(query)}")
     links = _links(search, r'[^" ]*(?:Restaurant|Attraction)_Review-[^" ]+', "https://www.tripadvisor.com")
     if not links:
@@ -371,13 +396,13 @@ async def tripadvisor(query: str, limit: int) -> list[dict]:
         links = [found] if found else []
     if not links:
         return []
-    _, page, _ = await _page(links[0])
+    _, page, _ = await _render(links[0])  # one render: the page's scripts fill in the review cards
     node = (_schema(page, "FoodEstablishment") or _schema(page, "Restaurant")
             or _schema(page, "TouristAttraction") or _schema(page, "Attraction"))
     title = re.search(r"<title>(.*?)(?: - Tripadvisor| Reviews)", page, re.DOTALL)
     agg = node.get("aggregateRating") or {}
-    reviews = _schema_reviews(node, limit)
-    if not reviews:  # review cards only exist after the page runs its scripts
+    reviews = _schema_reviews(node, limit) or _tripadvisor_reviews(page, limit)
+    if not reviews:  # the cards load as the page scrolls: give it one more pass
         _, page, _ = await _render(links[0], scrolls=2)
         reviews = _tripadvisor_reviews(page, limit)
     return [_result("tripadvisor", node.get("name") or (_clean(title.group(1)) if title else query), links[0],
@@ -511,11 +536,32 @@ async def letterboxd(query: str, limit: int) -> list[dict]:
                     node.get("description", ""), reviews)]
 
 
+async def _goodreads_book(query: str) -> dict:
+    """The first book of a Goodreads search, read from the search page. Goodreads' search redirects
+    in a loop for plain HTTP clients, so the agent Chrome reads it."""
+    _, page, _ = await _page(f"https://www.goodreads.com/search?q={quote(query)}")
+    for card in page.split('data-testid="book-item-content">')[1:]:
+        title = re.search(r'data-testid="book-item-title"><a href="([^"]+)">(.*?)</a>', card)
+        if not title:
+            continue
+        rating = re.search(r'aria-label="Rating ([\d.]+) out of 5"', card)
+        count = re.search(r'data-testid="book-item-ratings-count">(.*?)</span>', card, re.DOTALL)
+        return {"title": _clean(title.group(2)),
+                "url": title.group(1) if title.group(1).startswith("http") else "https://www.goodreads.com" + title.group(1),
+                "info": " · ".join(x for x in (f"rating {rating.group(1)}" if rating else "",
+                                               _clean(count.group(1)) if count else "") if x)}
+    return {}
+
+
 async def goodreads_reviews(query: str, limit: int) -> list[dict]:
-    found = await media.goodreads(query, 1)
-    if not found:
+    found = []
+    try:
+        found = await media.goodreads(query, 1)
+    except Exception:  # noqa: BLE001 - Goodreads' search page refuses plain HTTP clients
+        found = []
+    book = found[0] if found else await _goodreads_book(query)
+    if not book:
         return []
-    book = found[0]
     _, page, _ = await _page(book["url"])
     node = _schema(page, "Book")
     agg = node.get("aggregateRating") or {}
@@ -697,7 +743,7 @@ async def search(query: str, kind: str, limit: int) -> str:
     limit = max(2, min(limit, 4))
     functions = KINDS[kind]
     runs = await asyncio.gather(*(f(query, limit) for f in functions), return_exceptions=True)
-    logins, notes, parts = [], [], []
+    logins, notes, parts, problems = [], [], [], []
     for f, payload in zip(functions, runs):
         name = f.__name__
         if isinstance(payload, chrome.LoginRequired):
@@ -706,10 +752,15 @@ async def search(query: str, kind: str, limit: int) -> str:
             notes.append(f"{name}: login needed")
             continue
         if isinstance(payload, Exception):
+            if kind == "place":  # one place source down must not hide the other three
+                notes.append(f"{name}: no matching result")
+                problems.append(f"{name} failed: {type(payload).__name__}: {payload}"[:220])
+                continue
             notes.append(f"{name}: failed ({type(payload).__name__}: {payload})"[:220])
             continue
         matched = [x for x in payload if _matches(query, x["title"])]
         notes.append(f"{name}: ok ({len(matched)})" if matched else f"{name}: no matching result")
         parts += [f"== {name} ==\n{_format(x)}" for x in matched]
     head = "\n".join(logins) + "\n\n" if logins else ""
-    return head + f"sources: {', '.join(notes)}\n\n" + "\n\n".join(parts)
+    tail = "\n".join(f"(source problem) {p}" for p in problems)
+    return head + f"sources: {', '.join(notes)}\n\n" + "\n\n".join(parts) + ("\n\n" + tail if tail else "")

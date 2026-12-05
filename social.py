@@ -3,12 +3,13 @@ endpoint), Bluesky (public AppView), Telegram channels (t.me/s web preview) and 
 profiles (the web app's JSON, often rate-limited)."""
 import asyncio
 import html as htmllib
+import json
 import random
 import re
 from urllib.parse import parse_qs, quote, urlparse
 
 import chrome
-from media import http
+from net import http
 
 
 def _clean(text: str) -> str:
@@ -38,17 +39,68 @@ async def x_post(user: str, post_id: str) -> str:
                 f"{t.get('text', '')}\n{t.get('favorite_count', 0)} likes · https://x.com/{user}/status/{post_id}")
 
 
+async def _x_fxtwitter(url: str, tries: int = 3) -> dict:
+    """fxtwitter's JSON. It answers 404 at random when its own rate limit trips, so retry a couple
+    of times before giving up on it."""
+    for attempt in range(tries):
+        try:
+            return (await http(url)).json()
+        except Exception:  # a 404 here is transient, not a broken endpoint
+            if attempt + 1 == tries:
+                raise
+            await asyncio.sleep(1.5 * (attempt + 1))
+
+
+async def _x_syndication(user: str) -> tuple[dict, list[dict]]:
+    """X's own embedded-timeline endpoint: the account and its top tweets, as JSON inside the page."""
+    page = (await http(f"https://syndication.twitter.com/srv/timeline-profile/screen-name/{quote(user)}",
+                       timeout=20)).text
+    found = re.search(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', page, re.DOTALL)
+    if not found:
+        raise ValueError("no timeline data in X's embed page")
+    timeline = json.loads(found.group(1))["props"]["pageProps"]["timeline"]["entries"]
+    tweets = [e["content"]["tweet"] for e in timeline if e.get("content", {}).get("tweet")]
+    if not tweets:
+        raise ValueError("X's embed page had no tweets")
+    return tweets[0]["user"], tweets
+
+
 async def x_profile(user: str, limit: int) -> str:
-    u = (await http(f"https://api.fxtwitter.com/{user}")).json()["user"]
-    out = [f"@{u['screen_name']} ({u.get('name', '')}) · {u.get('followers', 0):,} followers · "
-           f"{u.get('following', 0):,} following · {u.get('tweets', 0):,} posts · joined {u.get('joined', '')}",
-           u.get("description", ""), ""]
+    """An X account: a header line, then its recent posts. fxtwitter answers first; it rate-limits
+    by IP (a 404 at random), so X's own embedded timeline is the fallback."""
     try:
-        posts = (await http(f"https://api.fxtwitter.com/2/profile/{user}/statuses?count={limit}")).json()["results"]
-        out += [f"--- {p.get('created_at', '')} {p.get('url', '')}\n{p.get('text', '')}" for p in posts[:limit]]
+        u = (await _x_fxtwitter(f"https://api.fxtwitter.com/{user}"))["user"]
+        out = [(f"@{u['screen_name']} ({u.get('name', '')}) · {u.get('followers', 0):,} followers · "
+                f"{u.get('following', 0):,} following · {u.get('tweets', 0):,} posts · joined {u.get('joined', '')}"),
+               u.get("description", ""), ""]
+    except Exception as e:  # noqa: BLE001 - the embed timeline below still has the account
+        u, out = None, []
+        note = f"fxtwitter: {e}"
+    else:
+        note = ""
+    try:
+        results = (await _x_fxtwitter(f"https://api.fxtwitter.com/2/profile/{user}/statuses"))["results"]
+        out += [f"--- {p.get('created_at', '')} {p.get('url', '')}\n{p.get('text', '')}" for p in results[:limit]]
+        return "\n".join(out)
     except Exception as e:  # noqa: BLE001 - the profile alone is still worth returning
-        out.append(f"(recent posts unavailable: {e})")
-    return "\n".join(out)
+        note = f"{note}; fxtwitter posts: {e}".strip("; ")
+    try:
+        user_info, tweets = await _x_syndication(user)
+        if not out:
+            out = [(f"@{user_info['screen_name']} ({user_info.get('name', '')}) · "
+                    f"{user_info.get('followers_count', 0):,} followers · "
+                    f"{user_info.get('friends_count', 0):,} following · "
+                    f"{user_info.get('statuses_count', 0):,} posts · joined {user_info.get('created_at', '')[:10]}"),
+                   user_info.get("description", ""), ""]
+        out += [f"--- {t.get('created_at', '')} https://x.com/{user_info['screen_name']}/status/{t.get('id_str', '')}\n"
+                f"{htmllib.unescape(t.get('full_text', ''))}" for t in tweets[:limit]]
+        out.append("(X's embedded timeline: the account's top tweets, not its latest posts)")
+        return "\n".join(out)
+    except Exception as e:  # the account alone is still worth returning
+        if out:
+            out.append(f"(recent posts unavailable: {note}; {e})")
+            return "\n".join(out)
+        raise RuntimeError(f"{note}; {e}") from e
 
 
 async def bluesky(handle: str, post_id: str, limit: int) -> str:
@@ -57,13 +109,31 @@ async def bluesky(handle: str, post_id: str, limit: int) -> str:
         uri = quote(f"at://{handle}/app.bsky.feed.post/{post_id}", safe="")
         thread = (await http(f"{api}/app.bsky.feed.getPostThread?uri={uri}&depth=1")).json()["thread"]
         posts = [thread["post"]] + [r["post"] for r in thread.get("replies", [])[:limit] if "post" in r]
+        out = []
     else:
+        profile = (await http(f"{api}/app.bsky.actor.getProfile?actor={quote(handle)}")).json()
         feed = (await http(f"{api}/app.bsky.feed.getAuthorFeed?actor={quote(handle)}&limit={limit}")).json()["feed"]
-        posts = [f["post"] for f in feed]
-    return "\n".join(
-        f"--- @{p['author']['handle']} · {p['record'].get('createdAt', '')[:16]} · {p.get('likeCount', 0)} likes · "
-        f"{p.get('replyCount', 0)} replies · https://bsky.app/profile/{p['author']['handle']}/post/{p['uri'].rsplit('/', 1)[-1]}"
-        f"\n{p['record'].get('text', '')}" for p in posts)
+        out = [(f"@{profile.get('handle', handle)} ({profile.get('displayName', '')}) · "
+                f"{profile.get('followersCount', 0):,} followers · {profile.get('postsCount', 0):,} posts · "
+                f"joined {profile.get('createdAt', '')[:10]}"), profile.get("description", ""), ""]
+        posts = []
+        for entry in feed:
+            post = entry["post"]
+            repost = (entry.get("reason") or {}).get("$type") == "app.bsky.feed.defs#reasonRepost"
+            by = (entry.get("reason") or {}).get("by", {}).get("handle", "")
+            posts.append((post, repost, by))
+    if post_id:
+        lines = [f"--- @{p['author']['handle']} · {p['record'].get('createdAt', '')[:16]} · {p.get('likeCount', 0)} likes · "
+                 f"{p.get('replyCount', 0)} replies · "
+                 f"https://bsky.app/profile/{p['author']['handle']}/post/{p['uri'].rsplit('/', 1)[-1]}"
+                 f"\n{p['record'].get('text', '')}" for p in posts]
+    else:
+        lines = [f"--- {'reposted by @' + by + ' of ' if repost else ''}@{p['author']['handle']} · "
+                 f"{p['record'].get('createdAt', '')[:16]} · {p.get('likeCount', 0)} likes · "
+                 f"{p.get('replyCount', 0)} replies · "
+                 f"https://bsky.app/profile/{p['author']['handle']}/post/{p['uri'].rsplit('/', 1)[-1]}"
+                 f"\n{p['record'].get('text', '')}" for p, repost, by in posts]
+    return "\n".join(out + lines)
 
 
 async def telegram(channel: str, limit: int, query: str = "") -> str:
@@ -327,9 +397,22 @@ def is_social(url: str) -> bool:
         return False
 
 
-async def read(target: str, limit: int = 10) -> str:
-    network, parts = parse(target)
-    url = target if "//" in target else "https://" + target
+_HINTS = {"x": "For X, try a post URL (x.com/<user>/status/<id>) or fetch_page on the profile URL.",
+          "bluesky": "For Bluesky, try a post URL (bsky.app/profile/<handle>/post/<rkey>) or fetch_page on the URL.",
+          "telegram": "For Telegram, fetch_page on the channel preview (t.me/s/<channel>).",
+          "instagram": "For Instagram, try again in a few minutes or fetch_page on the URL.",
+          "linkedin": "For LinkedIn, the page must be visible to the signed-in account.",
+          "facebook": "For Facebook, the post must be visible to the signed-in account.",
+          "threads": "For Threads, try a post URL or fetch_page on the URL.",
+          "tiktok": "For TikTok, try a video URL or fetch_page on the URL.",
+          "quora": "For Quora, the question must be visible to the signed-in account.",
+          "pinterest": "For Pinterest, try a pin URL or fetch_page on the URL.",
+          "tumblr": "For Tumblr, fetch_page on the blog's RSS feed.",
+          "mastodon": "For Mastodon, fetch_page on the post URL.",
+          "discord": "For Discord, open the channel in the agent Chrome first."}
+
+
+async def _read(network: str, parts: list[str], url: str, limit: int) -> str:
     if network == "x":
         if len(parts) >= 3 and parts[1] == "status":
             return await x_post(parts[0], parts[2])
@@ -366,3 +449,15 @@ async def read(target: str, limit: int = 10) -> str:
     if network == "mastodon":
         return await mastodon(parts[0], parts[1:], limit)
     return await discord(url, limit)
+
+
+async def read(target: str, limit: int = 10) -> str:
+    """Read a public post or profile. Failures say what to try next for that platform."""
+    network, parts = parse(target)
+    url = target if "//" in target else "https://" + target
+    try:
+        return await _read(network, parts, url, limit)
+    except (ValueError, chrome.LoginRequired):
+        raise
+    except Exception as e:  # the caller shows the message, so it has to fit the platform
+        raise ValueError(f"Could not read {target}: {e}. {_HINTS.get(network, '')}") from e

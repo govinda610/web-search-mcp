@@ -9,33 +9,79 @@ from urllib.parse import quote
 
 from googlenewsdecoder import GoogleDecoderAsync
 
-from media import http
+from net import http
 from providers import ProviderError
 from store import trim
 
 GDELT = "https://api.gdeltproject.org/api/v2/doc/doc"
 _gdelt_lock = asyncio.Lock()
 _gdelt_last = 0.0
+_gdelt_limited_until = 0.0  # GDELT's per-IP limit does not reset in seconds
+_gdelt_cache: dict[str, tuple[float, dict]] = {}
+GDELT_CACHE_TTL = 120  # seconds a GDELT answer is reused: it changes by the hour, not the second
 
 
-async def _gdelt_get(params: dict) -> dict:
-    """GDELT asks for at most one request every 5 seconds."""
-    global _gdelt_last
+async def _gdelt_get(params: dict, timeout: int = 25) -> dict:
+    """GDELT asks for at most one request every 5 seconds and answers 429 to anything faster.
+    Wait, back off when it does, and keep the answer for a couple of minutes."""
+    global _gdelt_last, _gdelt_limited_until
+    if time.time() < _gdelt_limited_until:
+        raise RuntimeError("GDELT is rate-limiting this IP (it allows one request every 5 seconds). "
+                           "Try again in a minute.")
+    qs = "&".join(f"{k}={quote(str(v))}" for k, v in params.items())
+    cached = _gdelt_cache.get(qs)
+    if cached and time.time() - cached[0] < GDELT_CACHE_TTL:
+        return cached[1]
     async with _gdelt_lock:
         wait = 5.0 - (time.time() - _gdelt_last)
         if wait > 0:
             await asyncio.sleep(wait)
-        qs = "&".join(f"{k}={quote(str(v))}" for k, v in params.items())
-        r = await http(f"{GDELT}?{qs}", timeout=25)  # GDELT can take well over media.http's default 12s
-        _gdelt_last = time.time()
-        return r.json()
+        url = f"{GDELT}?{qs}"
+        waits = (15,)  # one retry after a 429: GDELT's per-IP limit does not reset in seconds
+        for attempt in range(len(waits) + 1):
+            try:
+                # no browser fingerprint: GDELT is a plain JSON API, and a 429 must not open a tab
+                # in the agent Chrome to solve a challenge that is not there.
+                r = await http(url, timeout=timeout, impersonate="")
+            except Exception as e:  # a 429 here means "too fast", not "broken"
+                _gdelt_last = time.time()
+                if "429" not in str(e):
+                    raise RuntimeError(f"GDELT refused the request: {e}") from e
+                if attempt == len(waits):
+                    _gdelt_limited_until = time.time() + 60
+                    raise RuntimeError(f"GDELT refused the request: {e}") from e
+                await asyncio.sleep(waits[attempt])
+                continue
+            _gdelt_limited_until = 0.0
+            _gdelt_last = time.time()
+            data = r.json()
+            _gdelt_cache[qs] = (time.time(), data)
+            trim(_gdelt_cache)
+            return data
+    raise RuntimeError("GDELT refused the request (rate limited)")
 
 
 async def news_trends(query: str, timespan: str = "1w", limit: int = 10) -> str:
     """Recent articles plus daily coverage volume for a topic, via GDELT's DOC 2.0 API."""
-    volume = await _gdelt_get({"query": query, "mode": "TimelineVolRaw", "format": "json", "timespan": timespan})
-    articles = await _gdelt_get({"query": query, "mode": "ArtList", "format": "json",
-                                 "maxrecords": limit, "timespan": timespan})
+    articles, volume, notes = {}, {}, []
+    for name, params, timeout in (("articles", {"query": query, "mode": "ArtList", "format": "json",
+                                                "maxrecords": limit, "timespan": timespan}, 40),
+                                  ("coverage volume", {"query": query, "mode": "TimelineVolRaw", "format": "json",
+                                                       "timespan": timespan}, 25)):
+        try:
+            data = await _gdelt_get(params, timeout)
+        except Exception as e:  # noqa: BLE001 - GDELT rate-limits by IP; say so plainly
+            notes.append(f"{name} unavailable: {e}")
+            if "429" in str(e):
+                break  # the IP is limited: a second request would be limited too
+            continue
+        if name == "articles":
+            articles = data
+        else:
+            volume = data
+    if not articles and not volume:
+        raise RuntimeError("GDELT is rate-limiting this IP (it allows one request every 5 seconds): "
+                           + "; ".join(notes) + ". Try again in a minute.")
     lines = [f"coverage volume ({timespan}):"]
     points = (volume.get("timeline") or [{}])[0].get("data", [])
     seen_days: dict[str, int] = {}
@@ -47,6 +93,7 @@ async def news_trends(query: str, timespan: str = "1w", limit: int = 10) -> str:
     lines.append("\narticles:")
     for a in articles.get("articles", [])[:limit]:
         lines.append(f"- {a.get('title', '')} ({a.get('domain', '')}, {a.get('seendate', '')})\n  {a.get('url', '')}")
+    lines += notes
     return "\n".join(lines)
 
 

@@ -193,7 +193,7 @@ def note_value(note: str) -> tuple[int | None, str | None]:
     """A source's note as (results, None), or (None, the problem)."""
     if m := re.fullmatch(r"ok \((\d+)\)|(\d+)", note):
         return int(m[1] or m[2]), None
-    if note == "no matching result":
+    if note == "no matching result" or note.startswith("skipped: needs"):  # a source waiting for a key is not broken
         return 0, None
     return None, note or "no status line"
 
