@@ -31,29 +31,31 @@ if _REAL_STATE.exists():
     shutil.copytree(_REAL_STATE, _TEST_STATE, ignore=shutil.ignore_patterns("cache"))
 atexit.register(shutil.rmtree, _TEST_STATE.parent, ignore_errors=True)  # the copy is ~270 MB (models/)
 os.environ["WEB_MCP_STATE_DIR"] = str(_TEST_STATE)
+from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
+
+import agent  # noqa: E402
 import crawl  # noqa: E402
 import discover  # noqa: E402
 import fetch  # noqa: E402
 import index  # noqa: E402
 import llm  # noqa: E402
-import agent  # noqa: E402
 import media  # noqa: E402
 import mirrors  # noqa: E402
 import movies  # noqa: E402
+import net  # noqa: E402
 import ocr  # noqa: E402
 import papers  # noqa: E402
 import providers  # noqa: E402
 import quality  # noqa: E402
 import quota  # noqa: E402
 import rerank  # noqa: E402
-import solver  # noqa: E402
 import research  # noqa: E402
 import server  # noqa: E402
 import social  # noqa: E402
+import solver  # noqa: E402
 import sources  # noqa: E402
 import torrent  # noqa: E402
 import watch  # noqa: E402
-from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 
 RESULTS = []
 LOCAL = ("searxng", "duckduckgo")
@@ -120,6 +122,34 @@ async def unit_tests():
         hit = solver.entry("https://1337x.to/torrent/1")
     finally:
         solver._PATH = jar_path
+    class _Resp:  # a public page that redirects to this machine
+        status_code, headers, content = 302, {"location": "http://127.0.0.1:8888/healthz"}, b""
+
+    class _Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def request(self, *a, **kw):
+            return _Resp()
+
+    real_session, real_check = net.AsyncSession, fetch.check_url
+    async def public_first(url):
+        if "127.0.0.1" in url:
+            await real_check(url)
+    net.AsyncSession, fetch.check_url = _Session, public_first
+    try:
+        verdict = await outcome(media.http("https://example.com/r", timeout=5))
+    finally:
+        net.AsyncSession, fetch.check_url = real_session, real_check
+    ok("unit: media.http refuses a redirect to a local address", "local/private" in str(verdict), str(verdict)[:100])
+    ok("unit: fetch flags bot-check pages and JS shells",
+       fetch.is_wall_text("Checking your browser before you access eBay. Please wait")
+       and not fetch.is_wall_text("A long article about browsers. " * 60)
+       and fetch.is_shell("https://shop.example/search?q=x", "menu", b"<script>" * 6 + b"x" * 20_000)
+       and not fetch.is_shell("https://en.wikipedia.org/wiki/X", "text " * 3000, b"<script>" * 6 + b"x" * 300_000), "")
     ok("unit: challenge cookie jar keeps only challenge cookies", got == {"cf_clearance": "abc"} and hit
        and hit[0] == {"cf_clearance": "abc"} and hit[1] == "UA/1.0", str(hit))
     ok("unit: rows are labelled with their platform; filters keep the matching ones",
@@ -851,9 +881,10 @@ async def media_quality_tests():
 
 # ---- arXiv ids, Reddit rate limits, monitor, knowledge health, Wikidata, SEC, places, GDELT ----
 async def data_tests():
+    import httpx
+
     import fetch
     import health
-    import httpx
     import knowledge
     import live
     import monitor
@@ -999,6 +1030,21 @@ async def browser_tests():
     import browser_actions as ba
     import chrome
 
+    # the tab janitor: an orphaned working tab (its connection gone, never closed) is closed once it is too old
+    async with chrome.browser() as b:
+        orphan = await chrome.open_tab(b, "https://example.com/")
+        orphan_id = chrome._tab_ids[orphan]
+    with chrome._tabs_locked() as records:
+        records[orphan_id]["touched"] = 0  # only this tab is "old"; other processes' tabs are left alone
+    closed = await chrome.sweep(force=True)
+    async with httpx.AsyncClient(timeout=5) as c:
+        for _ in range(10):  # Chrome drops a closing target from its list a moment later
+            still = any(x["id"] == orphan_id for x in (await c.get(os.environ["CHROME_CDP_URL"].rstrip("/") + "/json/list")).json())
+            if not still:
+                break
+            await asyncio.sleep(0.3)
+    ok("browser: the janitor closes an orphaned tab", not still and any("example.com" in u for u in closed), str(closed)[:90])
+
     asked, answer = [], {"allow": False}
 
     async def fake_dialog(text):
@@ -1051,19 +1097,19 @@ async def browser_tests():
         page2 = await server.browser_click(more_ref)
         ok("browser: HN More -> page 2 (no gate)", "navigated" in page2 and "p=2" in ba.S.page.url and not asked, ba.S.page.url)
         stale = await err(server.browser_click(more_ref))
-        ok("browser: stale ref gives the teaching error", "previous page" in stale and "browser_state" in stale, stale)
+        ok("browser: stale ref gives the teaching error", "previous page" in stale and "action='state'" in stale, stale)
         full = await server.browser_state()
         hn_all = len(full)
-        ok("browser: open output is capped, state pages the rest", "more lines" in hn and "browser_state" in hn and hn_all <= 9000, f"{hn_size} / {hn_all}")
+        ok("browser: open output is capped, state pages the rest", "more lines" in hn and 'action="state"' in hn and hn_all <= 9000, f"{hn_size} / {hn_all}")
         junk = await err(server.browser_click(999999))
         ok("browser: unknown ref teaches", "not in the last snapshot" in junk, junk)
 
-        # --- DuckDuckGo html search box ---------------------------------------------------
-        await server.browser_open("https://html.duckduckgo.com/html/")
+        # --- a site's search box (Wikipedia: DuckDuckGo's html page is unreachable from some networks) ---
+        await server.browser_open("https://en.wikipedia.org/wiki/Special:Search")
         box = re.search(r'\[(\d+)\] (?:searchbox|textbox)', await server.browser_state(find="search|textbox")).group(1)
         asked.clear()
         res = await server.browser_type(box, "python asyncio", enter=True)
-        ok("browser: DDG type + Enter searches (no gate)", "navigated" in res and not asked and ba.S.refs and len(ba.S.refs) > 5, res[:140])
+        ok("browser: type + Enter searches (no gate)", "navigated" in res and not asked and ba.S.refs and len(ba.S.refs) > 5, res[:140])
 
         # --- fixtures on 127.0.0.1 ---------------------------------------------------------
         os.environ["FETCH_ALLOW_PRIVATE"] = "0"
@@ -1185,7 +1231,7 @@ async def browser_tests():
            and "my-own-secret-9" not in log and "hunter22abc" not in log and "ada@example.com" in log, len(rows))
         closed = await server.browser_close()
         ok("browser: close shuts the tab", "closed" in closed and ba.S.page is None, closed)
-        ok("browser: action after close says to open", "browser_open" in await err(server.browser_click(1)))
+        ok("browser: action after close says to open", "action='open'" in await err(server.browser_click(1)))
         print(f"  [browser sizes] httpbin form open output: {form_size} chars; HN open: {hn_size} chars; HN full state: {hn_all} chars")
     finally:
         for srv in servers:
@@ -1235,7 +1281,7 @@ async def transport_stdio():
         async with ClientSession(rw, ww) as s:
             init = await s.initialize()
             names = sorted(t.name for t in (await s.list_tools()).tools)
-            want = sorted(set(server.TOOL_GROUPS["search"]) | {"fetch_page"} | server.ALWAYS_ON)
+            want = sorted((set(server.TOOL_GROUPS["search"]) | {"fetch_page"} | server.ALWAYS_ON) - server.HIDDEN_TOOLS)
             ok("transport: MCP_TOOLS picks the tools", names == want, str(names))
             text = init.instructions + str([t.description for t in (await s.list_tools()).tools])
             ok("transport: no mention of tools turned off", not re.search(r"\b(media_search|paper_search|fetch_pages)\b", text),
@@ -1291,9 +1337,10 @@ async def toolsearch_tests():
     import statistics
     import subprocess
 
-    import toolcards
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
+
+    import toolcards
 
     index = server._card_index()
     names = {c["name"] for c in index.cards}
@@ -1377,7 +1424,7 @@ async def toolsearch_tests():
         async with ClientSession(rd, wr) as s:
             await s.initialize()
             listed = {t.name for t in (await s.list_tools()).tools}
-            ok("toolsearch: MCP_TOOLS=find lists only find, call, always-on", listed == {"find", "call"} | server.ALWAYS_ON,
+            ok("toolsearch: MCP_TOOLS=find lists only find, call, always-on", listed == {"find", "call"} | (server.ALWAYS_ON - server.HIDDEN_TOOLS),
                str(sorted(listed)))
             res = await s.call_tool("call", {"tool": "similar_pages", "args": {}})
             ok("toolsearch: MCP_TOOLS=find still reaches every tool", "url: required" in res.content[0].text, res.content[0].text)
@@ -1712,8 +1759,14 @@ async def shopping_tests():
     ok("shopping: compare IN cheapest first", "₹" in cin and ("amazon.in" in cin.lower() or "flipkart" in cin.lower()),
        cin.splitlines()[1][:90] if len(cin.splitlines()) > 1 else cin[:90])
     us = await outcome(shopping.compare("sony wh-1000xm5", "US"))
-    ok("shopping: compare US (Google Shopping or Amazon fallback)",
-       "prices for" in us or "CAPTCHA" in us or "no prices" in us, us[:90])
+    ok("shopping: compare US in dollars (Amazon.com, Walmart)", "prices for" in us and "$" in us and "₹" not in us, us[:90])
+    ok("shopping: exact model only, no accessories",
+       shopping._matches("boat airdopes 141", "boAt Airdopes 141 Gen 2 Earbuds")
+       and not shopping._matches("boat airdopes 141", "boAt Airdopes 148 Earbuds")
+       and not shopping._matches("iphone 16 128gb", "Apple iPhone 16 Plus 128 GB")
+       and not shopping._matches("iphone 16 128gb", "Apple iPhone 16e 128 GB")
+       and shopping._short_flipkart("https://www.flipkart.com/x/p/itm1?pid=AB&lid=L&q=y")
+       == "https://www.flipkart.com/x/p/itm1?pid=AB", "")
 
 
 async def agent_tests():
@@ -1886,7 +1939,7 @@ async def alerts_tests():
            f"{time.monotonic() - t:.1f}s")
 
         state = {name: "up" for name in alerts.SERVICES}
-        state.update(crawl4ai=None, chrome=None)  # not configured here
+        state.update(chrome=None)  # not configured here
 
         async def probe(name):
             if state[name] is None:

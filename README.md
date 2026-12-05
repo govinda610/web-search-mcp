@@ -8,38 +8,56 @@ used only when local search fails, and every one is quota-tracked.
 
 ## Tools
 
-24 tools; 23 are advertised (`fetch_pages` still works but is hidden, see below). Parameters
-shown are the ones agents see.
+25 tools are advertised. Several merged tools stand in for the narrower ones they replaced (`download`
+for `book_download` and `media_download`, `browser` for the 13 `browser_*` tools, and so on; the table
+in "Older tool names" below lists them). The old names still work through `call` and direct MCP calls,
+but are not listed, so a small model sees one tool per job. Parameters shown are the ones agents see.
 
 | Tool | What it does |
 |---|---|
-| `web_search(query, num_results, include_domains, recency, depth, more_queries)` | Local SearXNG first, other providers only when it fails. `include_domains`: only these sites (subdomains count). `recency`: `day`/`week`/`month`/`year`. `more_queries`: up to 9 extra phrasings run in parallel. `depth="advanced"`: reads the top 5 pages and adds their most relevant passages. Results are numbered, with publish dates when known, reranked by a small local cross-encoder, and de-duplicated by URL, by title and by arXiv id / DOI. SearXNG's own extras are shown when it has them: `Did you mean:` corrections, a `Direct answer:`, and `Related searches:`. **Accepted but not advertised** (to save context): `strategy` (`fallback` / `merge` / `exhaustive`), `exclude_domains`, `filetype` (`pdf`, `pptx`, `csv`: the operator is sent and the URLs are checked too, since several engines ignore it), `page`, `language` (`en`, `en-IN`), `safesearch`, `max_chars` (output budget), `answer` (LLM synthesis with [n] citations), `similar_to` |
-| `similar_pages(url, query, num_results)` | Pages like a given URL, from other sites: its title and key terms are searched, then reranked against its opening text. `query` narrows the topic |
-| `news_search(query, num_results, recency, trends)` | Recent news from SearXNG's news engines and Google News in parallel (Google's redirect links resolved to the publisher's URL), Tavily as fallback. `trends`: daily coverage volume plus articles from GDELT |
+| `web_search(query, num_results, include_domains, recency, depth, more_queries)` | Local SearXNG first, other providers only when it fails. `include_domains`: only these sites (subdomains count). `recency`: `day`/`week`/`month`/`year`. `more_queries`: up to 9 extra phrasings run in parallel. `depth="advanced"`: reads the top 5 pages and adds their most relevant passages. Results are numbered, with publish dates when known, reranked by a small local cross-encoder, and de-duplicated by URL, by title and by arXiv id / DOI. SearXNG's own extras are shown when it has them: `Did you mean:` corrections, a `Direct answer:`, and `Related searches:`. **Accepted but not advertised** (to save context): `strategy` (`fallback` / `merge` / `exhaustive`), `exclude_domains`, `filetype` (`pdf`, `pptx`, `csv`: the operator is sent and the URLs are checked too, since several engines ignore it), `page`, `language` (`en`, `en-IN`), `safesearch`, `max_chars` (output budget), `answer` (LLM synthesis with [n] citations). `similar_to` (a URL): pages like that one from other sites, its title and key terms searched and reranked against its opening text |
+| `news_search(query, num_results, recency, trends)` | Recent news from SearXNG's news engines and Google News in parallel (Google's redirect links resolved to the publisher's URL), Tavily as fallback. `trends`: daily coverage volume plus articles from GDELT (it allows one request per 5 seconds per IP: a refusal is retried once after 15 s, answers are cached 2 minutes, and a rate limit is reported in plain words) |
 | `image_search(query, num_results)` | Image results via SearXNG image vertical |
 | `knowledge_search(query, sites, num_results)` | Sites that web search indexes poorly, asked through their own APIs in parallel. 36 sources, listed below. Default: wikipedia, hackernews, stackoverflow, github, openreview, huggingface_papers |
 | `live_data(kind, query)` | Current numbers: stocks, currency, crypto, weather, economy, places, SEC filings, flights, sports, weather alerts, Spotify, Twitch. Kinds listed below |
 | `reviews(kind, query, num_results)` | Ratings, counts and 1-4 review excerpts per source, labelled positive or negative, from several review sites at once. Kinds listed below. A source that found a different thing says "no matching result" and the others still count. If the first line is `LOGIN NEEDED: ...`, log in in the agent Chrome and call again |
 | `jobs_search(query, location, sources, num_results)` | Jobs from 93 companies' public ATS boards (Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Workday), HN "Who is hiring" and remote boards (Remotive, Himalayas, RemoteOK, Arbeitnow); add `linkedin` / `naukri` to `sources` to search those through the agent Chrome. Lines: title · company · location · remote · posted · url |
-| `price_history(product)` | pricehistory.app summary for an Amazon.in/Flipkart URL, ASIN or name: current, lowest (+date), average, highest (+date), MRP, recent drops, and a good / average / high price verdict |
-| `shop_compare(query, country)` | Prices across stores, cheapest first. `IN`: Smartprix plus Amazon.in, Flipkart, Croma, Reliance Digital. Other countries (US, UK, DE, AE, SG...): Google Shopping through the agent Chrome, falling back to that country's Amazon. Cached 6 h |
 | `paper_search(query, num_results, year_from, year_to)` | Papers from arXiv, Semantic Scholar, Google Scholar, PubMed, EuropePMC, OpenAIRE (via SearXNG), plus direct arXiv, Semantic Scholar (`SEMANTIC_SCHOLAR_API_KEY` optional) and OpenAlex (`OPENALEX_API_KEY` optional) APIs, Crossref, bioRxiv/medRxiv and CORE (with `CORE_API_KEY`) in parallel, merged by title: authors, venue, citations, DOI, PDF link |
 | `paper_fetch(ref, save_dir, max_chars, start)` | arXiv id / DOI / URL → full text. DOIs resolve to open-access copies via OpenAlex, then Unpaywall, then Anna's Archive SciDB and LibGen. Optionally saves the PDF |
 | `fetch_page(url, max_chars, start, query, extract, method, as_of, urls)` | Page or PDF → markdown. Reddit, YouTube and social URLs auto-route. `query`: only the most relevant passages, ranked by a small local cross-encoder. `extract`: LLM pulls structured JSON. `method`: force one stage (`plain`, `browser`, `chrome`, `tor`, `archive`). `as_of` (`2019`, `2019-06`, `2019-06-01`): the Wayback Machine copy closest to that date. `urls`: up to 20 pages at once instead of `url`, one section each, a failed page shows why without sinking the batch. Long documents are paged with `start`. Also accepted, not advertised: `max_age` (oldest cached copy to accept in seconds, `0` = live) |
-| `fetch_pages(urls, max_chars, query, extract, concurrency)` | Hidden: `fetch_page(urls=[...])` does the same. Up to 20 pages concurrently, never opens a visible browser window, 45 seconds per page |
-| `site_map(url, num_results, path_filter, start)` | A site's pages from its sitemaps (robots.txt, sitemap.xml, nested indexes, .gz), or its front-page links when it has none, topped up from Common Crawl's URL index when those are few. Paged with `start` |
-| `crawl_site(url, query, num_pages, max_depth, path_filter, max_chars_each)` | Reads up to 100 pages of one site (sitemap first, then links, most relevant first, staying under the start path) and returns each page's passages most relevant to `query` |
+| `crawl_site(url, query, num_pages, max_depth, path_filter, max_chars_each, mode)` | `mode="read"` (default): reads up to 100 pages of one site (sitemap first, then links, most relevant first, staying under the start path) and returns each page's passages most relevant to `query`. `mode="map"`: lists up to 1000 of the site's page URLs from its sitemaps (robots.txt, sitemap.xml, nested indexes, .gz), or its front-page links when it has none, topped up from Common Crawl's URL index |
 | `page_history(url, num_results, year_from, year_to)` | A page's Wayback Machine snapshots, newest first, one per distinct version |
-| `page_watch(action, url, query)` | `check` a page: the first call saves it, later calls show a diff of what changed. `query` limits the watch to paragraphs with those words. `list` and `forget` |
-| `youtube_transcript(url, lang, max_chars, start, comments)` | Captions/auto-generated transcripts with [m:ss] marks, paged; with no captions, the audio is transcribed locally with whisper.cpp (needs `brew install whisper-cpp` and a ggml model, see `WHISPER_MODEL`). `comments=N` adds the video's top N comments (up to 100) |
-| `podcast_transcript(feed, episode, max_chars, start)` | A podcast episode's transcript with [m:ss] marks. `feed`: the RSS URL (`knowledge_search(sites=["podcasts"])` gives it) or an Apple Podcasts episode link; `episode`: words from its title, empty = newest. Uses the feed's own `<podcast:transcript>` (VTT, SRT, JSON, HTML, text) when it has one, otherwise whisper.cpp (slow: about 5 s per minute of audio, 90 minutes at most) |
-| `social_fetch(target, num_results, sort, window)` | Posts, profiles, channels and feeds. Reddit (post, `r/name`, `u/name`, `search: words`, `r/name search: words`; `sort` hot/new/top/best, `window` hour to all for `sort=top`), X/Twitter, Bluesky, Mastodon (any instance), Telegram (`t.me/s/<channel>?q=word` searches a channel), Tumblr, Pinterest, TikTok, Instagram, Threads, LinkedIn, Facebook, Quora, and Discord channels. The first line of a Reddit answer names the route used. See Fetching and Reddit below for which need the agent Chrome |
+| `transcript(url, episode, lang, max_chars, start, comments)` | A video's or podcast episode's transcript with [m:ss] marks, paged with `start`. Videos (YouTube and others): captions or auto captions, or the audio transcribed locally with whisper.cpp when there are none (`brew install whisper-cpp` and a ggml model, see `WHISPER_MODEL`); `comments=N` adds the top N comments. Podcasts (an RSS feed URL from `knowledge_search(sites=["podcasts"])` or an Apple Podcasts link; `episode`: words from its title, empty = newest): the feed's own `<podcast:transcript>` when it has one, otherwise whisper.cpp (about 5 s per minute of audio, 90 minutes at most) |
+| `social_fetch(target, num_results, sort, window)` | Posts, profiles, channels and feeds. Reddit (post, `r/name`, `u/name`, `search: words`, `r/name search: words`; `sort` hot/new/top/best, `window` hour to all for `sort=top`), X/Twitter, Bluesky, Mastodon (any instance), Telegram (`t.me/s/<channel>?q=word` searches a channel), Tumblr, Pinterest, TikTok, Instagram, Threads, LinkedIn, Facebook, Quora, and Discord channels. The first line of a Reddit answer names the route used. X profiles (`@handle`) come from fxtwitter, retried because it fails at random, then X's own embed timeline; Bluesky profiles start with a header line (followers, posts, joined) and mark reposts. A failure names what to try for that platform. See Fetching and Reddit below for which need the agent Chrome |
 | `deep_research(question, depth, sub_questions, report)` | Multi-round research: plans sub-queries (or takes yours in `sub_questions`), searches, reads the best pages, notes gaps, searches again, then writes a report citing every claim as [n]. `report=False` returns the sources and their best passages without the write-up, for an agent that writes its own. `standard` ~4 min / 8 sources, `deep` ~8 min / 16 |
 | `media_search(query, category, num_results, sites, platform, format, min_size_mb, max_size_mb)` | Books, comics, magazines, manga/manhwa, anime, movies, TV/K-drama, games, audiobooks, music, podcasts, software, subtitles. Parallel across sources; filters by system (windows, mac, linux, android, ios, playstation, xbox, switch: also passed to The Pirate Bay and Knaben as their own category codes), file format (epub, pdf, cbz, flac, mkv, apk, ...) and size; returns what the title is and where to get it: magnets with seeders (`media_download`), md5s (`book_download`), install commands for packages and app stores, direct links. Sources per category below |
-| `book_download(md5, save_dir, wait_seconds)` | Downloads a book/comic/paper by md5: LibGen, then Z-Library with a free account, then Anna's Archive through the agent Chrome. Every file is checked against its md5 and named after the title and author it was found under. Waits up to 90 s; a slower download carries on as a background job (shown in the search page's Downloads panel) and calling again with the same md5 reports on it. `media_download` works the same way |
-| `media_download(url, format, max_height, save_dir, playlist, subtitles)` | Video or audio from YouTube and ~1800 other sites (yt-dlp + ffmpeg): mp4 (H.264, plays everywhere), mkv, webm, or audio only as mp3, m4a, opus, flac, wav. Resolution cap, playlists (first 50 items), embedded English subtitles, progress notifications. A magnet link from `media_search` downloads the torrent with aria2c, adding public trackers so peers are found, without seeding afterwards; one that stalls for 5 minutes is abandoned |
-| `release_watch(action, query, category, min_quality)` | Watches for a movie/show/anime release at or above a quality (`WEB-DL` by default, so cam copies don't count) and sends a macOS notification when one appears. Checked every `WATCH_INTERVAL_HOURS` (6) by the HTTP server, or on `action="check"` |
+| `download(target, format, max_height, save_dir, playlist, wait_seconds)` | Saves what `media_search` or `paper_fetch` found. `target` is a book md5 or Z-Library key (books, comics, papers: LibGen, then Z-Library with a free account in the agent Chrome, then Anna's Archive; every file is checked against its md5 and named `Title - Author`), a magnet link (aria2c with public trackers, no seeding afterwards; a torrent stalled for 5 minutes is abandoned), or a page URL (YouTube and ~1800 other sites through yt-dlp + ffmpeg: mp4, mkv, webm, or audio as mp3, m4a, opus, flac, wav; `max_height` caps the resolution; `playlist` takes up to 50 items). Waits up to `wait_seconds` (90); a slower download carries on as a background job (shown in the search page's Downloads panel), and calling again with the same target reports on it |
+| `prices(query, country, history)` | Prices across stores, cheapest first, for the exact model asked about. Up to 3 listings per store; listings of another model (a "141" query never shows a 148) and accessories are dropped and counted. `IN`: Smartprix, Amazon.in and Flipkart directly, plus Croma, Reliance Digital, Tata CLiQ and Vijay Sales through the agent Chrome. `US`: Amazon.com and Walmart. UK, DE, AE, SG...: that country's Amazon in its own currency (Google Shopping was dropped: it answers scripted visits with a CAPTCHA). `history=True`: pricehistory.app for an Amazon.in/Flipkart URL, ASIN or name: current, lowest (+date), average, highest (+date), MRP, recent drops and a good / average / high verdict. Cached 6 h |
+| `watch(action, kind, query, interval_hours, category, min_quality, since)` | Subscriptions that bring news to you, checked by the HTTP server in the background. `kind`: `rss`, `hn`, `hn_hiring`, `ats_jobs`, `reddit`, `github_releases`, `search`, `page` (a URL: `check` shows what changed since the last check, optionally only paragraphs with given words) or `release` (a film/show/anime title: a macOS notification when a copy at `min_quality`, WEB-DL by default, appears). `action`: `new` (what arrived; call it at the start of a session), `add`, `remove`, `list`, `read`, `clear`, `check` |
+| `browser(action, url, ref, ...)` | Acts on pages in the agent Chrome: `open`, `state`, `click`, `type`, `select`, `press`, `scroll`, `wait`, `form`, `upload`, `downloads`, `screenshot`, `close`. See "Browser actions" below |
+| `personal(source, query, item, since, until, ...)` | The user's own data, read-only: `gmail`, `calendar`, `drive`, `chrome_history`, `bookmarks`, `whatsapp`, `telegram`. See "Personal accounts" below |
+| `setup(action, source, group)` | `status`: every key, login, local service and personal account, one line each, problems first. `connect`: the login page or sign-up link for a source, to hand to the user. `test`: re-check one source. Always on |
+| `find(need, num_results)`, `call(tool, args)` | Tool search for small agents, see "Tool search and small agents" below |
 | `server_status(check_new_sources)` | Monthly usage per search provider, LLM call counts, current working mirror per site, download folder sizes, sources skipped after repeated failures. `check_new_sources`: what's new or moved in Prowlarr's indexer list and FMHY's starred sites since the last check |
+
+### Older tool names
+
+These still work (direct MCP calls, `call`, `ws call`) and keep their own parameters, but are not listed:
+
+| Old name | Now |
+|---|---|
+| `book_download(md5)`, `media_download(url)` | `download(target)` |
+| `youtube_transcript(url)`, `podcast_transcript(feed, episode)` | `transcript(url, episode)` |
+| `shop_compare(query, country)`, `price_history(product)` | `prices(query, country, history)` |
+| `alerts`, `alerts_subscribe`, `alerts_unsubscribe`, `page_watch`, `release_watch` | `watch(action, kind)` |
+| `setup_status`, `setup_connect`, `setup_test` | `setup(action)` |
+| `site_map(url)` | `crawl_site(url, mode="map")` |
+| `similar_pages(url)`, `fetch_pages(urls)` | `web_search(similar_to=url)`, `fetch_page(urls=[...])` |
+| `browser_open`, `browser_click`, ... (13) | `browser(action="open")`, `browser(action="click")`, ... |
+| `gmail_search`, `gmail_thread`, `calendar_events`, `drive_search`, `drive_read`, `chrome_history_search`, `chrome_bookmarks`, `whatsapp_*`, `telegram_*` | `personal(source, query, item)` |
+
+Common argument slips are accepted too: `q` for `query`, `limit`/`n` for `num_results`, `url` or `query`
+for `social_fetch`'s `target`, `product` for `prices`' `query`.
 
 ### `knowledge_search` sources
 
@@ -52,8 +70,8 @@ Pass names in `sites`. Each result has its URL, date and signals (stars, score, 
 | Q&A and forums | `stackoverflow`, `stackexchange` (ten sites by default, or `site:dba query`), `hackernews`, `hackernews_comments`, `lobsters`, `lemmy`, `discourse` (`forum.example.com query`, else nine big forums), `fourchan` (ten boards, about 10 s), `reddit` (posts matching the words through the agent Chrome's search page; `r/rust async` searches one subreddit) |
 | Writing and products | `medium` (`tag:x`, `@user`, or search), `substack` (`name.substack.com words`, or search), `producthunt` |
 | ML and papers | `openreview`, `huggingface_papers`, `huggingface_models` |
-| Media | `youtube` (video search through yt-dlp), `podcasts` (episode search; the feed URL goes to `podcast_transcript`) |
-| Health, law, government | `clinicaltrials`, `openfda` (drug labels), `courtlistener` (US case law), `federalregister`, `patents` (US, needs `USPTO_ODP_API_KEY`), `indiankanoon` (Indian case law), `datagovin` (India's open data catalogue), `rbi` (RBI press releases and notifications) |
+| Media | `youtube` (video search through yt-dlp), `podcasts` (episode search; the feed URL goes to `transcript`) |
+| Health, law, government | `clinicaltrials`, `openfda` (drug labels), `courtlistener` (US case law, needs a free `COURTLISTENER_TOKEN`; skipped without one while the others answer), `federalregister`, `patents` (US, needs `USPTO_ODP_API_KEY`), `indiankanoon` (Indian case law), `datagovin` (India's open data catalogue), `rbi` (RBI press releases and notifications) |
 | Local | `history`: every page this server has fetched, from a local SQLite full-text index, offline |
 
 ### `live_data` kinds
@@ -92,18 +110,19 @@ Glassdoor, the agent Chrome renders them (one page at a time).
 
 1. **curl_cffi** with a Chrome TLS fingerprint (plain HTTP clients get 403s from Wikipedia, Medium, …)
 2. **Camoufox** stealth Firefox, only when step 1 is blocked (401/403/429/503 or a challenge
-   page) or gets a JavaScript app shell. Solves Cloudflare's JS challenge.
+   page) or gets a JavaScript app shell. A 200 page that is really a bot check ("Checking your
+   browser") or a shop search page whose products only load with JavaScript counts as blocked too,
+   and is never cached. Solves Cloudflare's JS challenge; on shop search pages it scrolls until prices
+   load, and product listings come back as one line per product rather than the article extractor's guess.
 3. **The agent Chrome**, only if `CHROME_CDP_URL` is set. See below.
-4. **Crawl4AI**, only if `CRAWL4AI_URL` is set: a local container that renders JS pages (also
-   used by `crawl_site`).
-5. **Camoufox in a visible window**, only when everything before it was blocked.
+4. **Camoufox in a visible window**, only when everything before it was blocked.
    DataDome (e.g. G2) detects headless browsers but lets a real window through. If the site
    shows a check that needs a person (DDoS-Guard's captcha on Anna's Archive, an "I'm not a
    robot" box), the window waits up to 2 minutes for you to solve it. The cookies it earns are
    saved to `state/browser-cookies.json` and reused by every later browser fetch, so each
    site's check is solved once. Set `FETCH_VISIBLE_BROWSER=0` to turn this stage off.
-6. **Firecrawl scrape** (paid, 1 credit a page) if `FIRECRAWL_API_KEY` is set, then the **Jina reader** if `JINA_API_KEY` is set.
-7. **archive.today, then the Wayback Machine**, when every live stage fails or the page is a
+5. **Firecrawl scrape** (paid, 1 credit a page) if `FIRECRAWL_API_KEY` is set, then the **Jina reader** if `JINA_API_KEY` is set.
+6. **archive.today, then the Wayback Machine**, when every live stage fails or the page is a
    paywall teaser (a short page with "subscribe to continue reading" or similar).
 
 `fetch_page(method=...)` runs one of these on its own when you know what a site needs:
@@ -123,6 +142,12 @@ FTS5, newest 20,000 pages), which `knowledge_search(sites=["history"])` searches
 A real Chrome with its own profile, logged in once to the sites you want an agent to read
 (Instagram, LinkedIn, Facebook, X, Quora, Discord, GitHub, Glassdoor…). It is read-only: pages
 are rendered and read, never posted to, liked or followed.
+
+Tabs are opened in the background, at most `CHROME_MAX_TABS` (6) at a time per process, and closed
+when the read is done. Every tab the server opens is recorded with its owner process, and a janitor
+in the HTTP server closes leftovers once a minute: tabs whose process is gone, working tabs open over
+20 minutes, login pages nobody used in 30 minutes, the `browser` tool's tab after 15 idle minutes,
+and stray blank tabs. Your own tabs in that Chrome are never recorded, so never closed.
 
 ```bash
 # .env
@@ -215,7 +240,7 @@ look-alike clones are rejected. State lives in `state/mirrors.json`.
 picks against the last check (`state/discovery.json`) and lists additions, removals and sites
 whose domains changed.
 
-**Anna's Archive downloads.** Free, no account: `book_download` opens a "slow partner server" page in the agent Chrome (it needs a real browser for DDoS-Guard), waits out the countdown (about a minute), and downloads the file, resuming when the partner server drops the connection (common; a 5 MB book can take ten minutes). Faster, optional: a membership is a one-time donation that lasts its period (from a month), with a daily fast-download quota. Set its account key as `ANNAS_SECRET_KEY` and the members' API is tried first; when it is unset, expired or over quota, the free route still runs. Anna's search also falls back to the agent Chrome when DDoS-Guard blocks the plain fetch.
+**Anna's Archive downloads.** Free, no account: `download` opens a "slow partner server" page in the agent Chrome (it needs a real browser for DDoS-Guard), waits out the countdown (about a minute), and downloads the file, resuming when the partner server drops the connection (common; a 5 MB book can take ten minutes). Faster, optional: a membership is a one-time donation that lasts its period (from a month), with a daily fast-download quota. Set its account key as `ANNAS_SECRET_KEY` and the members' API is tried first; when it is unset, expired or over quota, the free route still runs. Anna's search also falls back to the agent Chrome when DDoS-Guard blocks the plain fetch.
 
 **Z-Library.** Search works without an account. Downloads need a free account: set
 `ZLIB_EMAIL` and `ZLIB_PASSWORD` in `.env`. The login is cached in `state/zlibrary-login.json`
@@ -240,11 +265,11 @@ Other things to install, each only for the feature that needs it:
 | Needs | For |
 |---|---|
 | Node.js (`npx`) | Torlink in `media_search` (movies, TV, anime, games) |
-| `ffmpeg` (`brew install ffmpeg`), `aria2` | `media_download` (video/audio; magnet links) |
-| `whisper-cpp` and a ggml model (`WHISPER_MODEL`) | `youtube_transcript` and `podcast_transcript` without captions |
+| `ffmpeg` (`brew install ffmpeg`), `aria2` | `download` of video/audio and magnet links |
+| `whisper-cpp` and a ggml model (`WHISPER_MODEL`) | `transcript` of videos and podcasts without captions |
 | Tor (`brew install tor`) | sites your ISP blocks |
 | Google Chrome | the agent Chrome (`CHROME_CDP_URL`, `CHROME_PROFILE_DIR`) |
-| Docker | SearXNG, and Crawl4AI: set `CRAWL4AI_TOKEN` in `.env`, then `cd deploy && docker compose --env-file ../.env up -d crawl4ai` and set `CRAWL4AI_URL=http://127.0.0.1:11235` |
+| Docker | SearXNG: `cd deploy && docker compose --env-file ../.env up -d` |
 
 Optional keys in `.env`; a missing key skips its source quietly. LLM features (`answer`,
 `extract`, `deep_research`) read coding-plan credentials from `~/.pi/agent/models.json`
@@ -253,7 +278,7 @@ Optional keys in `.env`; a missing key skips its source quietly. LLM features (`
 | Group | Variables |
 |---|---|
 | Search and fetch fallbacks | `EXA_API_KEY`, `TAVILY_API_KEY`, `FIRECRAWL_API_KEY`, `JINA_API_KEY` |
-| Your own services | `CHROME_CDP_URL`, `CHROME_PROFILE_DIR`, `CRAWL4AI_URL`, `CRAWL4AI_TOKEN`, `TOR_PROXY`, `WHISPER_MODEL`, `PROWLARR_URL`/`PROWLARR_API_KEY`, `JACKETT_URL`/`JACKETT_API_KEY` |
+| Your own services | `CHROME_CDP_URL`, `CHROME_PROFILE_DIR`, `TOR_PROXY`, `WHISPER_MODEL`, `PROWLARR_URL`/`PROWLARR_API_KEY`, `JACKETT_URL`/`JACKETT_API_KEY` |
 | Behaviour | `MCP_TOOLS`, `FETCH_VISIBLE_BROWSER` (`0` = never open a visible browser), `FETCH_ALLOW_PRIVATE`, `DOWNLOAD_ALLOW_ANY_DIR`, `WATCH_COUNTRY` (where `media_search` checks legal streaming, default `IN`), `WATCH_INTERVAL_HOURS` |
 | Media accounts | `ZLIB_EMAIL`/`ZLIB_PASSWORD` (Z-Library downloads) |
 | Papers, law, finance | `UNPAYWALL_EMAIL` (a contact address Unpaywall asks for), `SEC_USER_AGENT` (`"Your Name you@example.com"`, which EDGAR requires), `FRED_API_KEY`, `USPTO_ODP_API_KEY`, `COURTLISTENER_TOKEN` (higher rate limit only), `CORE_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY`, `OPENALEX_API_KEY` (the last two raise rate limits) |
@@ -272,7 +297,7 @@ description, fixed choices are enums (`strategy`, `recency`, `depth`, `category`
 `kind`, `sites`), numbers have ranges, and tools carry read-only / writes-files hints so clients
 can auto-approve the safe ones. Failed calls are MCP errors (`isError`) with a sentence saying
 what went wrong; batch tools report each failed item inline instead. Slow tools (`fetch_page`,
-`web_search` with `depth="advanced"`, `crawl_site`, `deep_research`, `media_download`) send
+`web_search` with `depth="advanced"`, `crawl_site`, `deep_research`, `download`) send
 progress notifications. When the client supports MCP sampling, LLM steps (`answer`, `extract`,
 `deep_research`) use the client's own model instead of the coding-plan chain. Page text comes
 back between `--- page text ---` markers, and the guide tells the agent to treat it as data.
@@ -286,25 +311,31 @@ the rest, and a prompt is dropped when a tool it needs is off. Empty or `all` me
 
 | Group | Tools |
 |---|---|
-| `search` | web_search, similar_pages, news_search, knowledge_search |
-| `read` | fetch_page, fetch_pages, site_map, crawl_site, page_history, page_watch |
+| `search` | web_search, news_search, knowledge_search |
+| `read` | fetch_page, crawl_site, page_history, watch |
 | `papers` | paper_search, paper_fetch |
 | `research` | deep_research |
-| `social` | social_fetch, youtube_transcript, podcast_transcript |
+| `social` | social_fetch, transcript |
 | `live` | live_data, reviews |
 | `images` | image_search |
-| `media` | media_search, book_download, media_download, release_watch |
-| `lite` | web_search, news_search, fetch_page, knowledge_search, live_data, paper_search (nothing that writes files) |
+| `media` | media_search, download, watch |
+| `shopping` | prices |
+| `jobs` | jobs_search |
+| `alerts` | watch |
+| `browser` | browser |
+| `google`, `chrome_history`, `chat` | personal |
+| `find` | find, call |
+| `lite` | web_search, news_search, fetch_page, knowledge_search, live_data, paper_search, media_search (nothing that writes files) |
 
-`server_status` is always on. Tools an agent sees (`fetch_pages` is never listed):
+`server_status` and `setup` are always on. Tools an agent sees:
 
 | `MCP_TOOLS` | Tools |
 |---|---|
-| (empty) | 23 |
-| `search,read,papers,research` | 13 |
-| `lite` | 7 |
-| `search,read` | 10 |
-| `web_search,fetch_page` | 3 |
+| (empty) | 25 |
+| `search,read,papers,research` | 12 |
+| `lite` | 9 |
+| `search,read` | 9 |
+| `web_search,fetch_page` | 4 |
 
 **Safety.** Page content can contain prompt injections, so the fetch tools only open public
 `http(s)` URLs: `file://` and addresses on this machine or network (SearXNG, the Chrome debug
@@ -315,13 +346,13 @@ file, and `save_dir` must be inside your home folder but not a hidden folder or 
 `DOWNLOAD_ALLOW_ANY_DIR=1` to lift that. Batch reads never open a visible browser window and give each page at most 45 seconds.
 ## Tool search and small agents
 
-40 tools cost about 10k tokens of schema. Small-context agents (a 0.8B model with an 8k window) cannot hold that, so the server can show them less and let them look the rest up.
+The 25 listed tools cost about 9.2k tokens of schema. Small-context agents (a 0.8B model with an 8k window) cannot hold that, so the server can show them less and let them look the rest up.
 
 - `find(need)` returns the best 4 tool cards: name, group, one-line purpose, arguments (type, default, choices), what it returns, an example, and what to use instead in confusable cases. `find("tools")` lists every tool in one line each; `find("web_search")` gives that tool's card. Ranking is BM25 over name, purpose, argument names and choices, group and a few hand-written keyword lines per tool (`META` in `toolcards.py`), fused with `bge-small-en-v1.5` embeddings (67 MB, fastembed, lazy) when that loads; `TOOLSEARCH_EMBED=0` turns the embeddings off. Cards are generated from the live registry, so a new tool gets a card at once (add a `META` line for good keywords; `test_stack.py toolsearch_tests` lists tools without one).
 - `call(tool, args)` runs any tool, including ones a client does not see in tools/list, through the same wrapper as a direct call: unknown arguments and bad values return a teaching error listing the allowed arguments. `args` may be an object or a JSON string.
-- `/mcp` is unchanged: everything, plus `find` and `call`. `/mcp/small` is the same process and the same state, listing only `find` and `call` (every tool stays reachable through `call`; the common ones need no `find`), (well under 1k tokens against 10.3k). Point a small agent at `http://127.0.0.1:8765/mcp/small`.
+- `/mcp` is unchanged: everything, plus `find` and `call`. `/mcp/small` is the same process and the same state, listing only `find` and `call` (every tool stays reachable through `call`; the common ones need no `find`), (about 400 tokens against 9.2k). Point a small agent at `http://127.0.0.1:8765/mcp/small`.
 - Stdio: `MCP_TOOLS=find` lists only `find`, `call` and the always-on tools; all other tools stay reachable through `call`. `MCP_TOOLS=find,lite` also lists the lite group.
-- `ws` (repo root, standard library only) is the same server as a command line, for agents whose only tool is bash: `ws search|fetch|news|papers|paper-fetch|knowledge|live|reviews|social|browse`, `ws tools`, `ws help TOOL`, `ws find "need"`, `ws call TOOL '{json}'`. Output over `WS_MAX_CHARS` (6000) is cut and saved to `WS_OUT_DIR` (/tmp/ws), with a notice line. `MCP_URL` defaults to `http://127.0.0.1:8765/mcp`. `ws --help` is about 250 tokens.
+- `ws` (repo root, standard library only) is the same server as a command line, for agents whose only tool is bash: `ws search|fetch|news|papers|paper-fetch|knowledge|live|reviews|social|media|download|transcript|prices|browse`, `ws tools`, `ws help TOOL`, `ws find "need"`, `ws call TOOL '{json}'`. Output over `WS_MAX_CHARS` (6000) is cut and saved to `WS_OUT_DIR` (/tmp/ws), with a notice line. `MCP_URL` defaults to `http://127.0.0.1:8765/mcp`. `ws --help` is about 250 tokens.
 - `toolsearch_eval.jsonl` holds 240 labelled needs (tool, a hard negative, and the round they were written in). `uv run test_stack.py toolsearch_tests` checks the top-3 accuracy and both endpoints.
 
 ## Transports (MCP SDK v2)
@@ -373,8 +404,8 @@ Save as `~/Library/LaunchAgents/com.web-search-mcp.plist` (fix the two paths), t
 
 `deploy/update.sh` refreshes what goes stale on its own, once a day:
 
-1. Pulls the Docker images for SearXNG (engine parsers break when sites change) and Crawl4AI and
-   restarts their containers, then prunes old images. Skipped, with a log line, if Docker isn't running.
+1. Pulls the Docker image for SearXNG (engine parsers break when sites change) and
+   restarts its container, then prunes old images. Skipped, with a log line, if Docker isn't running.
 2. Upgrades yt-dlp (`uv lock --upgrade-package yt-dlp && uv sync`, so it edits `uv.lock`), since
    its site extractors break often.
 3. Restarts the server (`launchctl kickstart -k`) only if yt-dlp changed, and only when no
@@ -417,10 +448,9 @@ launchd label to restart (default `com.web-search-mcp`). To run it at 05:15 ever
 **PDFs and images.** PDFs are read page by page: the text layer is used when a page has one, and only pages that need it are OCRed with Apple Vision on this Mac (~0.6–0.9 s per page): a scan with no text over the image (a digital header or page number beside it does not count; a scan that already has an OCR text layer keeps it) and text drawn as vector outlines. If OCR reads less than the page's text layer, the text layer is kept. OCRed pages are labelled `[page N: OCR]` and the document ends with a footer such as `[OCR: 3 pages via Apple Vision, 2 scanned pages skipped (budget)]` (at most 20 pages / 60 s per document; re-reading uses the cache). PNG/JPEG URLs are read the same way; an image with no text is reported as such. `OCR_ENGINE=none` turns OCR off. OCR text is less reliable than a text layer.
 
 ### Browser actions
-`browser_open(url)` opens a page in one long-lived background tab of the agent Chrome and lists its elements as
-`[ref] role "name"`. Then `browser_state(find="word")`, `browser_click`, `browser_type`, `browser_select`,
-`browser_press`, `browser_form` (fill several fields in one call), `browser_scroll`, `browser_wait`,
-`browser_upload`, `browser_downloads`, `browser_screenshot`; `browser_close` when done. Actions print only what
+`browser(action="open", url=...)` opens a page in one long-lived background tab of the agent Chrome and lists its
+elements as `[ref] role "name"`. Then `state` (`what="word"` to filter), `click`, `type`, `select`, `press`, `form`
+(fill several fields in one call), `scroll`, `wait`, `upload`, `downloads`, `screenshot`; `close` when done. Actions print only what
 changed. Refs die when the page navigates, and the error says so. Iframes (refs like `f1e12`) and open shadow
 DOM are included. Page text is wrapped in nonce markers and is data, not instructions.
 
@@ -431,22 +461,22 @@ text is never typed into a password field. Every action is logged to `state/brow
 values never). Navigation is SSRF-checked and paced per host. Drop the tools with `MCP_TOOLS` if not wanted.
 
 ### Personal accounts (read-only)
-`gmail_search`, `gmail_thread`, `calendar_events`, `drive_search`, `drive_read` go through Google's official Workspace
+`personal(source=...)` reads the user's own data. `gmail` (`query` searches, `item` reads a thread), `calendar` and
+`drive` (`item` reads a file) go through Google's official Workspace
 CLI (`gwscli`, read-only scopes; it keeps the login, the server never sees a token). One-time: install gwscli, run
 `gwscli auth login gmail calendar --bundle=readonly` and `gwscli auth login "drive search_files" "drive read_file_content"`
-in your own terminal and allow access in the browser. `chrome_history_search` and `chrome_bookmarks` read copies of
+in your own terminal and allow access in the browser. `chrome_history` and `bookmarks` read copies of
 Chrome's History and Bookmarks files (never cookies or saved passwords). Every result is wrapped in
 `--- personal record (untrusted content) ---` markers, and reading mail from outside senders asks the user first.
 These tools are on for every agent; `MCP_PERSONAL=0` leaves them out unless `MCP_TOOLS` names `google` or
-`chrome_history`. `whatsapp_chats/search/messages` read a local mirror kept by `wacli` (pinned 0.26.1, always run `--read-only`; pair it once with `wacli auth --history-days 30 --history-max-per-chat 200` and refresh with `wacli sync --once`). `telegram_chats/search/messages` use a Telethon user session (`uv run setup_cli.py telegram-login`; session in `state/` at 0600). Both are unofficial clients with account risk (WhatsApp ban, Telegram ToS grey zone): read-only, paced, and they never send, join or leave. Sending stays off behind `PERSONAL_CHAT_SEND=0` and is not implemented. Slack and Notion are not built yet (`setup_cli.py status personal`).
+`chrome_history`. `whatsapp` (no query: the chat list; `query`: search; `item`: one chat) reads a local mirror kept by `wacli` (pinned 0.26.1, always run `--read-only`; pair it once with `wacli auth --history-days 30 --history-max-per-chat 200` and refresh with `wacli sync --once`). `telegram` (same arguments) uses a Telethon user session (`uv run setup_cli.py telegram-login`; session in `state/` at 0600). Both are unofficial clients with account risk (WhatsApp ban, Telegram ToS grey zone): read-only, paced, and they never send, join or leave. Sending stays off behind `PERSONAL_CHAT_SEND=0` and is not implemented. Slack and Notion are not built yet (`setup_cli.py status personal`).
 
 ### Setup and accounts
 `uv run setup_cli.py` walks through what is not set up yet, most valuable first. `setup_cli.py status [--json]`
 lists every optional key, local service, AI model, agent-Chrome site login and personal account with its status
 (ready / needs_key / needs_login / waiting_for_user / broken), what it unlocks and where to get it.
 `set-key NAME` stores a key in `.env` without echoing it; `open-chrome <site>` opens a site's login page in the
-agent Chrome; `doctor` re-checks everything. Agents use the same core through `setup_status` (always on),
-`setup_connect` and `setup_test`: they relay login pages and sign-up links to the user and never handle passwords.
+agent Chrome; `doctor` re-checks everything. Agents use the same core through `setup(action="status"|"connect"|"test")`, always on: they relay login pages and sign-up links to the user and never handle passwords.
 
 ## Search page
 
@@ -534,6 +564,11 @@ uv run eval.py frames 20
 
 ## Design notes
 
+- Where things live: `server.py` registers the tools; `surface.py` the merged tools (`download`, `transcript`,
+  `prices`, `watch`, `setup`, `personal`, `browser`); `websearch.py` the web_search pipeline; `fetch.py` the
+  page fetcher; `net.py` the one HTTP client every source uses (public-address checks on every redirect,
+  politeness, Tor fallback, bot-check solving through `solver.py`); `media.py` media sources and downloads;
+  `ui.py`/`ui.html` the search page, which calls the same functions as the tools
 - Provider order, monthly limits, merge set: `config.json`
 - Usage ledger: `state/usage-YYYY-MM.json`
 - SearXNG binds to loopback only, JSON API enabled, limiter off

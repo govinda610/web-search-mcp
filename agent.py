@@ -245,29 +245,27 @@ QUERIES = ("Write search queries, don't paste the question: use the real names o
            "(that, which, runs on, please, can you), and keep the platform or version when it matters. If results "
            "are off-topic or empty, search again with different words (the official name, a synonym, fewer words) "
            "or another source before giving up. ")
-SAVE = ("Only when the user asks to download or save something, save it: {book} for a book found with an md5 (Anna's Archive, LibGen, "
-        "Z-Library; saves to ~/Downloads/books), {media} for a magnet link or a video URL (saves to "
-        "~/Downloads/media; a torrent download keeps running in the background). Use the md5 or magnet from the "
-        "earlier results; do not search again for something already found. Z-Library results have a zlib key "
-        "instead of an md5: pass that as md5, exactly as shown. A reply saying it is still downloading "
-        "means it is running in the background: tell the user where it will be saved, do not start it again. ")
+SAVE = ("Only when the user asks to download or save something, save it with {download}, passing exactly what "
+        "the earlier result showed: a book's md5 or Z-Library key, a magnet link, or a video URL. Do not search again "
+        "for something already found. A reply saying it is still downloading means it runs in the background: tell "
+        "the user where it will be saved, do not start it again. ")
 ANSWER = ("Read a page when snippets are not enough. Answer with the options you found and the source URLs; say "
           "which one is official when there is one. Never write a URL or number that is not in a tool result.")
 SYSTEM = {
     "mcp": ("You answer with web tools through two functions: find(need) shows the best tools for a job with their "
             "arguments, call(tool, args) runs a tool. Call common tools directly without find: "
             'call("web_search", {"query": ...}), call("fetch_page", {"url": ...}), '
-            'call("media_search", {"query": ..., "category": ...}), call("news_search", {"query": ...}). '
-            "Use find for anything else (reviews, prices, jobs, live data, social posts, the user's accounts). "
+            'call("media_search", {"query": ..., "category": ...}), call("news_search", {"query": ...}), '
+            'call("knowledge_search", {"query": ...}) for code errors, docs, Wikipedia and forums, '
+            'call("paper_search", {"query": ...}). Use find for anything else (prices, reviews, jobs, live data, '
+            "social posts, transcripts, the user's own mail and chats). "
             + JOB + ROUTES.format(media="media_search", news="news_search", papers="paper_search", web="web_search")
-            + QUERIES + SAVE.format(book='call("book_download", {"md5": MD5})',
-                                    media='call("media_download", {"url": MAGNET_OR_URL})') + ANSWER),
+            + QUERIES + SAVE.format(download='call("download", {"target": MD5_OR_MAGNET_OR_URL})') + ANSWER),
     "bash-ws": ("You answer with the bash tool, which only runs ws commands (ws help lists them). " + JOB
                 + ROUTES.format(media='ws media "NAME" --category C', news='ws news "query"',
                                 papers='ws papers "query"', web='ws search "query"')
                 + 'Read a page with ws fetch URL; ws find "need" lists more tools. ' + QUERIES
-                + SAVE.format(book="ws call book_download '{\"md5\": \"MD5\"}'",
-                              media="ws call media_download '{\"url\": \"MAGNET_OR_URL\"}'") + ANSWER),
+                + SAVE.format(download="ws download TARGET") + ANSWER),
 }
 
 
