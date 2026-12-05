@@ -4,7 +4,7 @@ hiring", remote boards (Remotive, Himalayas, RemoteOK, Arbeitnow), and the logge
 for LinkedIn and Naukri (read-only, human-paced).
 
 Each source is one small async function: (query, location, limit) -> list of job dicts
-{source, title, company, location, remote, date, url}. Requests go through media.http (1 req/s/host,
+{source, title, company, location, remote, date, url}. Requests go through net.http (1 req/s/host,
 Tor fallback). Chrome sources are opt-in via `sources`; a login wall raises chrome.LoginRequired.
 """
 import asyncio
@@ -18,7 +18,7 @@ from urllib.parse import quote
 
 import chrome
 import fetch
-from media import http
+from net import http
 
 _UA = "web-search-mcp/1.0 (+https://github.com/govinda610/web-search-mcp)"
 _COMPANIES: dict = json.loads((Path(__file__).parent / "jobs_companies.json").read_text())

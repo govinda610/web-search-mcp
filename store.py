@@ -71,3 +71,12 @@ def archive_old(folder: Path, days: float) -> list[Path]:
 def folder_size(folder: Path) -> int:
     """Bytes in all files under folder (0 if it doesn't exist)."""
     return sum(f.stat().st_size for f in folder.rglob("*") if f.is_file()) if folder.is_dir() else 0
+
+
+def write_text_atomic(path: Path, text: str) -> None:
+    """Write text so a concurrent reader sees the old file or the new one, never half of one."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)

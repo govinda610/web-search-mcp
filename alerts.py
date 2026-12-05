@@ -42,7 +42,7 @@ import monitor
 import providers
 import sources
 import watch
-from media import http
+from net import http
 from store import STATE
 
 _UA = "web-search-mcp/1.0 (+https://github.com/govinda610/web-search-mcp)"
@@ -401,12 +401,11 @@ def latest_text() -> str:
 
 # ---------------------------------------------------------------- service health
 
-SERVICES = ("docker", "searxng", "crawl4ai", "tor", "chrome", "llm")
+SERVICES = ("docker", "searxng", "tor", "chrome", "llm")
 _IMPACT = {
     "docker": "SearXNG and Crawl4AI run in it: web/news/image search falls back to the cloud providers "
               "(their quota) and JavaScript pages may not render until it is back.",
     "searxng": "web_search, news_search and image_search fall back to the cloud providers (their quota) or fail.",
-    "crawl4ai": "JavaScript-heavy pages may come back empty until it is back.",
     "tor": "sites your ISP blocks (media and mirrors fall back to Tor) can't be reached until it is back.",
     "chrome": "logged-in sites (Reddit, LinkedIn, Instagram...), shop_compare and the browser_* tools fail "
               "until it is back; the next fetch starts it again.",
@@ -457,9 +456,6 @@ async def _probe(name: str) -> str | None:
             raise RuntimeError("answers, but every engine is unresponsive: " + ", ".join(down))
         return (f"HTTP {r.status_code}, {len(data['results'])} results"
                 + (f"; engines suspended: {', '.join(down[:6])}" if down else ""))
-    if name == "crawl4ai":
-        base, token = os.environ.get("CRAWL4AI_URL", "").rstrip("/"), os.environ.get("CRAWL4AI_TOKEN")
-        return f"HTTP {await _status(base + '/health', {'Authorization': f'Bearer {token}'} if token else None)}" if base else None
     if name == "tor":
         if os.environ.get("TOR_PROXY") == "":  # set to empty: Tor is off on purpose
             return None

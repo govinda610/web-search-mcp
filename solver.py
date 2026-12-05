@@ -34,17 +34,23 @@ def enabled() -> bool:
     return os.environ.get("SOLVER", "1") != "0" and bool(os.environ.get("CHROME_CDP_URL"))
 
 
+_memo: tuple[float, dict] = (-1.0, {})  # (file mtime, jar): read once per change, not on every request
+
+
 def _load() -> dict:
+    global _memo
     try:
-        return json.loads(_PATH.read_text())
+        mtime = _PATH.stat().st_mtime
+        if mtime != _memo[0]:
+            _memo = (mtime, json.loads(_PATH.read_text()))
+        return dict(_memo[1])
     except (OSError, ValueError):
         return {}
 
 
 def _save(jar: dict) -> None:
     keep = {h: e for h, e in jar.items() if time.time() - e.get("ts", 0) < 2 * JAR_TTL}
-    store.save_json(_PATH, keep)
-    _PATH.chmod(0o600)
+    store.save_json(_PATH, keep, private=True)
 
 
 def entry(url: str) -> tuple[dict, str] | None:
@@ -108,17 +114,26 @@ _WIDGET = """(() => {  // the Turnstile checkbox, shadow roots included
 })()"""
 
 
-async def _click_if_asked(page) -> None:
-    """Click the Turnstile box or a "verify you are human" button once per page, if one is on screen."""
-    for selector in ("iframe[src*='challenges.cloudflare.com']", "input[type=checkbox]", "button#verify", ".pow-click"):
+async def _click_if_asked(page) -> bool:
+    """Click a challenge's own control (the Turnstile box, a verify button) if one is on screen. Only
+    called on a page already recognised as a challenge; never clicks ordinary form inputs."""
+    for selector in ("iframe[src*='challenges.cloudflare.com']", "button#verify", "#challenge-stage input[type=checkbox]",
+                     "input[type=checkbox][name*=captcha i]"):
         try:
             el = await page.wait_for_selector(selector, timeout=400, state="visible")
-            if el:
-                await asyncio.sleep(random.uniform(0.8, 1.6))
-                await el.click(timeout=2000)
-                return
-        except Exception:  # noqa: BLE001 - no such element right now: try the next
+        except Exception:  # noqa: BLE001, S112 - not on this page
             continue
+        await asyncio.sleep(random.uniform(0.8, 1.6))
+        try:
+            await el.click(timeout=2000)
+            return True
+        except Exception:  # noqa: BLE001 - detached mid-click: the page moved on
+            return False
+    return False
+
+
+_WALL_TITLE = re.compile(r"just a moment|attention required|checking your browser|verify(?:ing)? (?:you are|your browser)|"
+                         r"browser verification|ddos-guard|security check|^human\?$|are you a robot", re.IGNORECASE)
 
 
 async def _probe(page) -> str:
@@ -127,7 +142,7 @@ async def _probe(page) -> str:
         title = await asyncio.wait_for(page.title(), 4)
         if not title:
             return "gone"
-        if re.search(r"just a moment|attention required|verif|checking|ddos-guard|browser", title, re.I):
+        if _WALL_TITLE.search(title):
             return "challenge"
         return "challenge" if await asyncio.wait_for(page.evaluate(_CHALLENGED), 6) else "ok"
     except Exception:  # noqa: BLE001 - mid-navigation: the context is gone for a moment
@@ -139,6 +154,12 @@ async def solve(url: str, timeout: float = SOLVE_TIMEOUT) -> tuple[dict, str] | 
     None when disabled, already being solved, recently failed, or the challenge was not passed."""
     host = (urlparse(url).hostname or "").lower()
     if not enabled() or _failed.get(host, 0) > time.time() or host in _inflight:
+        return None
+    import fetch  # lazily: fetch imports this module
+
+    try:
+        await fetch.check_url(url)  # the agent Chrome carries the user's logins: public addresses only
+    except fetch.FetchError:
         return None
     async with _lock:
         _inflight.add(host)
@@ -152,7 +173,7 @@ async def solve(url: str, timeout: float = SOLVE_TIMEOUT) -> tuple[dict, str] | 
                         await page.goto(url, wait_until="commit", timeout=20000)
                     except Exception:  # noqa: BLE001 - slow or hanging: the polling below decides
                         pass
-                    end, state, clicked, quiet = time.monotonic() + timeout, "gone", 0, 0
+                    end, clicked, quiet = time.monotonic() + timeout, 0, 0
                     while time.monotonic() < end:
                         await asyncio.sleep(2)
                         new = await _probe(page)
@@ -164,7 +185,6 @@ async def solve(url: str, timeout: float = SOLVE_TIMEOUT) -> tuple[dict, str] | 
                         quiet = 0
                         if new == "challenge" and clicked < 2 and await _click_if_asked(page):
                             clicked += 1
-                        state = new
                     else:
                         _failed[host] = time.time() + FAIL_TTL
                         return None

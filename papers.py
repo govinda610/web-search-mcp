@@ -3,7 +3,7 @@
 Search: SearXNG's science category fans out to arXiv, Semantic Scholar, Google Scholar,
 PubMed, EuropePMC and OpenAIRE locally, no keys. Alongside it, Crossref, bioRxiv/medRxiv
 (via Crossref, which indexes both as posted-content) and CORE (only with CORE_API_KEY) run in
-parallel through media.http, so one dead source never blocks the rest. Results are deduped by
+parallel through net.http, so one dead source never blocks the rest. Results are deduped by
 title across every source.
 Resolve: arXiv id/URL -> arXiv PDF; DOI -> open-access PDF via OpenAlex (keyless lookup), then
 Unpaywall when UNPAYWALL_EMAIL is set, then Anna's Archive SciDB, then LibGen's article index,
@@ -22,7 +22,7 @@ import fetch
 import health
 import mirrors
 import rerank
-from media import http
+from net import http
 
 OPENALEX = "https://api.openalex.org/works/https://doi.org/"
 UNPAYWALL = "https://api.unpaywall.org/v2/"

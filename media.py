@@ -32,112 +32,22 @@ import mirrors
 import movies
 import providers
 import quality
-import solver
+from net import (  # noqa: F401 - the shared HTTP layer, re-exported for older callers
+    MAX_DOWNLOAD_BYTES,
+    TOR,
+    Download,
+    _polite,
+    _stream_to_file,
+    _via_tor,
+    browser_text,
+    http,
+)
 from store import trim
 
-TOR = os.environ.get("TOR_PROXY", "socks5h://127.0.0.1:9050")
 CACHE_TTL = 3600
 _cache: dict[tuple, tuple[float, list]] = {}
-_via_tor: set[str] = set()
-_last_hit: dict[str, float] = {}
-_host_locks: dict[str, asyncio.Lock] = {}
 _index_cache: dict[str, tuple[float, dict | list]] = {}
 _index_locks: dict[str, asyncio.Lock] = {}
-
-
-# ---------------------------------------------------------------- HTTP
-
-async def _polite(host: str) -> None:
-    """At most one request per second per host."""
-    lock = _host_locks.setdefault(host, asyncio.Lock())
-    async with lock:
-        wait = _last_hit.get(host, 0) + 1 - time.time()
-        if wait > 0:
-            await asyncio.sleep(wait)
-        _last_hit[host] = time.time()
-
-
-class Download:
-    """A file streamed to disk: the parts of a response save_download reads, without the body in memory."""
-    def __init__(self, status_code: int, headers, path: Path, size: int = 0, md5: str = ""):
-        self.status_code, self.headers, self.path, self.size, self.md5 = status_code, headers, path, size, md5
-
-
-async def _stream_to_file(s, url: str, path: Path, **kwargs) -> Download:
-    digest, size = hashlib.md5(), 0  # noqa: S324 - matching the md5 id of the file, not a security hash
-    async with s.stream("GET", url, **kwargs) as r:
-        if r.status_code >= 400 or "text/html" in r.headers.get("content-type", "").lower():
-            return Download(r.status_code, r.headers, path)  # an error or login page: nothing to save
-        with path.open("wb") as f:
-            async for chunk in r.aiter_content():
-                size += len(chunk)
-                if size > MAX_DOWNLOAD_BYTES:
-                    raise RuntimeError(f"download exceeds the {MAX_DOWNLOAD_BYTES:,} byte cap")
-                digest.update(chunk)
-                f.write(chunk)
-        return Download(r.status_code, r.headers, path, size, digest.hexdigest())
-
-
-async def http(url: str, json_body: dict | None = None, timeout: int = 12, form: dict | None = None,
-               cookies: dict | None = None, headers: dict | None = None, impersonate: str = "chrome",
-               save_to: Path | None = None):
-    """GET (or POST json_body) with a Chrome fingerprint (or `impersonate`). Falls back to Tor when the
-    connection itself fails, which is what an ISP block looks like; a slow site is not retried.
-    save_to streams the body into that file and returns a Download instead of a response."""
-    host = urlparse(url).hostname or ""
-    await _polite(host)
-    routes = [TOR] if host in _via_tor else [None, TOR]
-    error = None
-    for proxy in routes:
-        try:
-            jar = solver.entry(url) if not proxy else None  # cookies a browser earned here earlier
-            async with AsyncSession() as s:
-                sent = {**(cookies or {}), **(jar[0] if jar else {})}
-                hdrs = dict(headers or {})
-                if jar and jar[1] and "User-Agent" not in hdrs:
-                    hdrs["User-Agent"] = jar[1]  # a replayed cf_clearance only works with the UA that earned it
-                if save_to:
-                    r = await _stream_to_file(s, url, save_to, cookies=sent, headers=hdrs, impersonate=impersonate,
-                                              proxy=proxy, timeout=timeout * 2 if proxy else timeout)
-                else:
-                    r = await s.request("POST" if json_body or form else "GET", url, json=json_body, data=form,
-                                        cookies=sent, headers=hdrs, impersonate=impersonate, proxy=proxy,
-                                        timeout=timeout * 2 if proxy else timeout)
-        except Exception as e:
-            if not fetch.is_unreachable(e):
-                raise
-            error = e  # connection cut before any HTTP: try the next route
-            continue
-        if proxy:
-            _via_tor.add(host)
-        if r.status_code >= 400 or fetch.is_challenge(r.content):
-            # a bot wall (Cloudflare 403, DDoS-Guard 200): solve it once in the agent Chrome, retry plain
-            if (not proxy and impersonate and solver.enabled() and not (headers or {}).get("x-solver-retry")
-                    and await solver.solve(url)):
-                return await http(url, json_body, timeout, form, cookies, {**(headers or {}), "x-solver-retry": "1"},
-                                  impersonate, save_to)
-            if r.status_code >= 400:
-                raise RuntimeError(f"HTTP {r.status_code}")
-        return r
-    raise RuntimeError(f"unreachable directly and via Tor: {error}"[:200])
-
-
-async def browser_text(url: str, settle: float = 4.0, timeout: int = 40, render_js: str = "") -> str:
-    """A page's HTML (or the text render_js returns) read in the agent Chrome, which passes the browser
-    checks (Cloudflare, DDoS-Guard, proof-of-work) that answer plain clients with a wall. For sources
-    known to sit behind one; needs CHROME_CDP_URL."""
-    import chrome
-
-    if not os.environ.get("CHROME_CDP_URL"):
-        raise RuntimeError("needs the agent Chrome (CHROME_CDP_URL)")
-    async with chrome.session(url, settle=settle, timeout=timeout) as page:
-        end = time.monotonic() + 25
-        while time.monotonic() < end:  # let a challenge page reload itself into real content
-            text = await page.evaluate("document.documentElement.innerHTML.slice(0, 400000)")
-            if not fetch.is_challenge(text.encode()) and len(await page.evaluate("document.body ? document.body.innerText : ''")) > 200:
-                break
-            await asyncio.sleep(2)
-        return await page.evaluate(render_js) if render_js else await page.content()
 
 
 async def _json_index(url: str, timeout: int = 40) -> dict | list:
@@ -543,18 +453,26 @@ async def subsplease(query: str, limit: int, category: str = "") -> list[dict]:
 
 
 async def animetosho(query: str, limit: int, category: str = "") -> list[dict]:
-    """AnimeTosho: mirrors Nyaa, AniDex and nekoBT, with direct-download links too."""
-    r = await http(f"https://animetosho.org/feed/json?q={quote(query)}")
+    """AnimeTosho: mirrors Nyaa, AniDex and nekoBT, with direct-download links too. Its JSON feed is
+    disabled (HTTP 403 "Feed disabled"), so its search page is parsed."""
+    r = await http(f"https://animetosho.org/search?q={quote(query)}")
     out = []
-    for t in r.json()[:limit]:
-        if not t.get("info_hash"):
+    for entry in r.text.split('class="home_list_entry')[1:]:
+        link = re.search(r'<div class="link"><a href="([^"]+)">(.*?)</a>', entry, re.DOTALL)
+        magnet = re.search(r'href="(magnet:\?xt=urn:btih:[^"]+)"', entry)
+        hexhash = _try_hex_hash(re.search(r"btih:([A-Za-z0-9]+)", magnet.group(1)).group(1)) if magnet else None
+        if not link or not hexhash:
             continue
-        hexhash = _try_hex_hash(t["info_hash"])
-        if not hexhash:
-            continue
-        out.append({"source": "animetosho", "title": t["title"], "size": _size(t.get("total_size")),
-                    "seeders": t.get("seeders") or 0, "year": time.strftime("%Y", time.gmtime(t.get("timestamp", 0))),
-                    "magnet": _magnet(hexhash, t["title"]), "hash": hexhash, "url": t.get("link", "")})
+        title = _text(link.group(2))
+        size = re.search(r'Total file size: ([\d,]+) bytes', entry)
+        peers = re.search(r'Seeders: (\d+) / Leechers: (\d+)', entry)
+        when = re.search(r'submitted: \d\d/\d\d/(\d{4})', entry)
+        out.append({"source": "animetosho", "title": title, "size": _size(int(size.group(1).replace(",", ""))) if size else "",
+                    "seeders": int(peers.group(1)) if peers else 0, "leechers": int(peers.group(2)) if peers else None,
+                    "year": when.group(1) if when else "", "magnet": _magnet(hexhash, title), "hash": hexhash,
+                    "url": link.group(1)})
+        if len(out) >= limit:
+            break
     return out
 
 
@@ -872,7 +790,7 @@ async def prowlarr(query: str, limit: int, category: str = "") -> list[dict]:
         return []
     cat = NEWZNAB_CATEGORY.get(category)
     r = await http(f"{base.rstrip('/')}/api/v1/search?query={quote(query)}&type=search&apikey={key}"
-                   + (f"&categories={cat}" if cat else ""))
+                   + (f"&categories={cat}" if cat else ""), trusted=True)  # the operator's own instance, usually on this machine
     out = []
     for it in r.json()[:limit]:
         link = it.get("magnetUrl") or it.get("downloadUrl") or ""
@@ -895,7 +813,7 @@ async def jackett(query: str, limit: int, category: str = "") -> list[dict]:
         return []
     cat = NEWZNAB_CATEGORY.get(category)
     r = await http(f"{base.rstrip('/')}/api/v2.0/indexers/all/results?apikey={key}&Query={quote(query)}"
-                   + (f"&Category[]={cat}" if cat else ""))
+                   + (f"&Category[]={cat}" if cat else ""), trusted=True)  # the operator's own instance, usually on this machine
     out = []
     for it in r.json().get("Results", [])[:limit]:
         link = it.get("MagnetUri") or it.get("Link") or ""
@@ -1015,8 +933,6 @@ def _getcomics_size(page: str, url: str) -> dict:
     m = re.search(r"(?:size|Size)[:\s]*([\d.]+\s?[KMG]B)", page[i:i + 6000]) if i >= 0 else None
     return {"size": m.group(1).replace(" ", "") if m else ""}
 
-
-_ZLIB_MAX = 400 * 1024 * 1024  # bytes a book may have when it comes back through the browser tab
 
 ZLIB_SEEDS = ["https://z-library.sk", "https://z-library.ec"]
 
@@ -1588,7 +1504,7 @@ CATALOGS = {"anilist", "mangadex", "mangaupdates", "tvmaze", "kuryana", "itunes"
 SOURCES = {
     "books": [goodreads, libgen, annas_archive, zlibrary, openlibrary, gutenberg, knaben, x1337],
     "comics": [libgen, getcomics, annas_archive, zlibrary],
-    "manga": [anilist, mangaupdates, mangadex, weebcentral, nyaa, libgen],
+    "manga": [anilist, mangaupdates, mangadex, weebcentral, zlibrary, annas_archive, nyaa, libgen],
     "anime": [anilist, subsplease, animetosho, nyaa, knaben, torlink, torrentgalaxy, torlock, anilibria],
     "movies": [imdb, yts, knaben, piratebay, torrents_csv, limetorrents, x1337, torrentio, prowlarr, jackett, torlink,
                torrentgalaxy, torlock],
@@ -1765,6 +1681,14 @@ async def _cached(fn, query: str, limit: int, category: str, platform: str = "")
     return results
 
 
+def _settled(task: asyncio.Task) -> None:
+    """A finished source task: forget it, and read its error so a source that failed after the
+    deadline (nobody awaits it then) is not logged as "Task exception was never retrieved"."""
+    _pending.discard(task)
+    if not task.cancelled():
+        task.exception()
+
+
 async def _fan_out(fns: list, query: str, limit: int, category: str, platform: str = ""
                    ) -> tuple[list[tuple[bool, list]], list[str]]:
     """Run every source in fns for one query, waiting up to SEARCH_DEADLINE. A source still
@@ -1780,7 +1704,7 @@ async def _fan_out(fns: list, query: str, limit: int, category: str, platform: s
             continue
         task = asyncio.ensure_future(_cached(f, query, limit, category, platform))
         _pending.add(task)
-        task.add_done_callback(_pending.discard)
+        task.add_done_callback(_settled)
         tasks[task] = f
     if tasks:
         _, still_running = await asyncio.wait(tasks, timeout=SEARCH_DEADLINE)
@@ -1884,7 +1808,7 @@ def dedupe_similar(items: list[dict], threshold: int = 90) -> list[dict]:
 def _availability_rank(row: dict) -> tuple[int, int]:
     """Live magnets/seeded rows, then direct files/md5s, then usable package or store pages."""
     return (0 if row.get("magnet") or (row.get("seeders") or 0) > 0 else 1,
-            0 if row.get("download") or row.get("md5") else 1)
+            0 if row.get("download") or row.get("md5") or row.get("zlib") else 1)
 
 
 async def search(query: str, category: str = "all", limit: int = 10, only: list[str] | None = None,
@@ -1908,22 +1832,29 @@ async def search(query: str, category: str = "all", limit: int = 10, only: list[
                 found = retry_found
                 break
 
+    catalog, found = finish(catalog, found, query, category, platform, fmt, min_mb, max_mb)
+    return catalog, found, notes
+
+
+def finish(catalog: list[dict], found: list[dict], query: str, category: str, platform: str = "", fmt: str = "",
+           min_mb: float = 0, max_mb: float = 0) -> tuple[list[dict], list[dict]]:
+    """Merged rows made ready to show (media_search and the search page share it): off-topic rows dropped,
+    warnings added, filters applied, near-duplicates collapsed, downloadable rows first."""
     if category in ("games", "software"):
         for row in found:
             if row.get("magnet") and row["source"].split("/")[0] not in {"fitgirl", "xatab", "onlinefix"}:
                 row["warnings"] = row.get("warnings", []) + [
                     "unverified game/software torrent — scan it and prefer an official/store download"]
-
     found, catalog = flag_subscription_builds(on_topic(found, query, category)), on_topic(catalog, query, category)
     # Keep useful page/package/store URLs, but rank them below magnets, seeded rows and files.
     # Only truly empty rows are noise; dedicated metadata sources stay in the catalog section.
     found = [r for r in found
-             if r.get("magnet") or r.get("download") or r.get("md5") or (r.get("seeders") or 0) > 0
+             if r.get("magnet") or r.get("download") or r.get("md5") or r.get("zlib") or (r.get("seeders") or 0) > 0
              or (isinstance(r.get("url"), str) and r["url"].startswith(("http://", "https://")))]
     found = sorted(dedupe_similar(apply_filters(found, platform, fmt, min_mb, max_mb)), key=_availability_rank)
     if category in ("books", "comics", "magazines", "audiobooks"):
         found = phrase_first(found, query, category)
-    return catalog, found, notes
+    return catalog, found
 
 
 def format_results(catalog: list[dict], found: list[dict], notes: list[str], limit: int) -> str:
@@ -1942,6 +1873,8 @@ def format_results(catalog: list[dict], found: list[dict], notes: list[str], lim
             out += f"\n  download: {r['download']}"
         if r.get("md5"):
             out += f"\n  md5: {r['md5']} (book_download)"
+        if r.get("zlib"):
+            out += f"\n  md5: {r['zlib']} (book_download; a Z-Library key, pass it as is)"
         for w in r.get("warnings") or []:
             if w not in common:
                 out += f"\n  ⚠ {w}"
@@ -2038,28 +1971,22 @@ async def _zlib_download(ident: str, url_hash_: str, save_to: Path, want_md5: st
             dl = await info.value
             save_to.unlink(missing_ok=True)
             name = re.sub(r"\s*\([^)]*z-lib(?:rary)?[^)]*\)\s*", " ", dl.suggested_filename).strip()  # site's suffix
+            name = re.sub(r"\s+(\.\w+)$", r"\1", name)
             await dl.save_as(str(save_to))
             await page.evaluate("() => 1")  # let the browser finish the transfer before the tab closes
         finally:
             await page.close()
-    return _Resp(name, "", save_to.read_bytes(), want_md5, save_to)
-
-
-class _Resp:
-    """The parts of a response save_download reads, for a file the browser already saved."""
-    def __init__(self, name: str, content_type: str, content: bytes, want_md5: str = "", temp_path: Path | None = None):
-        self.headers = {"content-disposition": f'attachment; filename="{name}"' if name else "",
-                        "content-type": content_type}
-        self.content, self.temp_path = content, temp_path
-        self.md5 = hashlib.md5(content).hexdigest()  # noqa: S324 - the file's id, not a security hash
-        if want_md5 and self.md5 != want_md5.lower():
-            raise RuntimeError(f"Z-Library has another file under this md5 ({self.md5})")
-
-
-async def _zlib_by_md5(md5: str) -> tuple[str, str]:
-    """A Z-Library book id/hash for a file md5: the site no longer shows md5s, so search Anna's-style
-    is impossible; we look the md5 up through Anna's (its rows carry both) and otherwise give up."""
-    raise RuntimeError("Z-Library cannot be searched by md5; download from Anna's Archive or LibGen instead")
+    digest, size = hashlib.md5(), 0  # noqa: S324 - the file's id, not a security hash
+    with save_to.open("rb") as f:  # hashed from disk in chunks: a big comic never sits in memory
+        while chunk := f.read(1 << 20):
+            digest.update(chunk)
+            size += len(chunk)
+    if want_md5 and digest.hexdigest() != want_md5.lower():
+        raise RuntimeError(f"Z-Library has another file under this md5 ({digest.hexdigest()})")
+    if size > MAX_DOWNLOAD_BYTES:
+        raise RuntimeError(f"{size:,} bytes exceeds the {MAX_DOWNLOAD_BYTES:,} byte cap")
+    headers = {"content-disposition": f'attachment; filename="{name}"' if name else "", "content-type": ""}
+    return Download(200, headers, save_to, size, digest.hexdigest())
 
 
 async def book_download(md5: str, save_dir: str) -> str:
@@ -2198,7 +2125,6 @@ async def _annas_get(url: str, save_to: Path, tries: int = 10):
     return Download(200, headers, save_to, save_to.stat().st_size, digest.hexdigest())
 
 
-MAX_DOWNLOAD_BYTES = 1024**3  # 1 GB; book/comic/paper files are never legitimately larger
 
 
 _md5_names: dict[str, str] = {}  # md5 -> "Title - Author" from recent searches
@@ -2259,6 +2185,4 @@ def save_download(r, md5: str, save_dir: str) -> str:
         r.path.replace(path)
     else:
         path.write_bytes(r.content)
-        if getattr(r, "temp_path", None):  # a file the browser saved first: remove that copy
-            Path(r.temp_path).unlink(missing_ok=True)
     return f"saved {size:,} bytes to {path}"
