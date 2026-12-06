@@ -2341,7 +2341,7 @@ async function agRun(question, parent = "") {
       body: JSON.stringify({ question, config: AG.cfg, ...(parent ? { parent } : {}) }) });
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `${r.status} ${r.statusText}`);
     const reader = r.body.getReader(), dec = new TextDecoder();
-    let buf = "";
+    let buf = "", finished = false;
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -2349,11 +2349,17 @@ async function agRun(question, parent = "") {
       let nl;
       while ((nl = buf.indexOf("\n")) >= 0) {
         const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
-        if (line.trim()) agEvent(JSON.parse(line));
+        if (!line.trim()) continue;
+        const ev = JSON.parse(line);
+        finished ||= ev.type === "done";
+        agEvent(ev);
       }
     }
+    if (!finished) throw new TypeError("connection closed");
   } catch (e) {
-    if (e.name !== "AbortError") agEvent({ type: "error", message: e.message });
+    if (e.name !== "AbortError") agEvent({ type: "error", message: e instanceof TypeError  // Safari says "Load failed"
+      ? "Lost the connection to the server (it was restarted or stopped). The steps so far are saved: ask a follow-up to carry on."
+      : e.message });
     else agEvent({ type: "done", status: "stopped", stats: {}, seconds: 0 });
   }
   agBusy(false);

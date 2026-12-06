@@ -1721,7 +1721,20 @@ def _normalize_args(name: str, arguments: dict) -> dict:
     return out
 
 
+IN_FLIGHT: dict[str, int] = {}  # tool calls running now, by tool: /ui/api/busy reports them so a restart waits
+
+
 async def _call_tool_with_teaching_errors(name, arguments, context=None):
+    IN_FLIGHT[name] = IN_FLIGHT.get(name, 0) + 1
+    try:
+        return await _call_tool_counted(name, arguments, context)
+    finally:
+        IN_FLIGHT[name] -= 1
+        if not IN_FLIGHT[name]:
+            del IN_FLIGHT[name]
+
+
+async def _call_tool_counted(name, arguments, context=None):
     arguments = _normalize_args(name, arguments or {})
     if MAX_OUTPUT_CHARS and name in WINDOWED_TOOLS:
         # Ask for a window that leaves room for the header, fences and "call again with start=" line,

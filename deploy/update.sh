@@ -25,11 +25,8 @@ else
 fi
 
 if [ "$before" != "$after" ]; then
-  if pgrep -q aria2c || pgrep -q ffmpeg; then
-    log "a download is running; restart the server later: launchctl kickstart -k gui/$(id -u)/$LABEL"
-  else
-    launchctl kickstart -k "gui/$(id -u)/$LABEL" && log "restarted $LABEL"
-  fi
+  # waits (up to 30 min) for agent runs, downloads and tool calls in progress to finish
+  log "$(deploy/restart.sh 2>&1)"
 fi
 
 # Smoke-test every tool against the live sources (imports the code on disk, no server restart). A failed
