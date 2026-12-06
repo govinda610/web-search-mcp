@@ -164,12 +164,12 @@ async def _chrome_html(url: str, settle: float = 3.0) -> str:
     transient timeout (a login wall is raised, not retried)."""
     async with _chrome_lock:
         try:
-            _, html, _ = await chrome.render(url, timeout=40, retry_hint="call shop_compare again", settle=settle)
+            _, html, _ = await chrome.render(url, timeout=40, retry_hint="call prices again", settle=settle)
             return html
         except chrome.LoginRequired:
             raise
         except Exception:  # noqa: BLE001 - transient CDP timeout: try once more
-            _, html, _ = await chrome.render(url, timeout=45, retry_hint="call shop_compare again", settle=settle + 2)
+            _, html, _ = await chrome.render(url, timeout=45, retry_hint="call prices again", settle=settle + 2)
             return html
 
 
@@ -242,7 +242,7 @@ async def _resolve_pricehistory(term: str) -> str | None:
     model. The site's search via the agent Chrome passes Cloudflare; web search is the fallback."""
     specific = term.startswith("http") or re.fullmatch(r"[A-Z0-9]{10}", term)
     try:
-        async with _chrome_lock, chrome.session("https://pricehistory.app/", "call price_history again",
+        async with _chrome_lock, chrome.session("https://pricehistory.app/", "call prices(history=True) again",
                                                 settle=4, timeout=40) as page:
             inp = page.locator("input#search")
             await inp.fill(term)

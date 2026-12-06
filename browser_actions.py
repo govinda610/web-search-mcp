@@ -552,7 +552,7 @@ async def open_url(url: str) -> str:
             raise BrowserError(f"could not load {target_url[:100]}: {str(ex).splitlines()[0][:150]}") from ex
         await asyncio.sleep(0.8)
         await _check_page_url()
-        await chrome.require_login_free(page, "call browser_open again")
+        await chrome.require_login_free(page, "call browser(action='open') again")
         await snapshot()
         info["url"] = page.url
         lines = [e["line"] for e in S.elements]

@@ -147,7 +147,7 @@ async def whatsapp_status(deep: bool = False) -> tuple[str, str]:
         return "needs_login", "wacli is not installed"
     data = await _wacli("auth", "status", timeout=10)
     if not (isinstance(data, dict) and data.get("authenticated")):
-        return "needs_login", "wacli is installed but not paired; run `wacli auth` in your terminal (steps: setup_connect whatsapp)"
+        return "needs_login", "wacli is installed but not paired; run `wacli auth` in your terminal (steps: setup(action='connect', source='whatsapp'))"
     return "ready", "paired; reads wacli's local mirror (refresh it yourself with `wacli sync --once`)"
 
 
@@ -180,7 +180,7 @@ async def whatsapp_chats(limit: int = 30, query: str = "") -> str:
 async def whatsapp_messages(chat: str, since: str = "", limit: int = 20) -> str:
     """Recent messages of one chat (name, number or JID), newest first."""
     if not chat.strip():
-        raise ValueError("chat is required: a chat name, phone number or JID (see whatsapp_chats)")
+        raise ValueError("chat is required: a chat name, phone number or JID (see personal(source='whatsapp'))")
     args = ["messages", "list", f"--chat={chat}", f"--limit={_limit(limit)}"] + _after(since)
     return wrap("whatsapp", _wa_lines(*_wa_rows(await _wacli(*args), "messages")))
 
@@ -298,7 +298,7 @@ def _pick_dialog(dialogs: list, chat: str):
         hits = [d for d in dialogs if (d.name or "").casefold() == low] or [d for d in dialogs if low in (d.name or "").casefold()]
     if len(hits) != 1:
         names = ", ".join(f"{d.name} ({d.id})" for d in hits[:5])
-        raise ValueError(f"{'several chats match' if hits else 'no chat matches'} {chat!r}" + (f": {names}; use the id" if hits else "; see telegram_chats"))
+        raise ValueError(f"{'several chats match' if hits else 'no chat matches'} {chat!r}" + (f": {names}; use the id" if hits else "; see personal(source='telegram')"))
     return hits[0]
 
 
@@ -324,7 +324,7 @@ async def telegram_chats(limit: int = 30) -> str:
 async def telegram_messages(chat: str, since: str = "", limit: int = 20) -> str:
     """Recent messages of one chat (name, @username or id from telegram_chats), newest first."""
     if not chat.strip():
-        raise ValueError("chat is required: a chat name, @username or id (see telegram_chats)")
+        raise ValueError("chat is required: a chat name, @username or id (see personal(source='telegram'))")
 
     async def work(ro):
         target = _pick_dialog(await ro.dialogs(200), chat)
