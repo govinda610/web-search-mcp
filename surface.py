@@ -233,20 +233,23 @@ def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged too
     if "telegram_files" in s.ENABLED:
         @mcp.tool(title="Files from Telegram bots and channels", annotations=WRITES, structured_output=False)
         async def telegram_files(
-            action: Annotated[Literal["ask", "click", "find"], Field(description=(
-                "ask: send text to a bot (a book title, /start, a command) and read its reply. click: press a "
-                "button of a bot's reply. find: search the user's chats and channels for files."))],
+            action: Annotated[Literal["ask", "click", "find", "bots"], Field(description=(
+                "bots: list Telegram bots in your chats (e.g. your Z-Library bot). ask: send text to a bot "
+                "(a book title, /start, a command) and read its reply. click: press a button of a bot's reply. "
+                "find: search the user's chats and channels for files."))],
             bot: Annotated[str, Field(description="ask/click: the bot, e.g. @SomeBooksBot. Only bots can be messaged.")] = "",
             text: Annotated[str, Field(description="ask: what to send. find: words to search for.")] = "",
             message_id: Annotated[int, Field(description="click: the [message N] the button is on.", ge=0)] = 0,
             button: Annotated[str, Field(description="click: the button's (number) or its exact label.")] = "",
             wait_seconds: Annotated[int, Field(description="ask: how long to wait for the bot's reply.", ge=5, le=120)] = 25,
         ) -> str:
-            """Books and other files over Telegram, with the user's own Telegram login: message a book bot (and
-            press its buttons) or find files posted in the user's channels. A reply's file shows a tg:... target:
-            save it with download(target="tg:..."). Messages go only to bots, never to people or groups."""
+            """Books and other files over Telegram, with the user's own Telegram login: list your bots (bots),
+            message a book bot (ask/click), or find files posted in your channels (find). A reply's file shows
+            a tg:... target: save it with download(target="tg:..."). Messages go only to bots, never to people."""
             import telegram_files as tf
             try:
+                if action == "bots":
+                    return await tf.bots()
                 if action == "ask":
                     return await tf.ask(bot, text, wait_seconds)
                 if action == "click":
