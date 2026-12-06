@@ -20,8 +20,6 @@ import subprocess
 import tempfile
 import time
 
-import pymupdf
-
 import store
 
 ENGINE = os.environ.get("OCR_ENGINE", "vision")  # vision (Apple Vision) | none
@@ -210,6 +208,8 @@ def pdf_text(body: bytes) -> str:
     """A PDF as text: every page's text layer, each scanned page replaced by its OCR text (labelled
     "[page N: OCR]") and a footer saying how many pages were OCRed or left for budget. With
     OCR_ENGINE=none, scanned pages keep their near-empty text layer and the footer says so."""
+    import pymupdf  # imported on first use: it costs 30 MB of memory the idle server doesn't need
+
     key = _key(body)
     with pymupdf.open(stream=body, filetype="pdf") as doc:
         layers = [page.get_text() for page in doc]

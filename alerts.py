@@ -26,10 +26,12 @@ import re
 import shutil
 import sqlite3
 import sys
+import threading
 import time
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import quote, urlparse
 from xml.etree import ElementTree
 
@@ -99,11 +101,32 @@ def db() -> sqlite3.Connection:
     global _conn
     if _conn is None:
         DB.parent.mkdir(parents=True, exist_ok=True)
-        _conn = sqlite3.connect(DB, timeout=10, isolation_level=None)
+        _conn = sqlite3.connect(DB, timeout=10, isolation_level=None, check_same_thread=False)
         _conn.row_factory = sqlite3.Row
         _conn.execute("PRAGMA journal_mode=WAL")
         _conn.executescript(SCHEMA)
     return _conn
+
+
+_db_lock = threading.Lock()
+
+
+class _Result(NamedTuple):
+    rows: list
+    lastrowid: int
+    rowcount: int
+
+
+def _x(sql: str, args: tuple = ()) -> _Result:
+    """One statement on the shared connection, one thread at a time (async code runs these through
+    asyncio.to_thread, so a busy database never stalls the event loop). Rows are read inside the lock."""
+    with _db_lock:
+        cur = db().execute(sql, args)
+        return _Result(cur.fetchall() if cur.description else [], cur.lastrowid, cur.rowcount)
+
+
+async def _ax(sql: str, args: tuple = ()) -> _Result:
+    return await asyncio.to_thread(_x, sql, args)
 
 
 def set_bus(bus) -> None:
@@ -131,22 +154,22 @@ def subscribe(kind: str, query: str, interval_hours: float = DEFAULT_INTERVAL) -
     _check_query(kind, query)
     if not MIN_INTERVAL <= interval_hours <= MAX_INTERVAL:
         raise ValueError(f"interval_hours must be between {MIN_INTERVAL} and {MAX_INTERVAL:g}")
-    cur = db().execute("INSERT INTO watchers (kind, query, interval, next_run, created) VALUES (?, ?, ?, 0, ?)",
-                       (kind, query, interval_hours, time.time()))
+    cur = _x("INSERT INTO watchers (kind, query, interval, next_run, created) VALUES (?, ?, ?, 0, ?)",
+             (kind, query, interval_hours, time.time()))
     return watcher(cur.lastrowid)
 
 
 def watcher(watcher_id: int) -> dict | None:
-    row = db().execute("SELECT * FROM watchers WHERE id = ?", (watcher_id,)).fetchone()
-    return dict(row) if row else None
+    rows = _x("SELECT * FROM watchers WHERE id = ?", (watcher_id,)).rows
+    return dict(rows[0]) if rows else None
 
 
 def watchers() -> list[dict]:
-    return [dict(r) for r in db().execute("SELECT * FROM watchers ORDER BY id")]
+    return [dict(r) for r in _x("SELECT * FROM watchers ORDER BY id").rows]
 
 
 def unsubscribe(watcher_id: int) -> str:
-    if db().execute("DELETE FROM watchers WHERE id = ?", (watcher_id,)).rowcount == 0:
+    if _x("DELETE FROM watchers WHERE id = ?", (watcher_id,)).rowcount == 0:
         raise ValueError(f"no watcher {watcher_id}")
     return f"stopped watcher #{watcher_id} (its alerts stay until read and cleared)"
 
@@ -278,8 +301,8 @@ FETCHERS = {"rss": _rss, "hn": _hn, "hn_hiring": _hn_hiring, "ats_jobs": _ats_jo
 
 async def add(kind: str, title: str, summary: str = "", url: str = "", watcher_id: int = 0) -> int:
     """Queue one alert and tell listening clients (best effort). Returns its id."""
-    cur = db().execute("INSERT INTO alerts (watcher_id, kind, title, summary, url, created) VALUES (?, ?, ?, ?, ?, ?)",
-                       (watcher_id, kind, title, summary, url, time.time()))
+    cur = await _ax("INSERT INTO alerts (watcher_id, kind, title, summary, url, created) VALUES (?, ?, ?, ?, ?, ?)",
+                    (watcher_id, kind, title, summary, url, time.time()))
     if _bus is not None:
         with contextlib.suppress(Exception):  # a listener or transport problem must not lose the alert
             await _bus.publish(ResourceUpdated(uri=LATEST))
@@ -290,12 +313,12 @@ async def check_watcher(w: dict) -> int:
     """Fetch one watcher, queue what wasn't seen, remember it. The first check only records the baseline.
     Returns the number of alerts queued."""
     now = time.time()
-    db().execute("UPDATE watchers SET next_run = ? WHERE id = ?", (now + w["interval"] * 3600, w["id"]))  # first: a crash mid-fetch must not re-run it forever
+    await _ax("UPDATE watchers SET next_run = ? WHERE id = ?", (now + w["interval"] * 3600, w["id"]))  # first: a crash mid-fetch must not re-run it forever
     try:
         items = await asyncio.wait_for(FETCHERS[w["kind"]](w), WATCH_TIMEOUT)
     except Exception as e:  # noqa: BLE001 - a dead source is recorded, not raised: the loop goes on
         why = str(e).strip() or type(e).__name__
-        db().execute("UPDATE watchers SET last_status = ? WHERE id = ?", (f"failed ({why})"[:200], w["id"]))
+        await _ax("UPDATE watchers SET last_status = ? WHERE id = ?", (f"failed ({why})"[:200], w["id"]))
         return 0
     seen = json.loads(w["seen"])
     fresh = [] if not w["last_seen"] else [it for it in items if it["key"] not in seen]
@@ -305,8 +328,8 @@ async def check_watcher(w: dict) -> int:
     seen = [it["key"] for it in items] + [k for k in seen if k not in keys]
     status = (f"baseline: {len(items)} items, alerts start with the next check" if not w["last_seen"]
               else f"{len(fresh)} new of {len(items)}")
-    db().execute("UPDATE watchers SET last_seen = ?, seen = ?, last_status = ? WHERE id = ?",
-                 (now, json.dumps(seen[:KEEP_SEEN]), status, w["id"]))
+    await _ax("UPDATE watchers SET last_seen = ?, seen = ?, last_status = ? WHERE id = ?",
+              (now, json.dumps(seen[:KEEP_SEEN]), status, w["id"]))
     return len(fresh)
 
 
@@ -314,11 +337,12 @@ async def check_due() -> list[str]:
     """Run every watcher whose interval has passed, one at a time (one request at a time per upstream,
     one agent Chrome at a time). Returns one status line per watcher."""
     lines = []
-    for w in (w for w in watchers() if w["next_run"] <= time.time()):
+    for w in (w for w in await asyncio.to_thread(watchers) if w["next_run"] <= time.time()):
         queued = await check_watcher(w)
-        lines.append(f"#{w['id']} {w['kind']} {w['query'][:60]}: {watcher(w['id'])['last_status']}"
+        status = (await asyncio.to_thread(watcher, w["id"]) or {}).get("last_status", "")
+        lines.append(f"#{w['id']} {w['kind']} {w['query'][:60]}: {status}"
                      + (f" -> {queued} alert(s)" if queued else ""))
-    db().execute("DELETE FROM alerts WHERE created < ?", (time.time() - RETENTION_DAYS * 86400,))
+    await _ax("DELETE FROM alerts WHERE created < ?", (time.time() - RETENTION_DAYS * 86400,))
     return lines
 
 
@@ -339,23 +363,21 @@ async def run_forever(tick_seconds: int = 60) -> None:
 
 def list_alerts(since_hours: int = 168, limit: int = 50) -> list[dict]:
     """Newest first."""
-    rows = db().execute("SELECT * FROM alerts WHERE created >= ? ORDER BY created DESC, id DESC LIMIT ?",
-                        (time.time() - since_hours * 3600, limit))
+    rows = _x("SELECT * FROM alerts WHERE created >= ? ORDER BY created DESC, id DESC LIMIT ?",
+              (time.time() - since_hours * 3600, limit)).rows
     return [dict(r) for r in rows]
 
 
 def unread_count() -> int:
-    return db().execute("SELECT count(*) FROM alerts WHERE read = 0").fetchone()[0]
+    return _x("SELECT count(*) FROM alerts WHERE read = 0").rows[0][0]
 
 
 def mark_read(since_hours: int = 168) -> int:
-    return db().execute("UPDATE alerts SET read = 1 WHERE read = 0 AND created >= ?",
-                        (time.time() - since_hours * 3600,)).rowcount
+    return _x("UPDATE alerts SET read = 1 WHERE read = 0 AND created >= ?", (time.time() - since_hours * 3600,)).rowcount
 
 
 def clear_read(since_hours: int = 168) -> int:
-    return db().execute("DELETE FROM alerts WHERE read = 1 AND created >= ?",
-                        (time.time() - since_hours * 3600,)).rowcount
+    return _x("DELETE FROM alerts WHERE read = 1 AND created >= ?", (time.time() - since_hours * 3600,)).rowcount
 
 
 def _when(epoch: float) -> str:
@@ -382,7 +404,7 @@ def render(action: str, since_hours: int = 168) -> str:
             out.append("      " + r["summary"].replace("\n", "\n      "))
     subs = watchers()
     out.append("\nWatchers (the shared HTTP server checks them; a first check only records what exists):"
-               if subs else "\nNo watchers. alerts_subscribe(kind, query, interval_hours) adds one.")
+               if subs else "\nNo watchers. watch(action='add', kind, query) adds one.")
     for w in subs:
         state = f"last check {_when(w['last_seen'])}: {w['last_status']}" if w["last_seen"] else "not checked yet"
         out.append(f"#{w['id']} {w['kind']} {w['query'][:80]} every {w['interval']:g} h; {state}; "
@@ -407,7 +429,7 @@ _IMPACT = {
               "(their quota) and JavaScript pages may not render until it is back.",
     "searxng": "web_search, news_search and image_search fall back to the cloud providers (their quota) or fail.",
     "tor": "sites your ISP blocks (media and mirrors fall back to Tor) can't be reached until it is back.",
-    "chrome": "logged-in sites (Reddit, LinkedIn, Instagram...), shop_compare and the browser_* tools fail "
+    "chrome": "logged-in sites (Reddit, LinkedIn, Instagram...), prices and the browser tool fail "
               "until it is back; the next fetch starts it again.",
     "llm": "deep_research reports, fetch_page extract and web_search answer=True need a model.",
 }
@@ -517,10 +539,10 @@ async def _notify(title: str, message: str) -> None:
 async def _transition(name: str, ok: bool, detail: str) -> str:
     """Record the service's state. A new outage queues one alert and one notification, a recovery
     queues one alert; nothing is queued while a service stays down or stays up."""
-    was = db().execute("SELECT ok FROM services WHERE name = ?", (name,)).fetchone()
-    was = was[0] if was else None
-    db().execute("INSERT OR REPLACE INTO services (name, ok, detail, checked) VALUES (?, ?, ?, ?)",
-                 (name, ok, detail, time.time()))
+    rows = (await _ax("SELECT ok FROM services WHERE name = ?", (name,))).rows
+    was = rows[0][0] if rows else None
+    await _ax("INSERT OR REPLACE INTO services (name, ok, detail, checked) VALUES (?, ?, ?, ?)",
+              (name, ok, detail, time.time()))
     if not ok and was != 0:  # it was up, or had never been seen
         await add(HEALTH, f"{name} is down: {detail}", _IMPACT.get(name, ""))
         await _notify(f"web-search: {name} is down", detail)

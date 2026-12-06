@@ -21,7 +21,6 @@ from typing import NamedTuple
 from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
 
 import httpx
-import trafilatura
 from curl_cffi import AsyncSession
 
 import index
@@ -197,6 +196,8 @@ def to_text(url: str, content_type: str, body: bytes) -> str:
     if ocr.is_image(content_type, body):
         return ocr.image_text(body)
     if "html" in content_type or body.lstrip()[:1] == b"<":
+        import trafilatura  # imported on first use: it costs 18 MB of memory the idle server doesn't need
+
         markdown = trafilatura.extract(body, url=url, output_format="markdown",
                                        with_metadata=True, include_comments=False)
         html = body.decode("utf-8", errors="replace")
@@ -700,7 +701,7 @@ async def fetch_text(url: str, timeout: int = 15, max_age: int | None = None, in
                      on_stage=None, deadline: float = FETCH_TOTAL_DEADLINE, method: str = "auto") -> tuple[str, str]:
     """(via, text). max_age: None uses the default 1h cache, 0 always fetches live, N accepts a
     cached copy up to N seconds old. method picks which stage(s) fetch() uses; see fetch()."""
-    cached = cache_get(url, max_age)
+    cached = await asyncio.to_thread(cache_get, url, max_age)  # a page file read off the event loop
     if cached is not None:
         return "cache", cached
     key = (canonical_url(url), method)

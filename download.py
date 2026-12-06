@@ -5,8 +5,6 @@ and a cancelled call stops the download at the next progress tick."""
 import asyncio
 from pathlib import Path
 
-import yt_dlp
-
 AUDIO = {"mp3", "m4a", "opus", "flac", "wav"}
 VIDEO = {"mp4", "mkv", "webm"}
 MAX_PLAYLIST_ITEMS = 50
@@ -72,6 +70,8 @@ async def download(url: str, fmt: str = "mp4", max_height: int = 1080, folder: P
             state["line"] = f"{name}: {done / 1e6:.0f}/{total / 1e6:.0f} MB" if total else f"{name}: {done / 1e6:.0f} MB"
         elif d["status"] == "finished":
             state["line"] = f"{name}: converting"
+
+    import yt_dlp  # imported on first use: it costs 20 MB of memory the idle server doesn't need
 
     def run() -> dict:
         with yt_dlp.YoutubeDL(_options(fmt, max_height, folder, playlist, subtitles, hook)) as ydl:
