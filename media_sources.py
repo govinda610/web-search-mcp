@@ -1,0 +1,1408 @@
+"""Media sources: one small async function per site (query -> list of result dicts). See media.py."""
+import asyncio
+import base64
+import contextvars
+import html as htmllib
+import json
+import os
+import re
+import signal
+import time
+from urllib.parse import quote, urlparse
+
+import fetch
+import mirrors
+import movies
+import providers
+from net import browser_text, http
+
+CACHE_TTL = 3600
+ANNAS_DOMAINS = ["https://annas-archive.pk", "https://annas-archive.gl", "https://annas-archive.gd"]
+
+
+def urlhash(href: str) -> str:
+    """The hash in a Z-Library book URL (/book/<hash>/<slug>.html): the page needs it, the eapi used terms_hash."""
+    m = re.search(r"/book/([A-Za-z0-9]+)/", href or "")
+    return m.group(1) if m else ""
+
+
+_index_cache: dict[str, tuple[float, dict | list]] = {}
+_index_locks: dict[str, asyncio.Lock] = {}
+
+
+async def _json_index(url: str, timeout: int = 40) -> dict | list:
+    """Cache large package catalogs; concurrent queries share one download per index."""
+    hit = _index_cache.get(url)
+    if hit and time.time() - hit[0] < CACHE_TTL:
+        return hit[1]
+    async with _index_locks.setdefault(url, asyncio.Lock()):
+        hit = _index_cache.get(url)
+        if hit and time.time() - hit[0] < CACHE_TTL:
+            return hit[1]
+        data = (await http(url, timeout=timeout)).json()
+        _index_cache[url] = (time.time(), data)
+        return data
+
+
+def _text(fragment: str) -> str:
+    return re.sub(r"\s+", " ", htmllib.unescape(re.sub(r"<[^>]+>", " ", fragment))).strip()
+
+
+def _size(n) -> str:
+    n = float(n or 0)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024:
+            return f"{n:.1f} {unit}" if unit != "B" else f"{int(n)} B"
+        n /= 1024
+    return f"{n:.1f} PB"
+
+
+def _size_bytes(size: str) -> int | None:
+    """Inverse of _size(): recovers raw bytes from a result's formatted "4.3 GB" string, for
+    quality.classify's undersized-file check. None if the string doesn't parse."""
+    m = re.match(r"([\d.]+)\s*([KMGTP]?B)", size or "", re.IGNORECASE)
+    if not m:
+        return None
+    scale = {"B": 1, "KB": 1024, "MB": 1024**2, "GB": 1024**3, "TB": 1024**4, "PB": 1024**5}
+    return int(float(m.group(1)) * scale[m.group(2).upper()])
+
+
+def _hex_hash(infohash: str) -> str:
+    """Infohashes come as 40 hex chars or 32 base32 chars; use hex so duplicates match.
+    Raises binascii.Error on a malformed hash; use _try_hex_hash to drop just that item."""
+    if len(infohash) == 32:
+        return base64.b32decode(infohash.upper()).hex()
+    return infohash.lower()
+
+
+def _try_hex_hash(infohash: str) -> str | None:
+    """None on a malformed hash, so the caller drops that one item, not the source's whole list."""
+    try:
+        return _hex_hash(infohash)
+    except Exception:  # noqa: BLE001 - any decode failure means this one item is unusable
+        return None
+
+
+def _magnet(hexhash: str, name: str) -> str:
+    return f"magnet:?xt=urn:btih:{hexhash}&dn={quote(name)}"
+
+
+PLATFORM = contextvars.ContextVar("media_platform", default="")  # set by _cached for the sources that can filter
+_KNABEN_CATEGORY = {  # leaf ids too: Knaben's parent ids do not always reach their children (9000000 finds 1 ebook of 10)
+    "movies": [3000000, 3001000, 3004000], "tv": [2000000, 2001000, 2008000],
+    "anime": [6000000, 6001000, 6008000], "manga": [9002000, 6000000],
+    "games": [4001000, 7000000, 7001000, 7007000, 7008000, 7015000, 8001000, 8002000],
+    "books": [9000000, 9001000, 9005000], "comics": [9002000], "music": [1000000, 1001000, 1002000],
+    "audiobooks": [1003000], "software": [4000000, 4002000, 4003000, 4004000, 8001000, 8002000]}
+_KNABEN_PLATFORM = {"windows": {"games": [4001000], "": [4002000, 4001000]}, "mac": {"": [4003000]},
+                    "linux": {"": [4004000]}, "android": {"": [8001000]}, "ios": {"": [8002000]},
+                    "playstation": {"": [7000000]}, "xbox": {"": [7007000, 7008000]}, "switch": {"": [7000000]}}
+_TPB_CODE = {"software": {"windows": 301, "mac": 302, "linux": 303, "ios": 305, "android": 306},
+             "games": {"windows": 401, "mac": 402, "playstation": 403, "xbox": 404, "ios": 407, "android": 408}}
+
+
+def _knaben_categories(category: str, platform: str) -> list[int]:
+    if platform in _KNABEN_PLATFORM:
+        by = _KNABEN_PLATFORM[platform]
+        return by.get(category, by.get("software" if category == "software" else "", []) or by[""])
+    return _KNABEN_CATEGORY.get(category, [])
+
+
+def _tpb_code(category: str, platform: str) -> int | None:
+    if not platform:
+        return None
+    return _TPB_CODE.get(category, _TPB_CODE["software"]).get(platform) or _TPB_CODE["games"].get(platform)
+
+
+async def knaben(query: str, limit: int, category: str = "") -> list[dict]:
+    """Knaben: a meta-index over The Pirate Bay, 1337x, Nyaa, RuTracker and others."""
+    cats = _knaben_categories(category, PLATFORM.get())  # Knaben filters by its own category ids
+    r = await http("https://api.knaben.org/v1", {
+        "query": query, "size": limit * 3, "order_by": "seeders", "order_direction": "desc",
+        "hide_unsafe": True, **({"categories": cats} if cats else {})})
+    hits = r.json()["hits"]
+    out = []
+    for h in hits:
+        if not h.get("hash"):
+            continue
+        hexhash = _try_hex_hash(h["hash"])
+        if not hexhash:
+            continue
+        out.append({"source": f"knaben/{h.get('cachedOrigin') or '?'}", "title": h["title"],
+                    "size": _size(h.get("bytes")), "seeders": h.get("seeders") or 0,
+                    "leechers": h.get("leechers") or 0,
+                    "year": (h.get("date") or "")[:4], "info": h.get("category") or "",
+                    "magnet": _magnet(hexhash, h["title"]), "hash": hexhash, "url": h.get("details") or ""})
+        if len(out) >= limit:
+            break
+    return out
+
+
+APIBAY_GROUPS = {"movies": {201, 202, 207, 209}, "tv": {205, 208},
+                 "games": set(range(400, 500)), "software": set(range(300, 400)),
+                 "books": {601}, "comics": {602}, "anime": {201, 205, 207, 208}}
+
+
+PIRATEBAY_ENRICH = 5  # fetch uploader status + file list for at most this many, and only the top ones
+
+
+async def _piratebay_extra(tid: str) -> tuple[str, list[str]]:
+    """Uploader trust status and any executable/script bundled inside the torrent's own file
+    list — apibay exposes both for free, but only fetch it for a torrent we're about to show."""
+    status, warnings = "", []
+    try:
+        t = (await http(f"https://apibay.org/t.php?id={tid}")).json()
+        if t.get("status") in ("trusted", "vip"):
+            status = t["status"]
+    except Exception:  # noqa: BLE001, S110 - best-effort enrichment, never blocks the result
+        pass
+    try:
+        files = (await http(f"https://apibay.org/f.php?id={tid}")).json()
+        bad = [f["name"][0] for f in files if f.get("name")
+               and f["name"][0].lower().endswith((".exe", ".scr", ".bat", ".cmd", ".msi", ".lnk", ".vbs"))]
+        if bad:
+            warnings.append(f"contains {', '.join(bad[:3])}")
+    except Exception:  # noqa: BLE001, S110 - best-effort enrichment, never blocks the result
+        pass
+    return status, warnings
+
+
+async def piratebay(query: str, limit: int, category: str = "") -> list[dict]:
+    code = _tpb_code(category, PLATFORM.get())  # e.g. 306 = Applications / Android
+    r = await http(f"https://apibay.org/q.php?q={quote(query)}" + (f"&cat={code}" if code else ""))
+    wanted = None if code else APIBAY_GROUPS.get(category)
+    out = []
+    for it in r.json():
+        if it.get("id") == "0" or not it.get("info_hash"):
+            continue  # apibay's "no results" row
+        if wanted and int(it.get("category", 0)) not in wanted:
+            continue
+        hexhash = _try_hex_hash(it["info_hash"])
+        if not hexhash:
+            continue
+        out.append({"source": "piratebay", "title": it["name"], "size": _size(it.get("size")),
+                    "seeders": int(it.get("seeders", 0)), "year": time.strftime("%Y", time.gmtime(int(it.get("added", 0)))),
+                    "info": f"cat {it.get('category')}", "magnet": _magnet(hexhash, it["name"]),
+                    "hash": hexhash, "url": f"https://thepiratebay.org/description.php?id={it['id']}",
+                    "_id": it["id"]})
+    out = sorted(out, key=lambda x: -x["seeders"])[:limit]
+    try:
+        extras = await asyncio.wait_for(asyncio.gather(
+            *(_piratebay_extra(r["_id"]) for r in out[:PIRATEBAY_ENRICH]), return_exceptions=True), 8)
+    except TimeoutError:
+        extras = []
+    for r, extra in zip(out, extras):
+        if isinstance(extra, Exception):
+            continue
+        status, warnings = extra
+        if status:
+            r["info"] = f"{r['info']} · {status} uploader" if r["info"] else f"{status} uploader"
+        if warnings:
+            r["warnings"] = warnings
+    for r in out:
+        r.pop("_id", None)
+    return out
+
+
+async def torrents_csv(query: str, limit: int, category: str = "") -> list[dict]:
+    """Torrents-CSV: an open index built by crawling the DHT, so it has no domain to seize."""
+    r = await http(f"https://torrents-csv.com/service/search?q={quote(query)}&size={limit}")
+    out = []
+    for t in r.json().get("torrents", []):
+        hexhash = _try_hex_hash(t["infohash"])
+        if not hexhash:
+            continue
+        out.append({"source": "torrents-csv", "title": t["name"], "size": _size(t.get("size_bytes")),
+                    "seeders": t.get("seeders", 0), "year": time.strftime("%Y", time.gmtime(t.get("created_unix", 0))),
+                    "magnet": _magnet(hexhash, t["name"]), "hash": hexhash, "url": ""})
+    return out
+
+
+async def yts(query: str, limit: int, category: str = "") -> list[dict]:
+    """YTS movies: small, good-quality encodes. Its domain changes often, so mirrors apply."""
+    async def attempt(base):
+        r = await http(f"{base}/api/v2/list_movies.json?query_term={quote(query)}&limit={limit}")
+        return r.json()["data"].get("movies") or []
+    listings = await mirrors.call("yts", ["https://movies-api.accel.li", "https://yts.gg"],
+                                  {"prowlarr": "yts"}, attempt)
+    out = []
+    for m in listings:
+        for t in m.get("torrents", []):
+            hexhash = _try_hex_hash(t["hash"])
+            if not hexhash:
+                continue
+            name = f"{m['title_long']} [{t['quality']} {t.get('type', '')}]".strip()
+            out.append({"source": "yts", "title": name, "size": _size(t.get("size_bytes")),
+                        "seeders": t.get("seeds", 0), "year": str(m.get("year", "")),
+                        "info": f"IMDb {m.get('imdb_code', '')} rating {m.get('rating', '')}",
+                        "magnet": _magnet(hexhash, name), "hash": hexhash, "url": m.get("url", "")})
+    return out
+
+
+def _rss_tag(item: str, name: str) -> str:
+    m = re.search(rf"<{name}>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</{name}>", item, re.DOTALL)
+    return htmllib.unescape(m.group(1).strip()) if m else ""
+
+
+async def nyaa(query: str, limit: int, category: str = "") -> list[dict]:
+    """Nyaa: the main anime torrent tracker (also manga scans, J-drama, live action)."""
+    cat = {"anime": "1_0", "manga": "3_0", "books": "3_0", "software": "6_0",
+           "games": "6_2"}.get(category, "0_0")  # 3_0 = literature; 6 = applications/games
+
+    async def attempt(base):
+        r = await http(f"{base}/?page=rss&q={quote(query)}&c={cat}&f=0")
+        if "<rss" not in r.text:
+            raise RuntimeError("not a Nyaa RSS feed")
+        if "<item>" in r.text and not re.search(r"<nyaa:infoHash>\s*[0-9a-fA-F]{40}", r.text):
+            raise RuntimeError("clone feed without info hashes")  # e.g. nyaa.mom: listings copied, hashes blanked
+        return r.text
+    xml = await mirrors.call("nyaa", ["https://nyaa.si"], {"prowlarr": "nyaasi"}, attempt)
+    out = []
+    for item in xml.split("<item>")[1:limit + 1]:
+        infohash, title = _rss_tag(item, "nyaa:infoHash"), _rss_tag(item, "title")
+        hexhash = _try_hex_hash(infohash)
+        if not hexhash:
+            continue
+        out.append({"source": "nyaa", "title": title, "size": _rss_tag(item, "nyaa:size"),
+                    "seeders": int(_rss_tag(item, "nyaa:seeders") or 0),
+                    "year": _rss_tag(item, "pubDate")[12:16], "info": _rss_tag(item, "nyaa:category"),
+                    "magnet": _magnet(hexhash, title), "hash": hexhash, "url": _rss_tag(item, "guid")})
+    return out
+
+async def torlink(query: str, limit: int, category: str = "") -> list[dict]:
+    """torlink (baairon/torlink via npx): merged multi-source search (TPB/1337x/EZTV/YTS/BitTorrented)
+    with leecher counts and tracker-merged magnets. Only serves movies/tv/anime/games."""
+    tcat = {"movies": "movies", "tv": "tv", "anime": "anime", "games": "games"}.get(category)
+    if not tcat:
+        return []
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "npx", "-y", "torlnk@1.11.1", "search", query, "--category", tcat, "--timeout", "20s",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True)
+    except FileNotFoundError as e:
+        raise RuntimeError("npx is required for torlink; install Node.js") from e
+    timeout_error = None
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=40)
+    except TimeoutError as e:
+        timeout_error = e
+        out, err = b"", b""
+    finally:
+        if proc.returncode is None:  # timed out or cancelled: npx's node child dies with the process group
+            try: os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError: pass
+            await proc.wait()
+    if timeout_error:
+        raise RuntimeError("torlink timed out after 40 seconds") from timeout_error
+    if proc.returncode:
+        detail = err.decode("utf-8", "replace").strip()[:200]
+        raise RuntimeError(f"torlink exited with status {proc.returncode}: {detail}")
+    try:
+        data = json.loads(out.decode("utf-8", "replace"))
+        if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+            raise TypeError("missing results list")
+    except (ValueError, TypeError, json.JSONDecodeError) as e:
+        detail = (err or out).decode("utf-8", "replace").strip()[:200]
+        raise RuntimeError(f"torlink returned unparseable output: {detail}") from e
+    out_rows = []
+    for t in (data.get("results") or [])[:limit]:
+        ih = t.get("infoHash", "")
+        if not ih:
+            continue
+        out_rows.append({"source": f"torlink/{t.get('source','?')}", "title": t.get("name", ""),
+                         "size": _size(t.get("sizeBytes")), "seeders": t.get("seeders") or 0,
+                         "leechers": t.get("leechers") or 0,
+                         "year": "", "info": f"files: {t.get('numFiles', '?')}",
+                         "magnet": t.get("magnet", ""), "hash": ih, "url": ""})
+    return out_rows
+
+async def sukebei(query: str, limit: int, category: str = "") -> list[dict]:
+    """Sukebei Nyaa: Nyaa's adult segment (hentai anime/manga/games torrents)."""
+    async def attempt(base):
+        r = await http(f"{base}/?page=rss&q={quote(query)}&c=0_0&f=0")
+        if "<rss" not in r.text:
+            raise RuntimeError("not a Nyaa RSS feed")
+        return r.text
+    xml = await mirrors.call("sukebei", ["https://sukebei.nyaa.si"], {}, attempt)
+    out = []
+    for item in xml.split("<item>")[1:limit + 1]:
+        infohash, title = _rss_tag(item, "nyaa:infoHash"), _rss_tag(item, "title")
+        hexhash = _try_hex_hash(infohash)
+        if not hexhash:
+            continue
+        out.append({"source": "sukebei", "title": title, "size": _rss_tag(item, "nyaa:size"),
+                    "seeders": int(_rss_tag(item, "nyaa:seeders") or 0),
+                    "year": _rss_tag(item, "pubDate")[12:16], "info": _rss_tag(item, "nyaa:category"),
+                    "magnet": _magnet(hexhash, title), "hash": hexhash, "url": _rss_tag(item, "guid")})
+    return out
+
+
+async def subsplease(query: str, limit: int, category: str = "") -> list[dict]:
+    """SubsPlease: simulcast anime episodes, one clean release per episode."""
+    r = await http(f"https://subsplease.org/api/?f=search&tz=UTC&s={quote(query)}")
+    data = r.json()
+    if not isinstance(data, dict):
+        return []
+    out = []
+    for entry in data.values():
+        best = next((d for res in ("1080", "720", "480") for d in entry.get("downloads", [])
+                     if d.get("res") == res), None)
+        if not best:
+            continue
+        title = f"{entry.get('show')} - {entry.get('episode')} [{best['res']}p]"
+        infohash = re.search(r"btih:(\w+)", best["magnet"]).group(1)
+        hexhash = _try_hex_hash(infohash)
+        if not hexhash:
+            continue
+        out.append({"source": "subsplease", "title": title, "size": "", "seeders": 0,
+                    "year": (entry.get("release_date") or "")[-4:], "magnet": _magnet(hexhash, title),
+                    "hash": hexhash, "url": f"https://subsplease.org/shows/{entry.get('page', '')}"})
+    return out[:limit]
+
+
+async def animetosho(query: str, limit: int, category: str = "") -> list[dict]:
+    """AnimeTosho: mirrors Nyaa, AniDex and nekoBT, with direct-download links too. Its JSON feed is
+    disabled (HTTP 403 "Feed disabled"), so its search page is parsed."""
+    r = await http(f"https://animetosho.org/search?q={quote(query)}")
+    out = []
+    for entry in r.text.split('class="home_list_entry')[1:]:
+        link = re.search(r'<div class="link"><a href="([^"]+)">(.*?)</a>', entry, re.DOTALL)
+        magnet = re.search(r'href="(magnet:\?xt=urn:btih:[^"]+)"', entry)
+        hexhash = _try_hex_hash(re.search(r"btih:([A-Za-z0-9]+)", magnet.group(1)).group(1)) if magnet else None
+        if not link or not hexhash:
+            continue
+        title = _text(link.group(2))
+        size = re.search(r'Total file size: ([\d,]+) bytes', entry)
+        peers = re.search(r'Seeders: (\d+) / Leechers: (\d+)', entry)
+        when = re.search(r'submitted: \d\d/\d\d/(\d{4})', entry)
+        out.append({"source": "animetosho", "title": title, "size": _size(int(size.group(1).replace(",", ""))) if size else "",
+                    "seeders": int(peers.group(1)) if peers else 0, "leechers": int(peers.group(2)) if peers else None,
+                    "year": when.group(1) if when else "", "magnet": _magnet(hexhash, title), "hash": hexhash,
+                    "url": link.group(1)})
+        if len(out) >= limit:
+            break
+    return out
+
+
+async def fitgirl(query: str, limit: int, category: str = "") -> list[dict]:
+    """FitGirl repacks: PC game downloads come only from here because games are the one
+    category that runs code on your machine. fitgirl-repacks.site is the only official domain."""
+    r = await http(f"https://fitgirl-repacks.site/search/{quote(query)}/feed/rss2/")
+    out = []
+    for item in r.text.split("<item>")[1:]:
+        magnet = re.search(r'(magnet:\?xt=urn:btih:[^"<\s]+)', htmllib.unescape(item))
+        title = _rss_tag(item, "title")
+        if not magnet or not all(w in title.lower() for w in query.lower().split()):
+            continue  # site news ("Updates Digest") or WordPress's loose matches on other games
+        out.append({"source": "fitgirl", "title": title, "size": "", "seeders": 0,
+                    "year": _rss_tag(item, "pubDate")[12:16], "url": _rss_tag(item, "link"),
+                    "magnet": magnet.group(1).split("&tr=")[0]})
+    return out[:limit]
+
+
+async def eztv(query: str, limit: int, category: str = "") -> list[dict]:
+    """EZTV: TV episode torrents. Its API is keyed by IMDb id, so the show is looked up on
+    TVmaze first. Add S01 or S01E02 to the query for one season/episode."""
+    words = re.sub(r"\bs\d{1,2}(e\d{1,3})?\b", "", query, flags=re.IGNORECASE).strip()
+    show = (await http(f"https://api.tvmaze.com/singlesearch/shows?q={quote(words)}")).json()
+    imdb = ((show.get("externals") or {}).get("imdb") or "").removeprefix("tt")
+    if not imdb:
+        return []
+    episode = re.search(r"\bs\d{1,2}(e\d{1,3})?\b", query, re.IGNORECASE)
+
+    async def attempt(base):
+        return (await http(f"{base}/api/get-torrents?imdb_id={imdb}&limit=100&page=1")).json()
+    data = await mirrors.call("eztv", ["https://eztvx.to", "https://eztv.wf", "https://eztv.tf"],
+                              {"prowlarr": "eztv"}, attempt)
+    out = []
+    for t in data.get("torrents") or []:
+        if episode and episode.group(0).lower() not in t["filename"].lower():
+            continue
+        hexhash = _try_hex_hash(t["hash"])
+        if not hexhash:
+            continue
+        out.append({"source": "eztv", "title": t["filename"], "size": _size(t.get("size_bytes")),
+                    "seeders": t.get("seeds", 0), "year": time.strftime("%Y", time.gmtime(t.get("date_released_unix", 0))),
+                    "info": f"{show['name']} S{t.get('season')}E{t.get('episode')}",
+                    "magnet": _magnet(hexhash, t["filename"]), "hash": hexhash,
+                    "url": t.get("episode_url", "")})
+    return sorted(out, key=lambda x: -x["seeders"])[:limit]
+
+
+LIME_GROUPS = {"movies": "Movies", "tv": "TV", "anime": "Anime", "games": "Games",
+               "software": "Applications", "books": "Other - E-books", "music": "Music"}
+
+
+async def limetorrents(query: str, limit: int, category: str = "") -> list[dict]:
+    """LimeTorrents: a general torrent index, read through its search RSS feed."""
+    async def attempt(base):
+        r = await http(f"{base}/searchrss/{quote(query)}/")
+        if "<rss" not in r.text:
+            raise RuntimeError("not a LimeTorrents RSS feed")
+        return r.text
+    xml = await mirrors.call("limetorrents", ["https://www.limetorrents.fun"], {"prowlarr": "limetorrents"}, attempt)
+    wanted = LIME_GROUPS.get(category)
+    out = []
+    for item in xml.split("<item>")[1:]:
+        infohash = re.search(r"/torrent/([0-9A-Fa-f]{40})\.torrent", item)
+        kind = _rss_tag(item, "category")
+        if not infohash or (wanted and not kind.startswith(wanted)):
+            continue
+        hexhash = _try_hex_hash(infohash.group(1))
+        if not hexhash:
+            continue
+        title = _rss_tag(item, "title")
+        seeds = re.search(r"Seeds: (\d+)", item)
+        out.append({"source": "limetorrents", "title": title, "size": _size(_rss_tag(item, "size")),
+                    "seeders": int(seeds.group(1)) if seeds else 0, "year": _rss_tag(item, "pubDate")[7:11],
+                    "info": kind, "magnet": _magnet(hexhash, title), "hash": hexhash,
+                    "url": _rss_tag(item, "link")})
+    return sorted(out, key=lambda x: -x["seeders"])[:limit]
+
+
+X1337_CATEGORY = {"movies": "Movies", "tv": "TV", "software": "Apps", "games": "Games",
+                  "music": "Music", "documentaries": "Documentaries", "anime": "Anime",
+                  "books": "Other", "comics": "Other", "magazines": "Other"}
+X1337_DETAILS = 6  # fetch the magnet from at most this many top-seeded rows
+
+
+async def _x1337_detail(base: str, path: str) -> str | None:
+    """The listing page carries no magnet, only a link to the torrent's own page."""
+    try:
+        page = await http(f"{base}{path}")
+    except Exception:  # noqa: BLE001 - best-effort; that one row just won't have a magnet
+        return None
+    m = re.search(r'magnet:\?xt=urn:btih:[^"\'<>\s]+', page.text)
+    return htmllib.unescape(m.group(0)) if m else None
+
+
+async def x1337(query: str, limit: int, category: str = "") -> list[dict]:
+    """1337x: a large general torrent index. Its main domains sit behind Cloudflare, so this
+    only works through the 1337xx.to mirror, and (per http()) usually needs Tor."""
+    cat = X1337_CATEGORY.get(category)
+
+    async def attempt(base):
+        path = f"category-search/{quote(query)}/{cat}/1/" if cat else f"search/{quote(query)}/1/"
+        r = await http(f"{base}/{path}")
+        if "table-list" not in r.text:
+            raise RuntimeError("not a 1337x results page")
+        return base, r.text
+    base, page = await mirrors.call("1337x", ["https://1337xx.to", "https://1337x.to"],
+                                    {"prowlarr": "1337x"}, attempt)
+    rows = []
+    for tr in page[page.find("table-list"):].split("<tr")[1:]:
+        link = re.search(r'href="(/torrent/[^"]+)"[^>]*>([^<]+)<', tr)
+        if not link:
+            continue
+        size = re.search(r'coll-4[^"]*">\s*([\d.]+\s*[KMGT]i?B)', tr)
+        seeds = re.search(r'coll-2[^"]*">\s*(\d+)', tr)
+        rows.append({"path": link.group(1), "title": _text(link.group(2)),
+                    "size": (size.group(1) if size else "").replace("iB", "B"),
+                    "seeders": int(seeds.group(1)) if seeds else 0})
+    rows = sorted(rows, key=lambda x: -x["seeders"])[:X1337_DETAILS]
+    magnets = await asyncio.gather(*(_x1337_detail(base, r["path"]) for r in rows))
+    out = []
+    for row, magnet in zip(rows, magnets):
+        if not magnet:
+            continue
+        infohash = re.search(r"urn:btih:([a-zA-Z0-9]+)", magnet)
+        hexhash = _try_hex_hash(infohash.group(1)) if infohash else None
+        if not hexhash:
+            continue
+        out.append({"source": "1337x", "title": row["title"], "size": row["size"],
+                    "seeders": row["seeders"], "year": "", "magnet": magnet, "hash": hexhash,
+                    "url": f"{base}{row['path']}"})
+    return out[:limit]
+
+
+TGX_CATEGORY = {"movies": "Movies", "tv": "TV", "anime": "Anime", "games": "Games",
+                "software": "Software", "books": "Books", "music": "Music"}
+
+
+async def torrentgalaxy(query: str, limit: int, category: str = "") -> list[dict]:
+    """TorrentGalaxy: a general torrent index with the magnet in each listing row. Its domains
+    change often and some sit behind Cloudflare; only one that serves real results is kept."""
+    cat = TGX_CATEGORY.get(category)
+    path = f"keywords:{quote(query)}" + (f":category:{cat}" if cat else "")
+
+    async def attempt(base):
+        r = await http(f"{base}/get-posts/{path}/")
+        if "tgxtablerow" not in r.text:
+            raise RuntimeError("not a TorrentGalaxy results page")
+        return base, r.text
+    base, page = await mirrors.call("torrentgalaxy", ["https://torrentgalaxy.info", "https://torrentgalaxy.space",
+                                                "https://torrentgalaxy.hair"], {}, attempt)
+    out = []
+    for row in page.split('<div class="tgxtablerow')[1:]:
+        link = re.search(r'<a class="txlight"\s+title="([^"]+)"\s+href="(/post-detail/[^"]+)"', row)
+        magnet = re.search(r'href="magnet:\?xt=urn:btih:([0-9A-Za-z]+)', row)
+        hexhash = _try_hex_hash(magnet.group(1)) if magnet else None
+        if not link or not hexhash:
+            continue
+        title = htmllib.unescape(link.group(1))
+        size = re.search(r'border-radius:4px;">([^<]+)</span>', row)
+        peers = re.search(r'Seeders/Leechers">\[<font color="green"><b>(\d+)</b></font>/<font color="#ff0000"><b>(\d+)', row)
+        out.append({"source": "torrentgalaxy", "title": title, "size": _text(size.group(1)) if size else "",
+                    "seeders": int(peers.group(1)) if peers else 0, "leechers": int(peers.group(2)) if peers else 0,
+                    "year": "", "magnet": _magnet(hexhash, title), "hash": hexhash,
+                    "url": base + link.group(2)})
+    return sorted(out, key=lambda x: -x["seeders"])[:limit]
+
+
+TORLOCK_CATEGORY = {"movies": "2000", "tv": "5000", "anime": "5070", "games": "4050", "software": "4000",
+                    "music": "3000", "audiobooks": "3030", "books": "7020"}
+
+
+async def torlock(query: str, limit: int, category: str = "") -> list[dict]:
+    """Torlock: a verified-torrents index, read through the Torznab API the site publishes
+    (www.torlock.com/apis.html). Its web pages need a browser check; the API does not."""
+    cat = TORLOCK_CATEGORY.get(category)
+
+    async def attempt(base):
+        r = await http(f"{base}/torznab/api?t=search&q={quote(query)}&limit={limit * 2}" + (f"&cat={cat}" if cat else ""))
+        if "<rss" not in r.text:
+            raise RuntimeError("not a Torznab feed")
+        return r.text
+    xml = await mirrors.call("torlock", ["https://www.torlock.com"], {}, attempt)
+    out = []
+    for item in xml.split("<item>")[1:]:
+        attrs = dict(re.findall(r'<torznab:attr name="(\w+)" value="([^"]*)"', item))
+        hexhash = _try_hex_hash(attrs.get("infohash", ""))
+        if not hexhash:
+            continue
+        title = _rss_tag(item, "title")
+        out.append({"source": "torlock", "title": title, "size": _size(_rss_tag(item, "size")),
+                    "seeders": int(attrs.get("seeders") or 0), "year": _rss_tag(item, "pubDate")[12:16],
+                    "magnet": _magnet(hexhash, title), "hash": hexhash, "url": _rss_tag(item, "guid")})
+    return sorted(out, key=lambda x: -x["seeders"])[:limit]
+
+
+XATAB_DETAILS = 4  # open the page of at most this many rows to find the .torrent link
+
+
+async def _xatab_torrent(url: str) -> str:
+    try:
+        page = await http(url)
+    except Exception:  # noqa: BLE001 - best-effort; that one row just won't have the link
+        return ""
+    m = re.search(r'href="(https://byxatab\.com/index\.php\?do=download&(?:amp;)?id=\d+)"', page.text)
+    return htmllib.unescape(m.group(1)) if m else ""
+
+
+async def xatab(query: str, limit: int, category: str = "") -> list[dict]:
+    """Xatab: Russian PC game repacks. The site gives a .torrent file, not a magnet, so a row
+    carries the repack page and the .torrent link (found on the page, for the first few rows)."""
+    r = await http(f"https://byxatab.com/search/?q={quote(query)}")
+    words = query.lower().split()
+    rows = []
+    for url, block in re.findall(r'<a href="(https://byxatab\.com/[^"]+)" class="release [^>]*>(.*?)</a>', r.text, re.DOTALL):
+        title = _text(re.search(r'release__title[^>]*>(.*?)</div>', block, re.DOTALL).group(1))
+        if not all(w in title.lower() for w in words):
+            continue  # the site's search also returns loosely related games
+        meta = re.findall(r"<span>([^<]+)</span>", block)
+        rows.append({"url": url, "title": title, "year": meta[0] if meta else "",
+                     "size": (meta[1] if len(meta) > 1 else "").replace("Гб", "GB").replace("Мб", "MB").replace(",", ".")})
+    rows = rows[:limit]
+    links = await asyncio.gather(*(_xatab_torrent(r["url"]) for r in rows[:XATAB_DETAILS]))
+    return [{"source": "xatab", "seeders": 0, "magnet": "", "download": link, **row}
+            for row, link in zip(rows, list(links) + [""] * len(rows))]
+
+
+async def onlinefix(query: str, limit: int, category: str = "") -> list[dict]:
+    """Online-Fix: PC games patched for online play (Steam-less LAN/online). A release page links
+    a public folder holding the .torrent file, so rows carry the page and that folder, no magnet."""
+    r = await http(f"https://online-fix.me/index.php?do=search&subaction=search&story={quote(query)}")
+    words = query.lower().split()
+    rows = []
+    for url, title in re.findall(r'<a href="(https://online-fix\.me/games/[^"#]+)"><h2 class="title">\s*([^<]+?)\s*</h2>', r.text):
+        if all(w in title.lower() for w in words):
+            rows.append({"source": "onlinefix", "title": htmllib.unescape(title), "size": "", "seeders": 0,
+                         "year": "", "url": url, "magnet": ""})
+    rows = rows[:limit]
+
+    async def folder(url: str) -> str:
+        try:
+            page = await http(url)
+        except Exception:  # noqa: BLE001 - best-effort
+            return ""
+        m = re.search(r'href="(https://uploads\.online-fix\.me:\d+/torrents/[^"]+)"', page.content.decode("cp1251", "replace"))
+        return m.group(1) if m else ""
+    folders = await asyncio.gather(*(folder(r["url"]) for r in rows[:XATAB_DETAILS]))
+    for row, link in zip(rows, folders):
+        row["download"] = link
+    return rows
+
+
+async def anilibria(query: str, limit: int, category: str = "") -> list[dict]:
+    """AniLibria (AniLiberty): Russian-dub anime releases, with the torrent list of each through
+    its public API (anilibria.top/api/docs/v1)."""
+    releases = (await http(f"https://anilibria.top/api/v1/app/search/releases?query={quote(query)}")).json()[:3]
+
+    async def torrents(release: dict) -> list[dict]:
+        try:
+            data = (await http(f"https://anilibria.top/api/v1/anime/torrents/release/{release['id']}")).json()
+        except Exception:  # noqa: BLE001 - one release without torrents doesn't sink the others
+            return []
+        out = []
+        for t in data:
+            hexhash = _try_hex_hash(t.get("hash", ""))
+            if hexhash:
+                out.append({"source": "anilibria", "title": t["label"], "size": _size(t.get("size")),
+                            "seeders": t.get("seeders") or 0, "leechers": t.get("leechers") or 0,
+                            "year": str(release.get("year") or ""), "info": t.get("description") or "",
+                            "magnet": _magnet(hexhash, t["label"]), "hash": hexhash,
+                            "url": f"https://anilibria.top/anime/releases/release/{release['alias']}"})
+        return out
+    found = [row for rows in await asyncio.gather(*(torrents(r) for r in releases)) for row in rows]
+    return sorted(found, key=lambda x: -x["seeders"])[:limit]
+
+
+async def torrentio(query: str, limit: int, category: str = "") -> list[dict]:
+    """Torrentio: a keyless aggregator over public trackers, keyed by IMDb id (movies.imdb_id).
+    For TV it needs one specific episode, so it only runs when the query has "s01e02"."""
+    episode = re.search(r"\bs(\d{1,2})e(\d{1,3})\b", query, re.IGNORECASE)
+    if category == "tv" and not episode:
+        return []
+    words = re.sub(r"\bs\d{1,2}(e\d{1,3})?\b", "", query, flags=re.IGNORECASE).strip() if episode else query
+    tt = await movies.imdb_id(words, "tv" if episode else category)
+    if not tt:
+        return []
+    kind = f"series/{tt}:{int(episode.group(1))}:{int(episode.group(2))}" if episode else f"movie/{tt}"
+    r = await http(f"https://torrentio.strem.fun/stream/{kind}.json", timeout=20)
+    out = []
+    for s in (r.json().get("streams") or [])[:limit]:
+        if not s.get("infoHash"):
+            continue
+        hexhash = _try_hex_hash(s["infoHash"])
+        if not hexhash:
+            continue
+        name = (s.get("behaviorHints") or {}).get("filename") or s["title"].split("\n")[0]
+        seeders = re.search(r"👤 ?(\d+)", s["title"])
+        size = re.search(r"💾 ?([\d.]+ ?\w+)", s["title"])
+        tracker = re.search(r"⚙️ ?(\S+)", s["title"])
+        out.append({"source": "torrentio", "title": name, "size": size.group(1) if size else "",
+                    "seeders": int(seeders.group(1)) if seeders else 0, "year": "",
+                    "info": f"via {tracker.group(1)}" if tracker else "",
+                    "magnet": _magnet(hexhash, name), "hash": hexhash, "url": ""})
+    return out
+
+
+NEWZNAB_CATEGORY = {"software": "4000", "games": "4050"}
+
+
+async def prowlarr(query: str, limit: int, category: str = "") -> list[dict]:
+    """Your own Prowlarr instance, if configured (PROWLARR_URL + PROWLARR_API_KEY): every
+    indexer you've added there, searched at once. A no-op (empty list) when not configured."""
+    base, key = os.environ.get("PROWLARR_URL"), os.environ.get("PROWLARR_API_KEY")
+    if not base or not key:
+        return []
+    cat = NEWZNAB_CATEGORY.get(category)
+    r = await http(f"{base.rstrip('/')}/api/v1/search?query={quote(query)}&type=search&apikey={key}"
+                   + (f"&categories={cat}" if cat else ""), trusted=True)  # the operator's own instance, usually on this machine
+    out = []
+    for it in r.json()[:limit]:
+        link = it.get("magnetUrl") or it.get("downloadUrl") or ""
+        entry = {"source": f"prowlarr/{it.get('indexer', '?')}", "title": it.get("title", ""),
+                "size": _size(it.get("size")), "seeders": it.get("seeders") or 0,
+                "year": str(it.get("publishDate") or "")[:4],
+                "magnet": link if link.startswith("magnet:") else "",
+                "url": it.get("infoUrl") or (link if not link.startswith("magnet:") else "")}
+        if it.get("infoHash") and (hexhash := _try_hex_hash(it["infoHash"])):
+            entry["hash"] = hexhash
+        out.append(entry)
+    return out
+
+
+async def jackett(query: str, limit: int, category: str = "") -> list[dict]:
+    """Your own Jackett instance, if configured (JACKETT_URL + JACKETT_API_KEY): every indexer
+    you've added there, searched at once. A no-op (empty list) when not configured."""
+    base, key = os.environ.get("JACKETT_URL"), os.environ.get("JACKETT_API_KEY")
+    if not base or not key:
+        return []
+    cat = NEWZNAB_CATEGORY.get(category)
+    r = await http(f"{base.rstrip('/')}/api/v2.0/indexers/all/results?apikey={key}&Query={quote(query)}"
+                   + (f"&Category[]={cat}" if cat else ""), trusted=True)  # the operator's own instance, usually on this machine
+    out = []
+    for it in r.json().get("Results", [])[:limit]:
+        link = it.get("MagnetUri") or it.get("Link") or ""
+        entry = {"source": f"jackett/{it.get('Tracker', '?')}", "title": it.get("Title", ""),
+                "size": _size(it.get("Size")), "seeders": it.get("Seeders") or 0,
+                "year": str(it.get("PublishDate") or "")[:4],
+                "magnet": link if link.startswith("magnet:") else "",
+                "url": it.get("Details") or (link if not link.startswith("magnet:") else "")}
+        if it.get("InfoHash") and (hexhash := _try_hex_hash(it["InfoHash"])):
+            entry["hash"] = hexhash
+        out.append(entry)
+    return out
+
+
+# ---------------------------------------------------------------- books, comics
+
+LIBGEN_TOPICS = {"books": "&topics[]=l&topics[]=f", "comics": "&topics[]=c", "papers": "&topics[]=a",
+                 "magazines": "&topics[]=m"}
+
+
+async def libgen(query: str, limit: int, category: str = "") -> list[dict]:
+    """Library Genesis: books, fiction, comics, magazines and papers. Results carry the md5
+    that Anna's Archive, Z-Library and every LibGen mirror share."""
+    topics = LIBGEN_TOPICS.get(category, "")
+
+    async def attempt(base):
+        r = await http(f"{base}/index.php?req={quote(query)}&res=50{topics}")
+        if 'id="tablelibgen"' not in r.text:
+            raise RuntimeError("not a LibGen results page")
+        return base, r.text
+    base, page = await mirrors.call("libgen", ["https://libgen.li", "https://libgen.bz", "https://libgen.vg"],
+                                    {"slum": "libgen"}, attempt)
+    body = page[page.find("<tbody"):]
+    out = []
+    for row in body.split("<tr")[1:]:
+        cells = re.findall(r"(?s)<td[^>]*>(.*?)</td>", row)
+        md5 = re.search(r"md5=([0-9a-f]{32})", row)
+        if len(cells) < 9 or not md5:
+            continue
+        titles = [_text(t) for t in re.findall(r'(?s)href="edition\.php\?id=\d+">(.*?)</a>', cells[0])]
+        series = re.search(r'(?s)href="series\.php\?id=\d+">(.*?)</a>', cells[0])
+        title = titles[0] if titles else ""
+        if series and (not title or title.startswith("#")):
+            title = f"{_text(series.group(1))} {title}".strip()
+        kind = re.search(r'title="([^"]+)">\w</a></span>', cells[0])
+        out.append({"source": "libgen", "title": title or "(untitled)", "size": _text(cells[6]),
+                    "seeders": 0, "year": _text(cells[3])[:4],
+                    "info": " · ".join(x for x in (_text(cells[1])[:60], _text(cells[4]), _text(cells[7]),
+                                                   kind.group(1) if kind else "") if x),
+                    "md5": md5.group(1), "url": f"{base}/ads.php?md5={md5.group(1)}"})
+        if len(out) >= limit:
+            break
+    return out
+
+
+async def annas_archive(query: str, limit: int, category: str = "") -> list[dict]:
+    """Anna's Archive: the largest shadow-library index (LibGen, Z-Library, Sci-Hub, IA).
+    It sits behind DDoS-Guard, so this goes through the browser stage; interactive=False so a
+    search never blocks on a visible window. Run fetch_page on an annas-archive URL once to
+    solve the check yourself and save the cookies this then reuses."""
+    content = {"books": "&content=book_nonfiction&content=book_fiction&content=book_unknown",
+               "comics": "&content=book_comic", "papers": "&content=journal_article",
+               "magazines": "&content=magazine"}.get(category, "")
+
+    async def attempt(base):
+        url = f"{base}/search?q={quote(query)}{content}"
+        try:
+            text = (await fetch.fetch(url, 20, interactive=False)).body.decode("utf-8", "replace")
+        except fetch.FetchError:
+            text = ""
+        if "js-vim-focus" not in text and os.environ.get("CHROME_CDP_URL"):  # DDoS-Guard: a real browser passes
+            import chrome
+            _, text, _ = await chrome.render(url, 30, settle=5)
+        if "js-vim-focus" not in text:
+            raise RuntimeError("not an Anna's Archive results page")
+        return base, text
+    base, page = await mirrors.call("annas-archive", ANNAS_DOMAINS,
+                                    {"slum": "annas-archive", "annas_info": "annas-archive"}, attempt)
+    starts = [m.start() for m in re.finditer(r'<a href="/md5/[0-9a-f]{32}" class="line-clamp-\[3\]', page)]
+    out = []
+    for i, start in enumerate(starts[:limit]):
+        card = page[start:starts[i + 1] if i + 1 < len(starts) else start + 20000]
+        md5 = re.search(r"/md5/([0-9a-f]{32})", card).group(1)
+        title = _text(re.search(r"(?s)>(.*?)</a>", card).group(1))
+        author = re.search(r'(?s)icon-\[mdi--user-edit\][^>]*></span>(.*?)</a>', card)
+        facts = re.search(r"[^<>]*\[[a-z]{2,3}\] · [^<>]*", card)
+        facts = htmllib.unescape(facts.group(0)).strip() if facts else ""
+        size = re.search(r"· ([\d.]+[KMG]B) ·", facts)
+        year = re.search(r"· ((?:1[5-9]|20)\d\d) ·", facts)
+        out.append({"source": "annas-archive", "title": title, "size": size.group(1) if size else "",
+                    "seeders": 0, "year": year.group(1) if year else "",
+                    "info": " · ".join(x for x in (_text(author.group(1)) if author else "", facts) if x),
+                    "md5": md5, "url": f"{base}/md5/{md5}"})
+    return out
+
+
+async def getcomics(query: str, limit: int, category: str = "") -> list[dict]:
+    """GetComics: western comics (Marvel, DC, indie) as direct downloads. Behind Cloudflare: the search
+    page is read in the agent Chrome, then parsed; SearXNG's site: search is the fallback."""
+    try:
+        page = await browser_text(f"https://getcomics.org/?s={quote(query)}")
+        posts = re.findall(r'<h1 class="post-title">\s*<a href="([^"]+)"[^>]*>(.*?)</a>', page, re.S)
+        out = [{"source": "getcomics", "title": _text(t), "size": "", "seeders": 0, "year": "", "url": u,
+                **_getcomics_size(page, u)} for u, t in posts]
+        if out:
+            return out[:limit]
+    except Exception:  # noqa: BLE001 - Chrome unavailable: fall through to the site: search
+        pass
+    hits = await providers.search_searxng(f"{query} site:getcomics.org", limit * 4, os.environ, 15)
+    return [{"source": "getcomics", "title": h["title"].replace(" – GetComics", "").replace(" - GetComics", ""),
+             "size": h.get("size", ""), "seeders": 0, "year": "", "url": h["url"]}
+            for h in hits if urlparse(h["url"]).hostname == "getcomics.org"][:limit]
+
+
+def _getcomics_size(page: str, url: str) -> dict:
+    i = page.find(url)
+    m = re.search(r"(?:size|Size)[:\s]*([\d.]+\s?[KMG]B)", page[i:i + 6000]) if i >= 0 else None
+    return {"size": m.group(1).replace(" ", "") if m else ""}
+
+
+ZLIB_SEEDS = ["https://z-library.sk", "https://z-library.ec"]
+
+
+_ZLIB_CARDS = """() => [...document.querySelectorAll('z-bookcard[id]')].slice(0, 40).map(c => ({
+    id: c.id, hash: c.getAttribute('termshash'), href: c.getAttribute('href'), dl: c.getAttribute('download'),
+    title: (c.querySelector('[slot=title]') || {}).innerText || '', author: (c.querySelector('[slot=author]') || {}).innerText || '',
+    year: c.getAttribute('year'), language: c.getAttribute('language'), ext: c.getAttribute('extension'),
+    size: c.getAttribute('filesize'), publisher: c.getAttribute('publisher')}))"""
+async def _zlib_dom(base: str, query: str, limit: int) -> list[dict]:
+    """Search in the agent Chrome. Z-Library sits behind DiamWall (a Cloudflare-like browser check), so a
+    plain client gets HTTP 513 whatever cookies it replays; the results are <z-bookcard> elements whose
+    attributes carry everything. Rows carry a "zlib" key (book id + hash) for book_download."""
+    import chrome
+
+    async with chrome.session(f"{base}/s/{quote(query)}?language=english", settle=4, timeout=40) as page:
+        for _ in range(6):  # results render after the page's own scripts
+            cards = await page.evaluate(_ZLIB_CARDS)
+            if cards:
+                break
+            await asyncio.sleep(1.5)
+    out = []
+    for c in cards:
+        if not (c.get("id") and c.get("hash") and c.get("href")):
+            continue
+        out.append({"source": "zlibrary", "title": c["title"].strip(), "size": c["size"] or "", "seeders": 0,
+                    "year": c["year"] or "", "zlib": f"{c['id']}/{c['hash']}/{urlhash(c['href'])}",
+                    "url": base.rstrip("/") + c["href"],
+                    "info": " · ".join(x for x in (c["author"].strip(), c["language"], (c["ext"] or "").upper(),
+                                                   c["publisher"]) if x)})
+        if len(out) >= limit:
+            break
+    return out
+
+
+async def zlibrary(query: str, limit: int, category: str = "") -> list[dict]:
+    """Z-Library: large ebook library. Read through the agent Chrome (DiamWall). Downloading
+    (book_download) uses the free account in ZLIB_EMAIL / ZLIB_PASSWORD."""
+    if not os.environ.get("CHROME_CDP_URL"):
+        raise RuntimeError("Z-Library needs the agent Chrome (CHROME_CDP_URL)")
+    return await mirrors.call("zlibrary", ZLIB_SEEDS, {"slum": "z-lib"},
+                              lambda base: _zlib_dom(base if base.startswith("http") else "https://" + base,
+                                                     query, limit))
+
+
+async def openlibrary(query: str, limit: int, category: str = "") -> list[dict]:
+    """Open Library: book records, with a link to read or borrow a scan on the Internet Archive."""
+    r = await http(f"https://openlibrary.org/search.json?q={quote(query)}&limit={limit}"
+                   "&fields=title,key,author_name,first_publish_year,ia,ebook_access")
+    out = []
+    for d in r.json().get("docs", []):
+        access = d.get("ebook_access", "no_ebook")
+        out.append({"source": "openlibrary", "title": d["title"], "size": "", "seeders": 0,
+                    "year": str(d.get("first_publish_year") or ""),
+                    "info": " · ".join(x for x in (", ".join(d.get("author_name", [])[:2]), access.replace("_", " ")) if x),
+                    "url": f"https://archive.org/details/{d['ia'][0]}" if d.get("ia") and access != "no_ebook"
+                    else f"https://openlibrary.org{d['key']}"})
+    return out
+
+
+async def goodreads(query: str, limit: int, category: str = "") -> list[dict]:
+    """Goodreads public search: title, author, community rating and rating count."""
+    url = f"https://www.goodreads.com/search?q={quote(query)}"
+    text = (await http(url, timeout=20)).text
+    if 'data-testid="book-item-content">' not in text and os.environ.get("CHROME_CDP_URL"):
+        import chrome  # Goodreads answers bots with an AWS WAF page (HTTP 202); a real browser passes
+        _, text, _ = await chrome.render(url, 30, settle=3)
+    if 'data-testid="book-item-content">' not in text and "No results" not in text:
+        raise RuntimeError("Goodreads returned a bot-check page instead of results")
+    out = []
+    for card in text.split('data-testid="book-item-content">')[1:limit + 1]:
+        title = re.search(r'data-testid="book-item-title"><a href="([^"]+)">(.*?)</a>', card)
+        if not title:
+            continue
+        author = re.search(r'data-testid="book-item-contributors">(.*?)</span>', card, re.DOTALL)
+        rating = re.search(r'aria-label="Rating ([\d.]+) out of 5"', card)
+        count = re.search(r'data-testid="book-item-ratings-count">(.*?)</span>', card, re.DOTALL)
+        year = re.search(r'data-testid="book-item-publication-year">Published (\d{4})', card)
+        url = title.group(1)
+        out.append({"source": "goodreads", "title": _text(title.group(2)), "size": "", "seeders": 0,
+                    "year": year.group(1) if year else "",
+                    "info": " · ".join(x for x in (_text(author.group(1)) if author else "",
+                                                   f"rating {rating.group(1)}" if rating else "",
+                                                   _text(count.group(1)) if count else "") if x),
+                    "url": url if url.startswith("http") else "https://www.goodreads.com" + url})
+    return out
+
+
+async def gutenberg(query: str, limit: int, category: str = "") -> list[dict]:
+    """Project Gutenberg's own OPDS catalog: free public-domain ebooks with direct EPUB links."""
+    r = await http(f"https://www.gutenberg.org/ebooks/search.opds/?query={quote(query)}", timeout=20)
+    out = []
+    for entry in re.findall(r"<entry>(.*?)</entry>", r.text, re.DOTALL):
+        book = re.search(r"/ebooks/(\d+)\.opds", entry)
+        if not book:
+            continue  # the feed also lists "sort by" and author links
+        out.append({"source": "gutenberg", "title": _rss_tag(entry, "title"), "size": "", "seeders": 0, "year": "",
+                    "info": _rss_tag(re.sub(r"<content[^>]*>", "<content>", entry), "content"),
+                    "url": f"https://www.gutenberg.org/ebooks/{book.group(1)}",
+                    "download": f"https://www.gutenberg.org/ebooks/{book.group(1)}.epub3.images"})
+    return out[:limit]
+
+
+# ---------------------------------------------------------------- manga, drama, subtitles
+
+async def weebcentral(query: str, limit: int, category: str = "") -> list[dict]:
+    """WeebCentral: manga/manhwa reader with most series in English (Comick's successor)."""
+    r = await http(f"https://weebcentral.com/search/data?text={quote(query)}&display_mode=Minimal%20Display"
+                   f"&limit={limit}&sort=Best%20Match&order=Descending", headers={"HX-Request": "true"})
+    out = []
+    for card in r.text.split("<article")[1:limit + 1]:
+        link = re.search(r'href="(https://weebcentral\.com/series/[^"]+)"', card)
+        if not link:
+            continue
+        facts = [_text(x) for x in re.findall(r"(?s)<div>(.*?)</div>", card)]
+        out.append({"source": "weebcentral", "title": _text(re.search(r"(?s)<h2[^>]*>(.*?)</h2>", card).group(1)),
+                    "size": "", "seeders": 0, "year": next((f for f in facts if re.fullmatch(r"\d{4}", f)), ""),
+                    "info": " · ".join(f for f in facts if not re.fullmatch(r"\d{4}", f)), "url": link.group(1)})
+    return out
+
+
+async def mangaupdates(query: str, limit: int, category: str = "") -> list[dict]:
+    """MangaUpdates: the reference catalog for manga/manhwa/manhua: type, year, rating, status."""
+    r = await http("https://api.mangaupdates.com/v1/series/search", {"search": query, "perpage": limit})
+    out = []
+    for hit in r.json().get("results", [])[:limit]:
+        rec = hit["record"]
+        out.append({"source": "mangaupdates", "title": _text(rec["title"]), "size": "", "seeders": 0,
+                    "year": str(rec.get("year") or ""),
+                    "info": " · ".join(str(x) for x in (rec.get("type"), rec.get("bayesian_rating") and
+                                                        f"rating {rec['bayesian_rating']}") if x),
+                    "url": rec.get("url", "")})
+    return out
+
+
+async def kuryana(query: str, limit: int, category: str = "") -> list[dict]:
+    """MyDramaList (via the Kuryana API): Asian dramas: country, episodes, rating, rank."""
+    r = await http(f"https://kuryana.tbdh.app/search/q/{quote(query)}", timeout=20)
+    return [{"source": "mydramalist", "title": d["title"], "size": "", "seeders": 0, "year": str(d.get("year") or ""),
+             "info": " · ".join(str(x) for x in (d.get("type"), d.get("series"), d.get("rating") and f"rating {d['rating']}",
+                                                 d.get("ranking") and f"rank {d['ranking']}") if x),
+             "url": f"https://mydramalist.com/{d['slug'].split('-', 1)[0]}"}
+            for d in r.json().get("results", {}).get("dramas", [])[:limit]]
+
+
+async def kisskh(query: str, limit: int, category: str = "") -> list[dict]:
+    """Kisskh: streams most Asian dramas with English subtitles. Usually reached through Tor."""
+    r = await http(f"https://kisskh.co/api/DramaList/Search?q={quote(query)}&type=0", timeout=20)
+    return [{"source": "kisskh", "title": d["title"], "size": "", "seeders": 0, "year": "",
+             "info": " · ".join(x for x in (f"{d.get('episodesCount')} episodes", d.get("label")) if x),
+             "url": f"https://kisskh.co/Drama/{quote(d['title'].replace(' ', '-'))}?id={d['id']}"}
+            for d in r.json()[:limit]]
+
+
+async def opensubtitles(query: str, limit: int, category: str = "") -> list[dict]:
+    """OpenSubtitles: English subtitles (.srt in a zip) for films and TV, K-drama included."""
+    r = await http(f"https://www.opensubtitles.org/en/search/sublanguageid-eng/moviename-{quote(query)}/rss_2_00")
+    out = []
+    for item in r.text.split("<item>")[1:limit + 1]:
+        zip_url = re.search(r'url="([^"]+)"[^>]*type="application/zip"|type="application/zip" url="([^"]+)"', item)
+        released = re.search(r"Released as: ([^;]+);", item)
+        out.append({"source": "opensubtitles", "title": _rss_tag(item, "title").removesuffix(" - subtitles"),
+                    "size": "", "seeders": 0, "year": _rss_tag(item, "pubDate")[12:16],
+                    "info": f"released as {released.group(1).strip()}" if released else "",
+                    "url": _rss_tag(item, "link"), "download": (zip_url.group(1) or zip_url.group(2)) if zip_url else ""})
+    return out
+
+
+# ---------------------------------------------------------------- audio, software
+
+ITUNES_MEDIA = {"audiobooks": "audiobook", "podcasts": "podcast", "music": "music"}
+
+
+async def _itunes_software(query: str, limit: int, entity: str) -> list[dict]:
+    r = await http(f"https://itunes.apple.com/search?term={quote(query)}&media=software&entity={entity}&limit={limit}")
+    source = "mac-app-store" if entity == "macSoftware" else "apple-app-store"
+    out = []
+    for x in r.json().get("results", []):
+        rating = x.get("averageUserRating")
+        out.append({"source": source, "title": x.get("trackName", ""), "size": _size(x.get("fileSizeBytes")),
+                    "seeders": 0, "year": (x.get("releaseDate") or "")[:4],
+                    "info": " · ".join(str(v) for v in (x.get("sellerName"), x.get("formattedPrice"),
+                                                        rating and f"rating {rating:.1f}",
+                                                        f"Install from {source.replace('-', ' ')}") if v),
+                    "url": x.get("trackViewUrl", "")})
+    return out
+
+
+async def itunes(query: str, limit: int, category: str = "") -> list[dict]:
+    """Apple's catalog: audiobooks, podcasts, albums, iOS apps and Mac apps."""
+    if category == "software":
+        groups = await asyncio.gather(*(_itunes_software(query, limit, entity)
+                                        for entity in ("software", "macSoftware")))
+        return [group[i] for i in range(limit) for group in groups if i < len(group)]
+    media_type = ITUNES_MEDIA.get(category, "all")
+    entity = "&entity=album" if media_type == "music" else ""
+    r = await http(f"https://itunes.apple.com/search?term={quote(query)}&media={media_type}{entity}&limit={limit}")
+    out = []
+    for x in r.json().get("results", []):
+        out.append({"source": "itunes", "title": x.get("collectionName") or x.get("trackName", ""), "size": "",
+                    "seeders": 0, "year": (x.get("releaseDate") or "")[:4],
+                    "info": " · ".join(str(v) for v in (x.get("artistName"), x.get("primaryGenreName"),
+                                                        x.get("trackCount") and f"{x['trackCount']} tracks") if v),
+                    "url": x.get("feedUrl") or x.get("collectionViewUrl") or x.get("trackViewUrl", "")})
+    return out
+
+
+AUDIOBOOKBAY_DETAILS = 4
+
+
+async def _audiobookbay_detail(url: str) -> tuple[str, str]:
+    try:
+        page = (await http(url)).text
+    except Exception:  # noqa: BLE001 - retain the useful result page when enrichment fails
+        return "", ""
+    magnet = re.search(r'magnet:\?xt=urn:btih:[^"\'<>\s]+', htmllib.unescape(page))
+    if magnet:
+        link = magnet.group(0)
+        match = re.search(r"urn:btih:([0-9A-Za-z]+)", link)
+        return link, _try_hex_hash(match.group(1)) or "" if match else ""
+    match = re.search(r"(?i)info\s*hash[^0-9a-z]{0,100}([0-9a-f]{40})", page)
+    return (_magnet(match.group(1), "audiobook"), match.group(1).lower()) if match else ("", "")
+
+
+async def audiobookbay(query: str, limit: int, category: str = "") -> list[dict]:
+    """AudioBookBay: audiobook torrents; the magnet is on each result's page."""
+    async def attempt(base):
+        r = await http(f"{base}/?s={quote(query)}")
+        if 'class="post"' not in r.text and "Nothing was found" not in r.text:
+            raise RuntimeError("not an AudioBookBay results page")
+        return base, r.text
+    base, page = await mirrors.call("audiobookbay", ["https://audiobookbay.lu", "https://audiobookbay.is"], {}, attempt)
+    out = []
+    for post in page.split('<div class="post">')[1:limit + 1]:
+        link = re.search(r'(?s)class="postTitle"><h2><a href="([^"]+)"[^>]*>(.*?)</a>', post)
+        if not link:
+            continue
+        posted = re.search(r"Posted: [^<]*?(\d{4})", post)
+        fmt = re.search(r"Format: <span[^>]*>([^<]+)", post)
+        size = re.search(r"File Size: <span[^>]*>([^<]+)</span>\s*(\w+)", post)
+        language = re.search(r"Language: ([^<]+)", post)
+        out.append({"source": "audiobookbay", "title": _text(link.group(2)), "seeders": 0,
+                    "size": f"{size.group(1)} {size.group(2)}" if size else "", "year": posted.group(1) if posted else "",
+                    "info": " · ".join(x.group(1).strip() for x in (fmt, language) if x),
+                    "url": link.group(1) if link.group(1).startswith("http") else base + link.group(1)})
+    details = await asyncio.gather(*(_audiobookbay_detail(r["url"]) for r in out[:AUDIOBOOKBAY_DETAILS]))
+    for row, (magnet, hexhash) in zip(out, details):
+        row["magnet"], row["hash"] = magnet, hexhash
+    return out
+
+
+ARCHIVE_FILTERS = {"audiobooks": "mediatype:audio AND (subject:audiobook OR collection:librivoxaudio)",
+                   "music": "mediatype:audio",
+                   "software": "mediatype:software", "games": "mediatype:software", "books": "mediatype:texts"}
+
+
+async def archive_org(query: str, limit: int, category: str = "") -> list[dict]:
+    """Internet Archive: public-domain and preserved books, audio, live concerts and old
+    software/DOS games, most popular first."""
+    kind = ARCHIVE_FILTERS.get(category, "")
+    q = f"title:({query})" + (f" AND {kind}" if kind else "")
+    r = await http(f"https://archive.org/advancedsearch.php?q={quote(q)}&fl[]=identifier&fl[]=title&fl[]=year"
+                   f"&fl[]=creator&fl[]=mediatype&fl[]=downloads&sort[]=downloads+desc&rows={limit}&output=json")
+    out = []
+    for d in r.json()["response"]["docs"]:
+        creator = d.get("creator")
+        out.append({"source": "archive.org", "title": str(d.get("title", d["identifier"])), "size": "", "seeders": 0,
+                    "year": str(d.get("year") or ""),
+                    "info": " · ".join(str(x) for x in (creator[0] if isinstance(creator, list) else creator,
+                                                        d.get("mediatype"), f"{d.get('downloads', 0)} downloads") if x),
+                    "url": f"https://archive.org/details/{d['identifier']}"})
+    return out
+
+
+async def homebrew(query: str, limit: int, category: str = "") -> list[dict]:
+    """Homebrew's formula and cask indexes, with copyable install commands."""
+    formula, cask = await asyncio.gather(
+        _json_index("https://formulae.brew.sh/api/formula.json"),
+        _json_index("https://formulae.brew.sh/api/cask.json"))
+    words = query.lower().split()
+    ranked = []
+    for data, is_cask in ((formula, False), (cask, True)):
+        for item in data:
+            token = item.get("token") if is_cask else item.get("name")
+            if not token:
+                continue
+            names = item.get("name") if is_cask else [item.get("full_name") or token]
+            title = names[0] if isinstance(names, list) and names else token
+            aliases = item.get("old_tokens" if is_cask else "aliases") or []
+            haystack = " ".join([token, title, *aliases, item.get("desc") or ""]).lower()
+            if not all(word in haystack for word in words):
+                continue
+            command = f"brew install {'--cask ' if is_cask else ''}{token}"
+            kind = "cask" if is_cask else "formula"
+            version = item.get("version")
+            version = version.get("stable") if isinstance(version, dict) else version
+            row = {"source": f"homebrew/{kind}", "title": title, "size": "", "seeders": 0,
+                   "year": "", "info": " · ".join(x for x in (item.get("desc"), version, command) if x),
+                   "url": f"https://formulae.brew.sh/{kind}/{token}"}
+            ranked.append(((token.lower() != query.lower(), not token.lower().startswith(query.lower()), token), row))
+    return [row for _, row in sorted(ranked, key=lambda pair: pair[0])[:limit]]
+
+
+async def winget(query: str, limit: int, category: str = "") -> list[dict]:
+    """The keyless winget.run index of microsoft/winget-pkgs manifests."""
+    r = await http(f"https://api.winget.run/v2/packages?query={quote(query)}&limit={limit}")
+    out = []
+    for p in r.json().get("Packages", [])[:limit]:
+        latest = p.get("Latest") or {}
+        versions = p.get("Versions") or []
+        out.append({"source": "winget", "title": latest.get("Name") or p["Id"], "size": "", "seeders": 0,
+                    "year": (p.get("UpdatedAt") or "")[:4],
+                    "info": " · ".join(str(x) for x in (latest.get("Publisher"), latest.get("Description"),
+                                                        versions and f"version {versions[0]}",
+                                                        f"winget install --id {p['Id']}") if x),
+                    "url": f"https://winget.run/pkg/{p['Id'].replace('.', '/')}"})
+    return out
+
+
+async def chocolatey(query: str, limit: int, category: str = "") -> list[dict]:
+    """Chocolatey community packages through its public OData search feed."""
+    url = ("https://community.chocolatey.org/api/v2/Search()?$filter=IsLatestVersion&"
+           f"searchTerm='{quote(query)}'&targetFramework=''&includePrerelease=false&$skip=0&$top={limit}")
+    r = await http(url)
+    out = []
+    for entry in re.findall(r"<entry>(.*?)</entry>", r.text, re.DOTALL):
+        title = re.search(r"<title[^>]*>(.*?)</title>", entry, re.DOTALL)
+        summary = re.search(r"<summary[^>]*>(.*?)</summary>", entry, re.DOTALL)
+        package = _text(title.group(1)) if title else ""
+        version = re.search(r"<d:Version>([^<]+)", entry)
+        if not package:
+            continue
+        out.append({"source": "chocolatey", "title": package, "size": "", "seeders": 0,
+                    "year": _rss_tag(entry, "updated")[:4],
+                    "info": " · ".join(x for x in (_text(summary.group(1)) if summary else "",
+                                                   version.group(1) if version else "",
+                                                   f"choco install {package}") if x),
+                    "url": f"https://community.chocolatey.org/packages/{package}"})
+    return out
+
+
+async def fdroid(query: str, limit: int, category: str = "") -> list[dict]:
+    """F-Droid's signed-repository JSON index of free Android applications."""
+    data = await _json_index("https://f-droid.org/repo/index-v2.json", timeout=45)
+    words = query.lower().split()
+    ranked = []
+    for package, item in data.get("packages", {}).items():
+        metadata = item.get("metadata") or {}
+        names, summaries = metadata.get("name") or {}, metadata.get("summary") or {}
+        title = names.get("en-US") or names.get("en-GB") or next(iter(names.values()), package)
+        summary = summaries.get("en-US") or summaries.get("en-GB") or next(iter(summaries.values()), "")
+        haystack = f"{package} {title} {summary}".lower()
+        if not all(word in haystack for word in words):
+            continue
+        row = {"source": "fdroid", "title": title, "size": "", "seeders": 0,
+               "year": time.strftime("%Y", time.gmtime((metadata.get("lastUpdated") or 0) / 1000)),
+               "info": " · ".join(x for x in (summary, package, f"Install {package} with F-Droid") if x),
+               "url": f"https://f-droid.org/packages/{package}/"}
+        ranked.append(((title.lower() != query.lower(), not title.lower().startswith(query.lower()), title), row))
+    return [row for _, row in sorted(ranked, key=lambda pair: pair[0])[:limit]]
+
+
+async def flathub(query: str, limit: int, category: str = "") -> list[dict]:
+    """Flathub's public application search API."""
+    r = await http("https://flathub.org/api/v2/search", {"query": query, "filters": []})
+    out = []
+    for app in r.json().get("hits", [])[:limit]:
+        package = app.get("app_id") or app.get("id", "").replace("_", ".")
+        out.append({"source": "flathub", "title": app.get("name") or package, "size": "", "seeders": 0,
+                    "year": "", "info": " · ".join(x for x in (app.get("summary"), app.get("developer_name"),
+                                                               f"flatpak install flathub {package}") if x),
+                    "url": f"https://flathub.org/apps/{package}"})
+    return out
+
+
+async def snapcraft(query: str, limit: int, category: str = "") -> list[dict]:
+    """Snapcraft's public find API (the device-series header is required)."""
+    r = await http(f"https://api.snapcraft.io/v2/snaps/find?q={quote(query)}",
+                   headers={"Snap-Device-Series": "16"})
+    out = []
+    for snap in r.json().get("results", [])[:limit]:
+        name = snap.get("name", "")
+        meta = snap.get("snap") or {}
+        out.append({"source": "snapcraft", "title": meta.get("title") or name, "size": "", "seeders": 0,
+                    "year": "", "info": " · ".join(x for x in (meta.get("summary"),
+                                                               f"snap install {name}") if x),
+                    "url": f"https://snapcraft.io/{name}"})
+    return out
+
+
+async def googleplay(query: str, limit: int, category: str = "") -> list[dict]:
+    """Google Play's public Android-app search and details links."""
+    r = await http(f"https://play.google.com/store/search?q={quote(query)}&c=apps&hl=en&gl=US", timeout=20)
+    out = []
+    for card in r.text.split('<a href="/store/apps/details?id=')[1:]:
+        package = re.match(r"([^&\"]+)", card)
+        title = re.search(r'aria-label="([^"]+)"', card)
+        if not package or not title:
+            continue
+        package = package.group(1)
+        developer = re.search(r'class="LbQbAe">(.*?)</div>', card, re.DOTALL)
+        summary = re.search(r'class="omXQ6c">(.*?)</div>', card, re.DOTALL)
+        price = re.search(r'itemprop="price" content="([^"]+)"', card)
+        out.append({"source": "googleplay", "title": htmllib.unescape(title.group(1)), "size": "", "seeders": 0,
+                    "year": "", "info": " · ".join(x for x in (_text(developer.group(1)) if developer else "",
+                                                               _text(summary.group(1)) if summary else "",
+                                                               price.group(1) if price else "",
+                                                               "Install from Google Play") if x),
+                    "url": f"https://play.google.com/store/apps/details?id={package}"})
+        if len(out) >= limit:
+            break
+    return out
+
+
+async def apkmirror(query: str, limit: int, category: str = "") -> list[dict]:
+    """APKMirror's public search; nocorrect avoids silently substituting an unrelated query."""
+    r = await http(f"https://www.apkmirror.com/?post_type=app_release&searchtype=apk&s={quote(query)}&nocorrect=true",
+                   timeout=20)
+    out = []
+    for card in r.text.split('class="appRow"')[1:]:
+        link = re.search(r'class="appRowTitle[^"]*">\s*<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>', card, re.DOTALL)
+        if not link:
+            continue
+        developer = re.search(r'class="byDeveloper[^"]*">(.*?)</a>', card, re.DOTALL)
+        url = htmllib.unescape(link.group(1))
+        out.append({"source": "apkmirror", "title": _text(link.group(2)), "size": "", "seeders": 0,
+                    "year": "", "info": " · ".join(x for x in (_text(developer.group(1)) if developer else "",
+                                                               "Download APK from APKMirror") if x),
+                    "url": url if url.startswith("http") else "https://www.apkmirror.com" + url})
+        if len(out) >= limit:
+            break
+    return out
+
+
+MOD_SITES = {"an1", "5play"}  # Android sites that mostly host modified builds (Netflix/licence checks removed)
+MOD_APK_WARNING = "modified APK from a third-party site, not the publisher: it may be altered; scan it before installing"
+
+
+async def an1(query: str, limit: int, category: str = "") -> list[dict]:
+    """AN1: Android games and apps, often modified ("MOD, Unlocked") versions of paid or subscription titles."""
+    r = await http(f"https://an1.com/index.php?do=search&subaction=search&story={quote(query)}", timeout=20)
+    out = []
+    for url, title in re.findall(r'<div class="name"><a href="(https://an1\.com/[^"]+)" title="([^"]+)"', r.text)[:limit]:
+        title = htmllib.unescape(title)
+        out.append({"source": "an1", "title": title, "size": "", "seeders": 0, "year": "", "url": url,
+                    "info": "Android APK page on AN1",
+                    **({"warnings": [MOD_APK_WARNING]} if re.search(r"\bmod\b|unlocked|premium", title, re.I) else {})})
+    return out
+
+
+async def fiveplay(query: str, limit: int, category: str = "") -> list[dict]:
+    """5play: Android games and apps with original and modified APKs, newest versions."""
+    r = await http(f"https://5play.org/index.php?do=search&subaction=search&story={quote(query)}", timeout=20)
+    rows = re.findall(r'nx-app__title[^>]*><a href="(https://5play\.org/[^"]+)">([^<]+)</a>'
+                      r'.*?nx-app__ver" title="([^"]*)"', r.text, re.DOTALL)
+    return [{"source": "5play", "title": htmllib.unescape(title).strip(), "size": "", "seeders": 0, "year": "",
+             "url": url, "info": " · ".join(x for x in (version, "Android APK page on 5play") if x),
+             "warnings": [MOD_APK_WARNING]} for url, title, version in rows[:limit]]
+
+
+STEAM_DETAILS = 5
+
+
+async def _steam_price(appid: int) -> str:
+    try:
+        r = await http(f"https://store.steampowered.com/api/appdetails?appids={appid}&l=en&cc=US")
+        data = r.json().get(str(appid), {})
+    except Exception:  # noqa: BLE001 - search still has price and store metadata
+        return ""
+    game = data.get("data") or {} if data.get("success") else {}
+    price = (game.get("price_overview") or {}).get("final_formatted", "")
+    return "Free" if not price and game.get("is_free") else price
+
+
+async def steam(query: str, limit: int, category: str = "") -> list[dict]:
+    """Steam store search, enriched with appdetails prices and public review summaries."""
+    listing, page = await asyncio.gather(
+        http(f"https://store.steampowered.com/api/storesearch/?term={quote(query)}&l=en&cc=US"),
+        http(f"https://store.steampowered.com/search/?term={quote(query)}&l=en&cc=US"), return_exceptions=True)
+    if isinstance(listing, Exception):
+        raise listing
+    items = listing.json().get("items", [])[:limit]
+    prices = await asyncio.gather(*(_steam_price(item["id"]) for item in items[:STEAM_DETAILS]))
+    page_text = page.text if not isinstance(page, Exception) else ""
+    out = []
+    for i, item in enumerate(items):
+        price = prices[i] if i < len(prices) else ""
+        listed = item.get("price") or {}
+        if not price and listed:
+            price = f"{listed.get('currency', '')} {(listed.get('final') or 0) / 100:.2f}"
+        parts = page_text.split(f'data-ds-appid="{item["id"]}"', 1)
+        review = re.search(r'data-tooltip-html="([^"]+)"', parts[1][:5000]) if len(parts) > 1 else None
+        reviews = _text(htmllib.unescape(review.group(1))).split("The review score")[0].strip() if review else ""
+        out.append({"source": "steam", "title": item.get("name", ""), "size": "", "seeders": 0,
+                    "year": "", "info": " · ".join(x for x in (price, reviews,
+                                                               "Buy/install from the Steam store") if x),
+                    "url": f"https://store.steampowered.com/app/{item['id']}/"})
+    return out
+
+
+# ---------------------------------------------------------------- catalogs
+
+async def mangadex(query: str, limit: int, category: str = "") -> list[dict]:
+    """MangaDex: manga, manhwa and manhua with free, legal chapter reading."""
+    url = (f"https://api.mangadex.org/manga?title={quote(query)}&limit={limit}"
+           "&order[relevance]=desc&contentRating[]=safe&contentRating[]=suggestive")
+    try:  # a proof-of-work browser check: plain clients get an HTML wall, so read it in the agent Chrome
+        text = await browser_text(url, settle=3, render_js="document.body.innerText")
+        data = json.loads(text)
+    except Exception as e:  # noqa: BLE001
+        try:
+            data = (await http(url)).json()
+        except Exception:
+            raise RuntimeError(f"MangaDex: {e}"[:160]) from e
+    out = []
+    for m in data.get("data", []):
+        a = m["attributes"]
+        title = a["title"].get("en") or next(iter(a["title"].values()), "")
+        out.append({"source": "mangadex", "title": title, "size": "", "seeders": 0,
+                    "year": str(a.get("year") or ""),
+                    "info": f"{a.get('originalLanguage', '')} · {a.get('status', '')} · last ch. {a.get('lastChapter') or '?'}",
+                    "url": f"https://mangadex.org/title/{m['id']}"})
+    return out
+
+
+ANILIST_QUERY = """query($q:String,$type:MediaType){Page(perPage:8){media(search:$q,type:$type,sort:SEARCH_MATCH){
+  title{romaji english} format status startDate{year} episodes chapters averageScore siteUrl countryOfOrigin}}}"""
+
+
+async def anilist(query: str, limit: int, category: str = "") -> list[dict]:
+    """AniList: what an anime/manga/manhwa is called, how many episodes/chapters, status."""
+    media_type = {"anime": "ANIME", "manga": "MANGA"}.get(category)
+    r = await http("https://graphql.anilist.co", {"query": ANILIST_QUERY,
+                                                   "variables": {"q": query, "type": media_type}})
+    return [{"source": "anilist", "title": m["title"]["english"] or m["title"]["romaji"],
+             "size": "", "seeders": 0, "year": str(m["startDate"]["year"] or ""),
+             "info": " · ".join(str(x) for x in (m["title"]["romaji"], m["format"], m["countryOfOrigin"], m["status"],
+                                                 f"{m['episodes']} eps" if m["episodes"] else "",
+                                                 f"{m['chapters']} ch" if m["chapters"] else "",
+                                                 f"score {m['averageScore']}" if m["averageScore"] else "") if x),
+             "url": m["siteUrl"]}
+            for m in r.json()["data"]["Page"]["media"][:limit]]
+
+
+async def tvmaze(query: str, limit: int, category: str = "") -> list[dict]:
+    """TVmaze: TV shows including K-dramas and other Asian dramas: network, status, where to watch."""
+    r = await http(f"https://api.tvmaze.com/search/shows?q={quote(query)}")
+    out = []
+    for hit in r.json()[:limit]:
+        s = hit["show"]
+        network = (s.get("network") or s.get("webChannel") or {})
+        out.append({"source": "tvmaze", "title": s["name"], "size": "", "seeders": 0,
+                    "year": (s.get("premiered") or "")[:4],
+                    "info": " · ".join(x for x in (s.get("language"), network.get("name"), s.get("status"),
+                                                   ", ".join(s.get("genres", []))) if x),
+                    "url": s.get("url", "")})
+    return out
+
+
+# ---------------------------------------------------------------- routing
+
+# What a title is; everything else is where to get it.
+async def imdb(query: str, limit: int, category: str = "") -> list[dict]:
+    """movies.imdb, referenced at call time: movies imports media, so either can be imported first."""
+    return await movies.imdb(query, limit, category)
