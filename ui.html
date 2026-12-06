@@ -391,6 +391,12 @@ body.reading .tray { right: calc(min(620px, 100vw) + var(--s4)); }
 .pop .note { margin: 0; padding: 4px var(--s4) var(--s3); font-size: var(--t-xs); color: var(--ink-3); }
 .keys { padding: var(--s4) var(--s5) var(--s5); width: min(360px, calc(100vw - 24px)); }
 .keys h2 { margin: 0 0 var(--s3); font-size: var(--t-md); }
+.approvals { position: fixed; right: var(--s5); bottom: var(--s5); z-index: 80; display: grid; gap: var(--s2); max-width: min(440px, 92vw); }
+.approval { padding: var(--s4); border: 1px solid var(--warn); border-radius: var(--r-md); background: var(--panel);
+            box-shadow: 0 8px 30px #0006; display: grid; gap: var(--s3); }
+.approval b { font-size: var(--t-md); }
+.approval p { margin: 0; color: var(--ink-2); font-size: var(--t-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
+.approval .row-btns { display: flex; gap: var(--s2); justify-content: flex-end; }
 .toast { position: fixed; left: 50%; bottom: var(--s5); z-index: 70; transform: translateX(-50%); padding: 10px var(--s4);
          border-radius: var(--r-md); background: var(--ink); color: var(--bg); font-size: var(--t-sm); font-weight: 500;
          box-shadow: var(--shadow); opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s var(--ease); }
@@ -848,6 +854,7 @@ body[data-mode="agent"] #main, body[data-mode="agent"] #tools { display: none; }
   </dl>
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
+<div class="approvals" id="approvals" role="alertdialog" aria-live="assertive" hidden></div>
 <script>
 "use strict";
 const H = { "X-Requested-With": "web-search-ui" };
@@ -1128,6 +1135,27 @@ function handle(ev) {
   schedule();
 }
 const schedule = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; render(); }); };
+// Consequential browser actions on a server (no native dialog) wait here for Allow / Deny.
+async function pollApprovals() {
+  if (document.visibilityState === "visible") {
+    let items = [];
+    try { items = await (await fetch("/ui/api/approvals", { headers: H })).json(); } catch { /* server restarting */ }
+    const box = $("approvals");
+    box.hidden = !Array.isArray(items) || !items.length;
+    if (!box.hidden) box.innerHTML = items.map(a => `<div class="approval"><b>${esc(a.title)}</b><p>${esc(a.text)}</p>
+      <div class="row-btns"><button class="act" type="button" data-approve="${esc(a.id)}" data-allow="0">Deny</button>
+      <button class="act main" type="button" data-approve="${esc(a.id)}" data-allow="1">Allow</button></div></div>`).join("");
+  }
+  setTimeout(pollApprovals, 3000);
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-approve]");
+  if (!b) return;
+  post("approvals", { id: b.dataset.approve, allow: b.dataset.allow === "1" }).catch(() => {});
+  b.closest(".approval")?.remove();
+  if (!$("approvals").children.length) $("approvals").hidden = true;
+});
+setTimeout(pollApprovals, 1500);
 async function post(action, body, signal) {
   const r = await fetch("/ui/api/" + action, { method: "POST", headers: JSON_H, body: JSON.stringify(body), signal });
   const d = await r.json().catch(() => ({ error: `${r.status} ${r.statusText}` }));

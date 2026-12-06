@@ -5,7 +5,6 @@ re-runs media.search() for every watch and notifies once per new hit (tracked vi
 so re-running it on a schedule (run_forever) doesn't repeat the same notification.
 """
 import asyncio
-import subprocess
 import sys
 
 import media
@@ -70,12 +69,10 @@ async def check_all() -> list[str]:
 
 
 def notify(title: str, message: str) -> None:
-    """macOS notification via osascript. Passed as a single argv element (no shell=True), so
-    only AppleScript's own string-literal escaping is needed, not shell quoting."""
-    def esc(s: str) -> str:
-        return s.replace("\\", "\\\\").replace('"', '\\"')
-    script = f'display notification "{esc(message)}" with title "{esc(title)}"'
-    subprocess.run(["osascript", "-e", script], capture_output=True, check=False)
+    """A notification: macOS Notification Center, and/or Telegram when it is set up (see hostenv.notify)."""
+    import hostenv
+
+    hostenv.notify(title, message)
 
 
 async def run_forever(interval_hours: float = 6) -> None:

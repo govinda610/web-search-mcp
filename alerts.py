@@ -6,7 +6,7 @@ search, GitHub releases, a page, or a web search. fetch -> diff against what was
 anything new becomes a row in the alerts table (state/alerts.db), unread until an agent reads it.
 A watcher's first check only records the baseline, so subscribing never floods the queue.
 
-The same loop watches the services the server depends on (Docker, SearXNG, Crawl4AI, Tor, the agent
+The same loop watches the services the server depends on (Docker, SearXNG, Tor, the agent
 Chrome, the LLM providers in pi's config). One that goes down queues one alert and sends one macOS
 notification; nothing repeats while it stays down; its recovery queues another alert. Docker Desktop
 is started again with `open -ga Docker`, once per outage, and waited for.
@@ -426,7 +426,7 @@ def latest_text() -> str:
 
 SERVICES = ("docker", "searxng", "tor", "chrome", "llm")
 _IMPACT = {
-    "docker": "SearXNG and Crawl4AI run in it: web/news/image search falls back to the cloud providers "
+    "docker": "SearXNG runs in it: web/news/image search falls back to the cloud providers "
               "(their quota) and JavaScript pages may not render until it is back.",
     "searxng": "web_search, news_search and image_search fall back to the cloud providers (their quota) or fail.",
     "tor": "sites your ISP blocks (media and mirrors fall back to Tor) can't be reached until it is back.",
@@ -521,7 +521,10 @@ async def _searxng_up() -> bool:
 
 async def _restart_docker(app: str = "Docker") -> str | None:
     """`open -ga Docker` (Docker Desktop, no window in front), then wait for the daemon and for SearXNG.
-    None at once when there is no such app (OrbStack, colima...)."""
+    None at once when there is no such app (OrbStack, colima...), and on Linux, where Docker is a system
+    service this server has no right to start."""
+    if sys.platform != "darwin":
+        return None
     proc = await asyncio.create_subprocess_exec("open", "-ga", app, stdout=asyncio.subprocess.DEVNULL,
                                                 stderr=asyncio.subprocess.DEVNULL)
     if await proc.wait():  # no Docker Desktop app (OrbStack, colima...): nothing to start
@@ -538,8 +541,8 @@ async def _restart_docker(app: str = "Docker") -> str | None:
 
 
 async def _notify(title: str, message: str) -> None:
-    if sys.platform == "darwin" and os.environ.get("ALERTS_NOTIFY", "1") != "0":
-        await asyncio.to_thread(watch.notify, title, message)
+    if os.environ.get("ALERTS_NOTIFY", "1") != "0":
+        await asyncio.to_thread(watch.notify, title, message)  # Mac: Notification Center; anywhere: Telegram if set
 
 
 async def _transition(name: str, ok: bool, detail: str) -> str:

@@ -37,6 +37,7 @@ import download
 import fetch
 import genuine
 import health
+import hostenv
 import jobs
 import knowledge
 import live
@@ -189,7 +190,7 @@ DOWNLOAD_DIRS = [Path("~/Downloads/books").expanduser(), Path("~/Downloads/media
 async def _rotate_log_forever() -> None:
     """The launchd job appends to one log file for ever; keep it under LOG_MAX_MB. Also, when
     DOWNLOAD_ARCHIVE_DAYS is set (off by default), move old downloads into an _old/ subfolder."""
-    log = Path(os.environ.get("LOG_FILE") or "~/Library/Logs/web-search-mcp.log").expanduser()
+    log = hostenv.log_file()
     limit = int(float(os.environ.get("LOG_MAX_MB", "20")) * 1_000_000)
     while True:
         with contextlib.suppress(OSError):
@@ -1796,6 +1797,8 @@ if __name__ == "__main__":
         app.router.lifespan_context = _both_session_managers
         # Clients hold an MCP stream open for good; without a limit a restart would wait on them for ever and leave
         # the old process running beside the new one (each restart leaked ~150-350 MB that way).
+        import httpauth
+        app = httpauth.Middleware(app)  # MCP_AUTH_TOKEN, when set, gates every request (a server others can reach)
         uvicorn.run(app, host=host, port=int(os.environ.get("MCP_PORT", "8765")),
                     log_level=mcp.settings.log_level.lower(), timeout_graceful_shutdown=5)
     else:

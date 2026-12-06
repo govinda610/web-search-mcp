@@ -16,13 +16,17 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
 import store
 
-ENGINE = os.environ.get("OCR_ENGINE", "vision")  # vision (Apple Vision) | none
+ENGINE = os.environ.get("OCR_ENGINE") or ("vision" if sys.platform == "darwin"  # Apple Vision on a Mac,
+                                          else "tesseract" if shutil.which("tesseract") else "none")  # else Tesseract
+ENGINE_NAME = {"vision": "Apple Vision", "tesseract": "Tesseract"}.get(ENGINE, ENGINE)
 DPI = 200  # pages are rendered at this resolution for OCR; enough for 8-pt print
 MAX_PAGES = 20  # OCR pages per document (cached ones included) ...
 MAX_SECONDS = 60  # ... and this much OCR time, whichever limit comes first
@@ -138,9 +142,30 @@ def _reading_order(lines: list[dict]) -> str:
     return "\n".join(out)
 
 
+_tess_langs: str = ""
+
+
+def _tesseract(image: bytes, timeout: float) -> str:
+    """Tesseract (Linux): English, plus Hindi and any other OCR_LANGS whose data is installed."""
+    global _tess_langs
+    if not _tess_langs:
+        have = set(subprocess.run(["tesseract", "--list-langs"], capture_output=True, text=True, timeout=20,  # noqa: S607
+                                  check=False).stdout.split())
+        wanted = os.environ.get("OCR_LANGS", "eng+hin").split("+")
+        _tess_langs = "+".join(lang for lang in wanted if lang in have) or "eng"
+    out = subprocess.run(["tesseract", "stdin", "stdout", "-l", _tess_langs, "--psm", "3"],  # noqa: S607
+                         input=image, capture_output=True, timeout=max(1, timeout), check=False)
+    if out.returncode:
+        raise RuntimeError("tesseract: " + out.stderr.decode("utf-8", "replace")[-200:])
+    text = out.stdout.decode("utf-8", "replace").replace("\u200d", "").replace("\u200c", "")  # Tesseract puts
+    return re.sub(r"\n{3,}", "\n\n", text).strip()  # zero-width joiners in Indic words: "दिल्‍ली" would not match "दिल्ली"
+
+
 def _recognise(image: bytes, timeout: float) -> str:
     """The text in a PNG/JPEG image, in reading order. The helper runs as a subprocess, so Vision's
     memory goes back to the OS when it exits. Raises on a decode error, a timeout or a missing swiftc."""
+    if ENGINE == "tesseract":
+        return _tesseract(image, timeout)
     out = subprocess.run([_helper()], input=image, capture_output=True, timeout=max(1, timeout), check=False)
     if out.returncode != 0:
         raise RuntimeError(out.stderr.decode("utf-8", "replace").strip()[:200] or f"vision helper exit {out.returncode}")
@@ -227,9 +252,10 @@ def pdf_text(body: bytes) -> str:
     parts = [f"[page {i + 1}: OCR]\n{done[i]}" if i in done and _usable(done[i]) >= _usable(layers[i]) else layers[i]
              for i in range(len(layers))]
     if ENGINE == "none":
-        footer = f"[OCR: off (OCR_ENGINE=none); {_count(len(scanned), 'scanned page')} left unread]" if scanned else ""
+        why = "OCR_ENGINE=none" if os.environ.get("OCR_ENGINE") else "no OCR engine: install tesseract"
+        footer = f"[OCR: off ({why}); {_count(len(scanned), 'scanned page')} left unread]" if scanned else ""
     elif scanned:
-        note = f"{_count(len(done), 'page')} via Apple Vision"
+        note = f"{_count(len(done), 'page')} via {ENGINE_NAME}"
         if len(scanned) > len(done):
             note += f", {_count(len(scanned) - len(done), 'scanned page')} skipped (budget)"
         if failure:
@@ -244,7 +270,7 @@ def pdf_text(body: bytes) -> str:
 
 
 def image_text(body: bytes) -> str:
-    """A PNG/JPEG image as labelled OCR text ("[OCR: image via Apple Vision]" first). Empty when there
+    """A PNG/JPEG image as labelled OCR text ("[OCR: image via Apple Vision]" first, or Tesseract on Linux). Empty when there
     is no text or OCR is off; raises when the image cannot be decoded."""
     if ENGINE == "none":
         return ""
@@ -253,4 +279,4 @@ def image_text(body: bytes) -> str:
     if text is None:
         text = _recognise(body, MAX_SECONDS)
         _store(key, {0: text})
-    return f"[OCR: image via Apple Vision]\n{text}" if text else ""
+    return f"[OCR: image via {ENGINE_NAME}]\n{text}" if text else ""

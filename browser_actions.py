@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 
 import chrome
 import fetch
+import hostenv
 import store
 
 NONCE = secrets.token_hex(3)  # per process: a page can't guess it, so it can't fake a boundary
@@ -76,18 +77,9 @@ def audit(tool: str, outcome: str, **fields) -> None:
 
 
 async def _ask_user(text: str) -> bool:
-    """A native macOS Allow/Deny dialog. Denies on timeout (90 s), on any error, and when not on a Mac."""
-    text = re.sub(r"[\x00-\x1f\\\"]+", " ", text)[:400]
-    script = (f'display dialog "{text}" with title "Browser action needs your approval" with icon caution '
-              'buttons {"Deny","Allow"} default button "Deny" giving up after 90')
-    try:
-        proc = await asyncio.create_subprocess_exec("osascript", "-e", script, stdout=asyncio.subprocess.PIPE,
-                                                    stderr=asyncio.subprocess.DEVNULL)
-        out, _ = await asyncio.wait_for(proc.communicate(), 100)
-    except Exception:  # noqa: BLE001 - no dialog means no approval
-        return False
-    answer = out.decode(errors="replace")
-    return proc.returncode == 0 and "button returned:Allow" in answer and "gave up:true" not in answer
+    """Allow/Deny from the user: a native dialog on a Mac, an approval on the search page on a server (see
+    hostenv.ask_user). Denies on timeout and on any error."""
+    return await hostenv.ask_user(text, "Browser action needs your approval")
 
 
 async def gate(tool: str, action: str, consequential: bool, **log) -> str:

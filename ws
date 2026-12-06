@@ -17,6 +17,23 @@ import urllib.request
 from pathlib import Path
 
 MCP_URL = os.environ.get("MCP_URL", "http://127.0.0.1:8765/mcp")
+
+
+def _token() -> str:
+    """MCP_AUTH_TOKEN from the environment, else from the .env beside this script (a server behind a token)."""
+    if os.environ.get("MCP_AUTH_TOKEN"):
+        return os.environ["MCP_AUTH_TOKEN"]
+    try:
+        with open(os.path.join(os.path.dirname(os.path.realpath(__file__)), ".env")) as f:
+            for line in f:
+                if line.startswith("MCP_AUTH_TOKEN="):
+                    return line.split("=", 1)[1].strip().strip("'\"")
+    except OSError:
+        pass
+    return ""
+
+
+TOKEN = _token()
 MAX_CHARS = int(os.environ.get("WS_MAX_CHARS", "6000"))
 OUT_DIR = Path(os.environ.get("WS_OUT_DIR", "/tmp/ws"))
 
@@ -48,6 +65,8 @@ def post(body: dict, session: str = "") -> tuple[dict | None, str]:
     headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
     if session:
         headers["mcp-session-id"] = session
+    if TOKEN:
+        headers["Authorization"] = f"Bearer {TOKEN}"
     request = urllib.request.Request(MCP_URL, json.dumps(body).encode(), headers)
     with urllib.request.urlopen(request, timeout=300) as response:
         raw = response.read().decode()

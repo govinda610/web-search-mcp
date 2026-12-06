@@ -51,7 +51,9 @@ async def transcribe(url: str, lang: str = "auto") -> list[tuple[float, str]]:
     if not model.exists():
         raise TranscribeError(f"no Whisper model at {model}; download {MODEL_URL} to that path")
     if not shutil.which("whisper-cli"):
-        raise TranscribeError("whisper-cli not found; run: brew install whisper-cpp")
+        import hostenv
+
+        raise TranscribeError("whisper-cli not found; " + hostenv.install_hint("whisper-cli"))
     folder = STATE / "transcribe" / uuid.uuid4().hex[:12]
     folder.mkdir(parents=True)
     try:

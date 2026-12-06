@@ -9,6 +9,7 @@ import random
 import re
 import secrets
 import subprocess
+import sys
 import tempfile
 import time
 import weakref
@@ -18,9 +19,10 @@ from urllib.parse import urlparse
 
 import httpx
 
+import hostenv
 import store
 
-START_WAIT = 15  # seconds to wait for a Chrome we just started to open its debugging port
+START_WAIT = 15 if sys.platform == "darwin" else 40  # seconds for a Chrome we started to open its debugging port
 CONNECT_TIMEOUT = 30_000  # ms to attach over CDP: a Chrome with many tabs open takes up to ~25 s
 PACE = (2.5, 5.0)  # seconds between page loads on one host: human-like, never a burst
 _last_load: dict[str, float] = {}
@@ -49,7 +51,8 @@ async def _up(url: str) -> bool:
 
 
 async def ensure_running() -> str:
-    """The CDP endpoint, starting the agent Chrome first when it is down and CHROME_PROFILE_DIR is set."""
+    """The CDP endpoint, starting the agent Chrome first when it is down and CHROME_PROFILE_DIR is set (macOS:
+    the Google Chrome app; Linux: Chrome or Chromium, in a window on a virtual display when there is no screen)."""
     url = endpoint()
     if not url:
         raise RuntimeError("CHROME_CDP_URL not set")
@@ -62,11 +65,22 @@ async def ensure_running() -> str:
     if host not in ("127.0.0.1", "localhost", "::1"):
         raise RuntimeError(f"Chrome is not reachable at {url} (remote, so not starting it)")
     port = urlparse(url).port or 9222
-    # -g: don't bring the new Chrome to the foreground
-    subprocess.Popen([  # noqa: ASYNC220 - returns at once; open(1) detaches Chrome
-        "open", "-gna", "Google Chrome", "--args", f"--user-data-dir={os.path.expanduser(profile)}",
-                      f"--remote-debugging-port={port}", "--no-first-run", "--no-default-browser-check"],
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if hostenv.IS_MAC:
+        # -g: don't bring the new Chrome to the foreground
+        subprocess.Popen([  # noqa: ASYNC220 - returns at once; open(1) detaches Chrome
+            "open", "-gna", "Google Chrome", "--args", f"--user-data-dir={os.path.expanduser(profile)}",
+                          f"--remote-debugging-port={port}", "--no-first-run", "--no-default-browser-check"],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:  # Linux: Chrome/Chromium in a window on a real or virtual display, logged to state/chrome.log
+        binary = hostenv.chrome_binary()
+        if not binary:
+            raise RuntimeError("no Chrome or Chromium found: install one, or run `uv run playwright install chromium`, "
+                               "or set CHROME_BIN")
+        argv, env = await asyncio.to_thread(hostenv.chrome_command, binary, profile, port)
+        store.STATE.mkdir(parents=True, exist_ok=True)
+        with open(store.STATE / "chrome.log", "ab") as out:  # noqa: ASYNC230 - opened once, handed to Chrome
+            subprocess.Popen(argv, env=env, stdout=out, stderr=out, stdin=subprocess.DEVNULL,  # noqa: ASYNC220, S603
+                             start_new_session=True)
     end = time.monotonic() + START_WAIT
     while time.monotonic() < end:
         await asyncio.sleep(1)
@@ -353,3 +367,17 @@ async def session(url: str, retry_hint: str = "call again", settle: float = 1.5,
             await page.close()
             raise
         await page.close()
+
+
+if __name__ == "__main__":
+    # `python chrome.py`: run the agent Chrome in the foreground, as a service would (deploy/linux/wsm-chrome.service):
+    # CHROME_CDP_URL's port, CHROME_PROFILE_DIR, a window on $DISPLAY (or a virtual one), headless only without one.
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).with_name(".env"))
+    binary = hostenv.chrome_binary()
+    if not binary:
+        raise SystemExit("no Chrome or Chromium found: run `uv run playwright install chromium` or set CHROME_BIN")
+    argv, env = hostenv.chrome_command(binary, os.environ.get("CHROME_PROFILE_DIR") or "~/.web-search-chrome",
+                                       urlparse(os.environ.get("CHROME_CDP_URL") or "http://127.0.0.1:9333").port or 9333)
+    os.execvpe(argv[0], argv, env)  # noqa: S606 - becomes Chrome, so the service manager supervises it directly

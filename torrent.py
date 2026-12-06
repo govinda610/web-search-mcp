@@ -39,7 +39,9 @@ async def download(magnet: str, folder: str, on_progress=None,
     or the process is killed. Returns the saved file name(s) and total size, or raises with a
     clear message if aria2c isn't installed, times out, or exits with an error."""
     if not ARIA2C:
-        raise RuntimeError("aria2c not found. Install it: brew install aria2")
+        import hostenv
+
+        raise RuntimeError("aria2c not found. Install it: " + hostenv.install_hint("aria2c"))
     dest = Path(folder).expanduser()
     dest.mkdir(parents=True, exist_ok=True)
     started = time.time()

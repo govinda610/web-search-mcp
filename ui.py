@@ -24,6 +24,7 @@ import accounts
 import agent
 import datasets
 import health
+import hostenv
 import knowledge
 import live
 import media
@@ -48,7 +49,12 @@ _job_tasks: dict[int, asyncio.Task] = {}  # keeps running downloads alive, and l
 
 
 def _allowed(request: Request, api: bool) -> bool:
-    return request.url.hostname in LOCAL_HOSTS and (not api or request.headers.get(HEADER[0]) == HEADER[1])
+    import httpauth
+
+    # With MCP_AUTH_TOKEN set, the middleware has already checked the token, so any host name may serve the page
+    # (a domain behind nginx); without one, only this machine. API calls also need the page's own header (CSRF).
+    local = request.url.hostname in LOCAL_HOSTS or bool(httpauth.token())
+    return local and (not api or request.headers.get(HEADER[0]) == HEADER[1])
 
 
 def _json(data) -> str:
@@ -251,6 +257,11 @@ def register(mcp, env: dict, fetch_page, media_download, book_download, server=N
             return JSONResponse(await _sources())
         if action == "jobs":
             return JSONResponse(sorted(_jobs.values(), key=lambda j: -j["id"]))
+        if action == "approvals":  # consequential browser actions waiting for a yes/no (servers have no dialog)
+            if request.method == "POST":
+                body = await request.json()
+                return JSONResponse({"ok": hostenv.answer(str(body.get("id", "")), bool(body.get("allow")))})
+            return JSONResponse(hostenv.pending())
         if action == "busy":  # deploy/restart.sh waits until this says idle, so a restart never cuts work off
             calls = {k: v for k, v in getattr(_server, "IN_FLIGHT", {}).items() if k not in ("server_status",)}
             downloads = [j["label"] for j in _jobs.values() if j["status"] == "running"]

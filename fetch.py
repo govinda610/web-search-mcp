@@ -14,7 +14,9 @@ import html as htmllib
 import ipaddress
 import os
 import re
+import shutil
 import socket
+import sys
 import time
 from pathlib import Path
 from typing import NamedTuple
@@ -302,7 +304,7 @@ def _camoufox_installed() -> bool:
     return any(Path(user_cache_dir("camoufox")).rglob("version.json"))
 
 
-async def _camoufox(url: str, timeout: int, proxy: str | None = None, headless: bool = True,
+async def _camoufox(url: str, timeout: int, proxy: str | None = None, headless: bool | str = True,
                     deadline: float | None = None):
     if not _camoufox_installed():
         raise FetchError("camoufox browser is not installed (run `python -m camoufox fetch`)")
@@ -310,7 +312,7 @@ async def _camoufox(url: str, timeout: int, proxy: str | None = None, headless: 
 
     # The visible window uses the settings verified against DataDome (G2): real-location
     # fingerprint + human-like cursor movement. os is pinned so saved cookies match the fingerprint.
-    options = {"os": "macos"} if headless else {"os": "macos", "humanize": True, "geoip": True}
+    options = {"os": "macos"} if headless is True else {"os": "macos", "humanize": True, "geoip": True}
     if proxy:  # Firefox takes socks5:// and resolves hostnames through the proxy itself
         options["proxy"] = {"server": proxy.replace("socks5h://", "socks5://")}
     slot_wait = max(1.0, deadline - time.monotonic()) if deadline is not None else BROWSER_SLOT_WAIT
@@ -327,7 +329,7 @@ async def _camoufox(url: str, timeout: int, proxy: str | None = None, headless: 
             # through a manual check (DDoS-Guard captcha, "I'm not a robot" box), bounded by
             # whatever's left of the overall fetch budget so it can't hold the browser slot forever.
             loops = 15
-            if not headless:
+            if headless is not True:
                 loops = HUMAN_WAIT if deadline is None else max(1, min(HUMAN_WAIT, int(deadline - time.monotonic())))
             for _ in range(loops):
                 if not is_challenge((await page.content()).encode()):
@@ -344,7 +346,7 @@ async def _camoufox(url: str, timeout: int, proxy: str | None = None, headless: 
                     await page.mouse.wheel(0, 1500)
                     await page.wait_for_timeout(1000)
             body = (await page.content()).encode()
-            if not headless and not is_challenge(body):
+            if headless is not True and not is_challenge(body):
                 store.save_json(COOKIES, await page.context.storage_state(), private=True)  # atomic, 0600 from the start
     finally:
         BROWSER_SLOTS.release()
@@ -397,6 +399,10 @@ async def _camoufox_visible(url: str, timeout: int, proxy: str | None = None, de
     briefly. Only reached when the headless browser was blocked. FETCH_VISIBLE_BROWSER=0 disables."""
     if os.environ.get("FETCH_VISIBLE_BROWSER", "1") == "0":
         raise FetchError("disabled (FETCH_VISIBLE_BROWSER=0)")
+    if sys.platform.startswith("linux") and not os.environ.get("DISPLAY"):
+        if not shutil.which("Xvfb"):  # a server with no screen: a window needs a virtual one
+            raise FetchError("skipped: no display (install xvfb for this stage on a server)")
+        return await _camoufox(url, timeout, proxy, headless="virtual", deadline=deadline)  # Camoufox runs Xvfb
     return await _camoufox(url, timeout, proxy, headless=False, deadline=deadline)
 
 
