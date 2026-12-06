@@ -251,6 +251,12 @@ def register(mcp, env: dict, fetch_page, media_download, book_download, server=N
             return JSONResponse(await _sources())
         if action == "jobs":
             return JSONResponse(sorted(_jobs.values(), key=lambda j: -j["id"]))
+        if action == "busy":  # deploy/restart.sh waits until this says idle, so a restart never cuts work off
+            calls = {k: v for k, v in getattr(_server, "IN_FLIGHT", {}).items() if k not in ("server_status",)}
+            downloads = [j["label"] for j in _jobs.values() if j["status"] == "running"]
+            runs = list(_agent_stops)
+            return JSONResponse({"busy": bool(calls or downloads or runs), "agent_runs": runs,
+                                 "downloads": downloads, "tool_calls": calls})
         if action == "accounts" and request.method == "GET":
             q = request.query_params
             return JSONResponse(await accounts.status(q.get("group", ""), refresh=q.get("refresh") == "1",

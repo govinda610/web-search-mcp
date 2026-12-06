@@ -58,6 +58,31 @@ def load_config(path: str | None = None, **overrides) -> dict:
     return cfg
 
 
+async def _fit_to_model(cfg: dict, prov: dict) -> dict:
+    """context_tokens and max_tokens from what the model really has, unless set by hand: pi's record for a
+    cloud model (glm-5.3-flash: 1M context), llama-server's /props for a local one. The 8K default only
+    stays for a model nothing is known about, so a 1M-token model no longer compacts after a few results."""
+    if cfg["context_tokens"] != DEFAULTS["context_tokens"]:
+        return cfg
+    limits = None
+    if cfg["provider"].startswith("cloud:"):
+        import llm
+        limits = llm.model_limits(cfg["provider"].split(":", 1)[1], prov["model"])
+    else:
+        try:  # llama-server answers /props with the context it was started with (-c)
+            async with httpx.AsyncClient(timeout=2) as c:
+                props = (await c.get(prov["base"].removesuffix("/v1") + "/props")).json()
+            n_ctx = int(props["default_generation_settings"]["n_ctx"])
+            limits = (n_ctx, max(DEFAULTS["max_tokens"], min(n_ctx // 4, 8192)))
+        except Exception:  # noqa: BLE001, S110 - not llama-server, or not running yet: keep the defaults
+            pass
+    if not limits:
+        return cfg
+    window, most_out = limits
+    out = cfg["max_tokens"] if cfg["max_tokens"] != DEFAULTS["max_tokens"] else min(most_out, 16384)
+    return {**cfg, "context_tokens": window, "max_tokens": out}  # 16K out: reasoning models think first
+
+
 def resolve_provider(cfg: dict) -> dict:
     """{base, key, api, model} for the config. cloud:NAME borrows llm.py's keys and endpoints."""
     if cfg["provider"].startswith("cloud:"):
@@ -451,6 +476,8 @@ async def run(question: str, cfg: dict, stop: asyncio.Event | None = None, paren
         prov, prov_error = resolve_provider(cfg), None
     except Exception as e:  # noqa: BLE001 - reported below, after the start event
         prov, prov_error = None, e
+    if prov:
+        cfg = await _fit_to_model(cfg, prov)
     shown_cfg = {k: v for k, v in cfg.items() if k != "extra_body"} | {"model": prov["model"] if prov else cfg["model"]}
     yield emit(type="start", run_id=run_id, question=question, config=shown_cfg, parent=parent)
     try:

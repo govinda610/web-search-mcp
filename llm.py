@@ -77,6 +77,16 @@ def provider_models(name: str) -> list[str]:
     return list(dict.fromkeys([default, *(i for i in ids if i)])) if default else []
 
 
+def model_limits(name: str, model: str) -> tuple[int, int] | None:
+    """(context window, most output tokens) pi records for a chain provider's model, or None if unknown."""
+    store = _read(_STORE_FILE)
+    for pname in _ALIASES.get(name, (name,)):
+        m = next((m for m in store.get(pname, {}).get("models", []) if m.get("id") == model), None)
+        if m and m.get("contextWindow"):
+            return int(m["contextWindow"]), int(m.get("maxTokens") or 8192)
+    return None
+
+
 def llm_available() -> bool:
     return bool(_providers())
 

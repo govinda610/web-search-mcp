@@ -529,8 +529,13 @@ can't make your server search or download things.
 
 The **Agent** tab runs a model of your choice against these tools and shows every step (its thinking,
 each tool call with its arguments and result) with follow-up questions on the same run. **Steps** sets how
-many steps it may take: 8 by default, up to 500 (`uv run agent.py --steps N` from a terminal). Long runs
-drop old tool results from the model's context once it is three-quarters full, so they keep going.
+many steps it may take: 8 by default, up to 500 (`uv run agent.py --steps N` from a terminal). The context
+budget is the model's own (pi's record for a cloud model: 1M tokens for glm-5.3-flash; llama-server's `-c`
+for a local one; 8K only when nothing is known), and old tool results are dropped from the model's
+context once it is three-quarters full, so long runs keep going.
+
+Restart the server with `deploy/restart.sh`: it waits (up to 30 minutes) until no agent run, download or
+tool call is in progress, since a restart ends them; `--now` restarts at once. The daily update job uses it.
 ## Wiring agents
 
 ```bash
