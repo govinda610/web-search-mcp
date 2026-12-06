@@ -3,36 +3,105 @@ server:
   secret_key: "GENERATE_ME_openssl_rand_hex_16"
   limiter: false   # localhost-only binding; our agents ARE the intended clients
   image_proxy: false
+outgoing:
+  request_timeout: 4.0
+  max_request_timeout: 10.0
 search:
+  autocomplete: duckduckgo
   formats:
     - html
     - json
 engines:
   # Defaults leave only DuckDuckGo/Brave active for general search; more upstreams = no single point of failure.
-  - name: google
-    disabled: true   # blocked from many home IPs (access denied); enable to try
-  - name: bing
-    disabled: true   # junk without cc=us (SearXNG drops it); see the audit notes in settings.yml
   - name: google cse
     disabled: false
-    weight: 1.5   # audit 2026-12: on-topic Google results without a key; rate limited now and then
+    weight: 1.5   # audit 2026-12-04: 98% on-topic when it answers; rate limited (suspended) now and then
   - name: yahoo
     disabled: false
-    weight: 1.5   # cleanest general source in the 2026-12 audit
-  - name: mojeek
+    weight: 1.5   # audit 2026-12-04: 98% on-topic, the best clean source
+  - name: google scholar
     disabled: false
-    inactive: false
+  - name: marginalia
+    disabled: true    # needs its own free key; the shared one is permanently rate limited
+    inactive: false   # the stock settings ship it inactive
+    api_key: public   # shared key, usually answers 429 QPM Limit Exceeded
   # Checked 2026-09: these answer without a key or captcha. qwant (captcha), 1337x (Cloudflare),
-  # startpage (proof-of-work captcha) and marginalia (needs a key) don't.
-  - name: yep
-    disabled: true   # HTTP error from home IPs
+  # startpage (proof-of-work captcha) don't.
   - name: mwmbl
     disabled: false
-    weight: 0.5   # independent index; off-topic results are common
+    weight: 0.5   # audit 2026-12-04: only independent index, but about 20% off-topic and it floods the pool
   - name: crossref
     disabled: false
   - name: openalex
     disabled: false
   - name: openlibrary
     disabled: false
-    weight: 0.5
+    weight: 0.5   # books only; off-topic for most queries
+
+  # These failed from this container on 2026-11-05 (bing: connection reset, google: access denied, brave: suspended,
+  # yep: HTTP error, mojeek: 403, reuters: HTTP error). Kept on per user; root cause under diagnosis.
+  - name: bing
+    disabled: true   # 2026-12-04: Bing's bot manager (Akamai) serves suspected scripts deliberate junk: one word of the query, or unrelated pages (71% off-topic). Yahoo returns Bing's index cleanly, so nothing is lost
+  - name: bing images
+    disabled: false
+    retries: 1   # Bing intermittently resets connections under bursts (2026-11-05)
+  - name: bing news
+    disabled: false
+    retries: 1   # Bing intermittently resets connections under bursts (2026-11-05)
+  - name: bing videos
+    disabled: false
+    retries: 1   # Bing intermittently resets connections under bursts (2026-11-05)
+  - name: yep
+    disabled: true   # audit 2026-12-04: blocked from this IP in 20 of 20 queries (google/qwant/searchmysite: access denied, yep: HTTP error)
+  - name: google
+    disabled: true   # audit 2026-12-04: blocked from this IP in 20 of 20 queries (google/qwant/searchmysite: access denied, yep: HTTP error)
+  - name: google images
+    disabled: false
+  - name: google news
+    disabled: false
+  - name: google videos
+    disabled: false
+  - name: brave
+    disabled: false  # links arrive cloaked (/go/v1/); providers.py resolves them via Brave's own continue page
+  - name: brave.images
+    disabled: false
+  - name: brave.videos
+    disabled: false
+  - name: brave.news
+    disabled: false
+  - name: reuters
+    disabled: false
+  - name: mojeek
+    disabled: false
+    inactive: false   # stock settings ship it inactive (proof-of-work captcha); see audit notes
+  - name: mojeek images
+    disabled: false
+  - name: mojeek news
+    disabled: false
+  # Extra engines, off in the stock settings.
+  - name: qwant
+    disabled: true   # audit 2026-12-04: blocked from this IP in 20 of 20 queries (google/qwant/searchmysite: access denied, yep: HTTP error)
+  - name: qwant news
+    disabled: true   # audit 2026-12-04: blocked from this IP in 20 of 20 queries (google/qwant/searchmysite: access denied, yep: HTTP error)
+  - name: wiby
+    disabled: true   # audit 2026-12-04: about half the results off-topic, the rest are old personal pages
+  - name: searchmysite
+    disabled: true   # audit 2026-12-04: blocked from this IP in 20 of 20 queries (google/qwant/searchmysite: access denied, yep: HTTP error)
+  - name: hackernews
+    disabled: false
+  - name: lobste.rs
+    disabled: false
+  - name: gitlab
+    disabled: false
+  - name: codeberg
+    disabled: false   # was failing from this IP; re-enabled 2026-11-05, under diagnosis
+  - name: huggingface
+    disabled: false
+  - name: microsoft learn
+    disabled: false
+  - name: npm
+    disabled: false
+  - name: crates.io
+    disabled: false
+  - name: pkg.go.dev
+    disabled: false
