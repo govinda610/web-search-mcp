@@ -529,6 +529,12 @@ async def run(question: str, cfg: dict, stop: asyncio.Event | None = None, paren
     budget = int(cfg["max_steps"])
     system = SYSTEM[cfg["mode"]] + f" Today is {date.today()}. You have at most {budget} steps."
     earlier = conversation(parent) if parent else []
+    if parent and not earlier:  # never quietly start over: the user believes the model has the earlier turns
+        yield emit(type="error", message=f"This chat's earlier messages (run {parent}) could not be found, so "
+                   "the model would start without them. Open the chat again from the list, or start a new chat.")
+        yield emit(type="done", status="error", stats=st, seconds=round(time.monotonic() - t0, 1), run_id=run_id)
+        log.close()
+        return
     hint = "" if earlier else route_hint(question, cfg)  # a follow-up builds on what was already found
     messages = [{"role": "system", "content": system}, *earlier, {"role": "user", "content": question + hint}]
     yield emit(type="prompt", system=system, user=messages[-1]["content"], tools=[t["function"]["name"] for t in schemas],

@@ -11,6 +11,7 @@ Env: MCP_URL (default http://127.0.0.1:8765/mcp), WS_MAX_CHARS (6000), WS_OUT_DI
 """
 import json
 import os
+import re
 import sys
 import urllib.request
 from pathlib import Path
@@ -137,6 +138,9 @@ BROWSE_HELP = """ws browse open URL | state [--find WORD] | click REF | type REF
 REF is the [number] shown by open/state. Several fields at once: ws call browser_form '{"fields": [...]}'. Close the tab when done."""
 
 
+TOOL_WORDS = {"download", "transcript", "prices", "watch", "setup", "personal", "browser", "find"}  # one-word tool names
+
+
 def request_for(command: str, rest: list[str]) -> tuple[str, dict]:
     """Turn `ws COMMAND ...` into (tool name, arguments). Exits with a usage message when words are missing."""
     # A query may be given unquoted: "ws search how tall is Everest" works (words are joined).
@@ -218,6 +222,9 @@ def request_for(command: str, rest: list[str]) -> tuple[str, dict]:
             if str(args.get(key, "")).lstrip("-").isdigit():
                 args[key] = int(args[key])
         needed = all(n in args for n in names if n not in ("find", "amount", "value"))
+    elif re.fullmatch(r"[a-z][a-z0-9_]+", command) and "_" in command or command in TOOL_WORDS:
+        # a tool's own name (ws server_status, ws crawl_site '{...}'): run it, as `ws call` would
+        return request_for("call", [command, *rest])
     else:
         die(f"unknown command {command!r}. Run: ws --help")
     if not needed:
