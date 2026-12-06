@@ -64,8 +64,9 @@ def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged too
     @mcp.tool(title="Download a file", annotations=WRITES, structured_output=False)
     async def download(
         target: Annotated[str, Field(description=(
-            "What media_search returned: a book's md5 (or a Z-Library zlib key, as is), a magnet link, or a "
-            "video/audio page URL (YouTube, Vimeo, SoundCloud...)."))],
+            "What media_search returned: a book's md5 (or a Z-Library zlib key, as is), a magnet link, a "
+            "video/audio page URL (YouTube, Vimeo, SoundCloud...), or a Telegram file (tg:@SomeBot/1234, as "
+            "telegram_files prints it)."))],
         format: Annotated[Literal["mp4", "mkv", "webm", "mp3", "m4a", "opus", "flac", "wav"], Field(  # noqa: A002
             description="Video/audio only: file format.")] = "mp4",
         max_height: Annotated[int, Field(description="Video only: highest resolution, e.g. 720, 1080. 0 = best.",
@@ -86,7 +87,14 @@ def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged too
             return await s.media_download(url=t, format=format, max_height=max_height, playlist=playlist,
                                           subtitles=subtitles,
                                           save_dir=save_dir or "~/Downloads/media", wait_seconds=wait_seconds)
-        raise ToolError("target must be a 32-character md5, a Z-Library key (id/hash/hash), a magnet link or a URL.")
+        if t.startswith("tg:"):
+            import telegram_files
+            try:
+                return await telegram_files.download(t, s._download_dir(save_dir or "~/Downloads/books"))
+            except Exception as e:  # noqa: BLE001 - not logged in, no such message: said plainly
+                raise ToolError(f"Telegram download failed: {e}") from e
+        raise ToolError("target must be a 32-character md5, a Z-Library key (id/hash/hash), a magnet link, a URL "
+                        "or a Telegram file (tg:@Bot/1234).")
 
     @mcp.tool(title="Transcript of a video or podcast", annotations=READS, structured_output=False)
     async def transcript(
@@ -221,6 +229,31 @@ def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged too
             if q:
                 return await s.telegram_search(query=q, chat=it, limit=n)
             return await (s.telegram_messages(chat=it, since=since, limit=n) if it else s.telegram_chats(limit=n))
+
+    if "telegram_files" in s.ENABLED:
+        @mcp.tool(title="Files from Telegram bots and channels", annotations=WRITES, structured_output=False)
+        async def telegram_files(
+            action: Annotated[Literal["ask", "click", "find"], Field(description=(
+                "ask: send text to a bot (a book title, /start, a command) and read its reply. click: press a "
+                "button of a bot's reply. find: search the user's chats and channels for files."))],
+            bot: Annotated[str, Field(description="ask/click: the bot, e.g. @SomeBooksBot. Only bots can be messaged.")] = "",
+            text: Annotated[str, Field(description="ask: what to send. find: words to search for.")] = "",
+            message_id: Annotated[int, Field(description="click: the [message N] the button is on.", ge=0)] = 0,
+            button: Annotated[str, Field(description="click: the button's (number) or its exact label.")] = "",
+            wait_seconds: Annotated[int, Field(description="ask: how long to wait for the bot's reply.", ge=5, le=120)] = 25,
+        ) -> str:
+            """Books and other files over Telegram, with the user's own Telegram login: message a book bot (and
+            press its buttons) or find files posted in the user's channels. A reply's file shows a tg:... target:
+            save it with download(target="tg:..."). Messages go only to bots, never to people or groups."""
+            import telegram_files as tf
+            try:
+                if action == "ask":
+                    return await tf.ask(bot, text, wait_seconds)
+                if action == "click":
+                    return await tf.click(bot, message_id, button)
+                return await tf.find(text)
+            except (ValueError, RuntimeError) as e:  # NeedsLogin, NotABot, FloodWait, no such button
+                raise ToolError(str(e)) from e
 
     if "browser_open" in s.ENABLED:
         @mcp.tool(title="Use the logged-in browser", annotations=ACTS, structured_output=False)

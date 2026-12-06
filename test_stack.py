@@ -2122,9 +2122,94 @@ def _raises(call) -> bool:
     return False
 
 
+async def telegram_files_tests():
+    """telegram_files against a fake Telethon client (no login needed): bots only, buttons, click, download."""
+    import datetime as dt
+    import tempfile
+
+    import personal_chat as pc
+    import telegram_files as tf
+
+    now = dt.datetime.now(dt.UTC)
+
+    class File:
+        def __init__(self, name, size):
+            self.name, self.size, self.mime_type, self.ext = name, size, "application/epub+zip", ".epub"
+
+    class Btn:
+        def __init__(self, text, chat, url=None):
+            self.text, self.url, self.chat = text, url, chat
+
+        async def click(self):
+            self.chat.add(f"Here is {self.text}", file=File("Dune - Frank Herbert.epub", 1000))
+
+    class Msg:
+        def __init__(self, i, text, out=False, buttons=None, file=None):
+            self.id, self.message, self.out, self.buttons, self.file = i, text, out, buttons, file
+            self.date, self.edit_date = now, None
+
+    class Ent:
+        def __init__(self, i, username, bot):
+            self.id, self.username, self.bot = i, username, bot
+
+    class Client:
+        def __init__(self):
+            self.msgs, self.n = [], 100
+            self.ents = {"@BookBot": Ent(1, "BookBot", True), "@friend": Ent(2, "friend", False)}
+
+        async def connect(self): pass
+        async def disconnect(self): pass
+        async def is_user_authorized(self): return True
+        async def get_entity(self, x): return self.ents[x]
+
+        def add(self, *a, **k):
+            self.n += 1
+            self.msgs.append(Msg(self.n, *a, **k))
+            return self.msgs[-1]
+
+        async def send_message(self, ent, text):
+            m = self.add(text, out=True)
+            self.add(f"Results for {text}:", buttons=[[Btn("Dune EPUB", self), Btn("Site", self, "https://x.example")]])
+            return m
+
+        async def iter_messages(self, ent, min_id=0, limit=20, **k):
+            for m in sorted(self.msgs, key=lambda m: -m.id):
+                if m.id > min_id:
+                    yield m
+
+        async def get_messages(self, ent, ids=None, limit=None):
+            if limit:
+                return sorted(self.msgs, key=lambda m: -m.id)[:limit]
+            if isinstance(ids, list):
+                return [m for m in self.msgs if m.id in ids]
+            return next((m for m in self.msgs if m.id == ids), None)
+
+        async def download_media(self, msg, file):
+            Path(file).write_bytes(b"x" * msg.file.size)
+
+    fake, saved = Client(), (pc.LOGIN_MARK, pc._new_client, pc._lock_session_files, tf.SENT_LOG)
+    tmp = Path(tempfile.mkdtemp())
+    pc.LOGIN_MARK, tf.SENT_LOG = tmp / "ok", tmp / "sent.jsonl"
+    pc.LOGIN_MARK.write_text("1")
+    pc._new_client, pc._lock_session_files = (lambda: fake), (lambda: None)
+    try:
+        person = await outcome(tf.ask("@friend", "hi"))
+        ok("telegram: never messages a person", "not a bot" in str(person) and not fake.msgs, str(person)[:80])
+        reply = await tf.ask("@BookBot", "dune", wait=5)
+        ok("telegram: a bot's reply shows numbered buttons", "(0) Dune EPUB" in reply and "(1) Site ->" in reply, reply[-120:])
+        got = await tf.click("@BookBot", 102, "0")
+        ok("telegram: a button press returns the file and its target", 'tg:@BookBot/103' in got, got[-120:])
+        a, b = await tf.download("tg:@BookBot/103", tmp), await tf.download("tg:@BookBot/103", tmp)
+        ok("telegram: download saves under the file's name, never over another",
+           (tmp / "Dune - Frank Herbert.epub").exists() and (tmp / "Dune - Frank Herbert (1).epub").exists(), b)
+        ok("telegram: every send and press is logged", tf.SENT_LOG.read_text().count('"action"') == 2, "")
+    finally:
+        pc.LOGIN_MARK, pc._new_client, pc._lock_session_files, tf.SENT_LOG = saved
+
+
 async def main():
     _reset()
-    groups = (unit_tests, agent_tests, search_tests, paper_tests, fetch_tests, reddit_tests, social_tests, download_tests, discover_tests,
+    groups = (unit_tests, telegram_files_tests, agent_tests, search_tests, paper_tests, fetch_tests, reddit_tests, social_tests, download_tests, discover_tests,
               llm_tests, research_tests, degradation_tests, media_tests, media_quality_tests, data_tests, usage_test,
               browser_tests, transport_stdio, transport_http, accounts_tests, personal_tests, chat_tests, toolsearch_tests, jobs_tests, shopping_tests,
               ocr_tests, alerts_tests, genuine_tests, searchquality_tests)
