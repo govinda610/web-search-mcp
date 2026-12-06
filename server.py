@@ -485,7 +485,7 @@ async def knowledge_search(
         "or \"site:xyz query\"; discourse = big public forums or \"forum.example.com query\"; github_issues = "
         "issues/PRs (GitHub query syntax); github_releases = releases of \"owner/repo\"; lobsters; fourchan (~10 s); "
         "medium = tag:x, @user or search; substack = \"name.substack.com words\" or search; producthunt; "
-        "devdocs = MDN + Read the Docs; podcasts = episode search (feed URL in info, then podcast_transcript). "
+        "devdocs = MDN + Read the Docs; podcasts = episode search (feed URL in info, then transcript). "
         "history = pages already read here, offline. Empty = wikipedia, hackernews, stackoverflow, "
         "github, openreview, huggingface_papers."))] = None,
     num_results: Annotated[int, Field(description="Results per source (1-20).", ge=1, le=20)] = 3,
@@ -539,7 +539,7 @@ async def live_data(
 @mcp.tool(title="Ratings and reviews", annotations=READ_ONLY, structured_output=False)
 async def reviews(
     kind: Annotated[Literal["product", "place", "film", "tv", "book", "game", "app", "employer"], Field(description=(
-        "product: Amazon.in, Amazon.com, Flipkart. place: Google Maps, TripAdvisor, Yelp, OpenStreetMap (put the "
+        "product: Amazon.in, Amazon.com, Flipkart. place: Google Maps, TripAdvisor, OpenStreetMap (+ Yelp with YELP_API_KEY) (put the "
         "city in the query). film/tv: IMDb, Rotten Tomatoes, Letterboxd. book: Goodreads. game: Steam. "
         "app: App Store, Google Play. employer: Glassdoor, AmbitionBox."))],
     query: Annotated[str, Field(description='The name: "sony wh-1000xm5", "Toit Bangalore", "Dune Part Two", "Infosys".')],
@@ -975,12 +975,15 @@ async def crawl_site(
     mode: Annotated[Literal["read", "map"], Field(description=(
         "read: follow links and return each page's text. map: only list the site's page URLs (from its "
         "sitemaps, else its links), to pick pages for fetch_page; num_pages is then how many URLs."))] = "read",
+    start: Annotated[int, Field(description="map: continue the URL list from this position, as the output says.",
+                                ge=0)] = 0,
     ctx: Context | None = None,
 ) -> str:
     """Read a whole site by following its links (same site only, most relevant first), or with mode="map"
     list its pages. For one page use fetch_page."""
     if mode == "map":
-        return await site_map(url=url, num_results=num_pages if num_pages != 25 else 50, path_filter=path_filter)
+        return await site_map(url=url, num_results=num_pages if num_pages != 25 else 50, path_filter=path_filter,
+                              start=start)
 
     async def on_progress(done: int, total: int, page: str):
         await _progress(ctx, done, total, page)
@@ -1446,7 +1449,7 @@ async def alerts(
     """What is new since the last visit: items matching your subscriptions (jobs, posts, releases, feed
     items, pages, searches) and services that went down or came back. Call it at the start of a session;
     read marks them done. The shared HTTP server checks the subscriptions on their interval."""
-    return alerts_mod.render(action, since)
+    return await asyncio.to_thread(alerts_mod.render, action, since)
 
 
 @mcp.tool(title="Subscribe to a source", annotations=WRITES_FILES, structured_output=False)
@@ -1464,7 +1467,7 @@ async def alerts_subscribe(
     change on a page. The first check only records what exists (nothing is queued for it); after that,
     everything new is in alerts. The shared HTTP server does the checking."""
     try:
-        w = alerts_mod.subscribe(kind, query, interval_hours)
+        w = await asyncio.to_thread(alerts_mod.subscribe, kind, query, interval_hours)
     except ValueError as e:
         raise ToolError(str(e)) from e
     return (f"Watching #{w['id']} ({kind} {query!r}) every {interval_hours:g} h. The first check, within a minute, "
@@ -1477,7 +1480,7 @@ async def alerts_unsubscribe(
 ) -> str:
     """Stop watching a source. Its alerts stay until read and cleared."""
     try:
-        return alerts_mod.unsubscribe(watcher_id)
+        return await asyncio.to_thread(alerts_mod.unsubscribe, watcher_id)
     except ValueError as e:
         raise ToolError(str(e)) from e
 
@@ -1486,7 +1489,7 @@ async def alerts_unsubscribe(
 async def alerts_latest() -> str:
     """The unread alerts, newest first. A client holding subscriptions/listen with
     resource_subscriptions=["alerts://latest"] is told of every new one."""
-    return alerts_mod.latest_text()
+    return await asyncio.to_thread(alerts_mod.latest_text)
 
 
 @mcp.tool(title="Server status", annotations=READ_ONLY, structured_output=False)
@@ -1511,9 +1514,9 @@ async def server_status(
     failing = health.report()
     if failing:
         out += "\n\nSources skipped for now (failed repeatedly):\n" + "\n".join(f"  {f}" for f in failing)
-    unread = alerts_mod.unread_count()
+    unread = await asyncio.to_thread(alerts_mod.unread_count)
     if unread:
-        out += f"\n\nUnread alerts: {unread} (alerts(action=\"list\"))"
+        out += f"\n\nUnread alerts: {unread} (watch(action=\"new\"))"
     if check_new_sources:
         try:
             out += "\n\n" + await discover.discover()
@@ -1777,7 +1780,9 @@ if __name__ == "__main__":
 
         main_lifespan = app.router.lifespan_context
         app.router.lifespan_context = _both_session_managers
+        # Clients hold an MCP stream open for good; without a limit a restart would wait on them for ever and leave
+        # the old process running beside the new one (each restart leaked ~150-350 MB that way).
         uvicorn.run(app, host=host, port=int(os.environ.get("MCP_PORT", "8765")),
-                    log_level=mcp.settings.log_level.lower())
+                    log_level=mcp.settings.log_level.lower(), timeout_graceful_shutdown=5)
     else:
         mcp.run()

@@ -6,8 +6,6 @@ real-looking name still parses as a normal release, so that check is ours.
 """
 import re
 
-from RTN import parse
-
 # Higher is better; comparable across every release. Unknown quality (no tag in the title)
 # ranks between real-but-uncommon tags and known cinema recordings, never above them.
 TIERS = {"BluRay REMUX": 8, "BluRay": 7, "WEB-DL": 6, "WEBRip": 5, "HDTV": 4, "PDTV": 4,
@@ -25,6 +23,10 @@ def classify(title: str, size_bytes: int | None = None, runtime_min: int | None 
     or other pre-release recording), warnings (reasons to distrust this specific file)."""
     if not title:
         return {"tier": TIERS["unknown"], "label": "unknown", "resolution": "", "is_cam": False, "warnings": []}
+    from RTN import (
+        parse,  # imported on first use: it costs 15 MB of memory the idle server doesn't need
+    )
+
     p = parse(title)
     quality = p.quality or "unknown"
     resolution = p.resolution if p.resolution and p.resolution != "unknown" else ""

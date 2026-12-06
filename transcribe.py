@@ -11,8 +11,6 @@ import tempfile
 import uuid
 from pathlib import Path
 
-import yt_dlp
-
 from store import STATE
 
 MAX_MINUTES = 90  # longer videos would hold the CPU for too long; use media_download and transcribe by hand
@@ -35,6 +33,8 @@ async def _run(*cmd: str) -> None:
 
 
 def _download_audio(url: str, folder: Path) -> Path:
+    import yt_dlp  # imported on first use: it costs 20 MB of memory the idle server doesn't need
+
     opts = {"paths": {"home": str(folder)}, "outtmpl": "audio.%(ext)s", "format": "bestaudio/best",
             "quiet": True, "noprogress": True, "noplaylist": True}
     with yt_dlp.YoutubeDL(opts) as ydl:

@@ -8,13 +8,10 @@ need the tool, a returns line, one example, and what to use instead in the confu
 `find(need)` ranks the cards with BM25 over name, purpose, argument names, enum values, group and
 keywords. BM25 is plain stdlib; see toolsearch_eval.jsonl and test_stack.py for its measured accuracy.
 """
-import gc
 import json
 import math
 import os
 import re
-import threading
-import time
 from collections import Counter
 
 STOP = {"a", "an", "the", "of", "to", "for", "in", "on", "at", "by", "is", "are", "be", "do", "does", "i", "me", "my", "we",
@@ -104,7 +101,7 @@ META.update({
 META.update({
     "fetch_page": ("Read a web page or PDF", "read open url link says page article webpage pdf content summarize extract text passages visit fetch wayback as_of",
                    "page text as markdown, paged with start=; query= returns only matching passages", {"url": "https://example.com/post", "query": "pricing"},
-                   "a reddit/x/bluesky post URL also works; a research paper id: paper_fetch; clicking or forms: browser_open"),
+                   "a reddit/x/bluesky post URL also works; a research paper id: paper_fetch; clicking or forms: browser(action='open')"),
     "fetch_pages": ("Read several pages at once", "several multiple many urls batch pages", "one section per page", {"urls": ["https://a.com", "https://b.com"]}, "prefer fetch_page urls=[...]"),
     "site_map": ("List a site's page URLs", "list urls publish published pages of a site sitemap sitemap.xml robots structure all pages index directory",
                  "page URLs, 50 at a time", {"url": "docs.astral.sh/uv", "path_filter": "/guides/"}, "reading the pages: crawl_site"),
@@ -116,7 +113,7 @@ META.update({
                    "matching passages from each page crawled", {"url": "docs.astral.sh/uv", "query": "lockfile"}, "just the URL list: crawl_site; one page: fetch_page"),
     "page_history": ("Archived versions of a page", "wayback archive.org archive ago years year back look looked old versions snapshots previous earlier deleted removed used to say history past changed over time",
                      "snapshot dates with change notes", {"url": "example.com/pricing", "year_from": 2022},
-                     "what changes from now on: page_watch"),
+                     "what changes from now on: watch(kind='page')"),
     "social_fetch": ("Read Reddit, X, Bluesky, Telegram posts", "reddit thread subreddit tweet tweets x twitter bluesky telegram instagram linkedin facebook threads tiktok quora discord mastodon post comments replies profile account channel feed url link",
                      "post with comments, or a profile's recent posts", {"target": "https://www.reddit.com/r/LocalLLaMA/"},
                      "searching reddit by topic: knowledge_search sites=[reddit]"),
@@ -212,41 +209,42 @@ def build_card(name: str, description: str, schema: dict, group: str) -> dict:
 EMBED_WEIGHT = 1.5  # embeddings read paraphrases ("rupees") that keywords miss; BM25 keeps exact names exact
 EMBED_MODEL = "BAAI/bge-small-en-v1.5"  # 67 MB, 384 dimensions; same fastembed that rerank.py uses
 QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
-_embedder = None
 _embed_failed = os.environ.get("TOOLSEARCH_EMBED", "1") == "0"
-_embed_lock = threading.Lock()
 
 
-IDLE_UNLOAD_SECS = 300  # ~210 MB while loaded; card vectors stay cached, only queries need the model
-_last_used = 0.0
+def make_embedder():
+    """The fastembed text embedder. Built inside rerank_worker.py's process, never in the server's."""
+    from fastembed import TextEmbedding
+
+    from store import STATE
+
+    return TextEmbedding(model_name=EMBED_MODEL, cache_dir=str(STATE / "models"), threads=2,
+                         enable_cpu_mem_arena=False)  # the ORT arena only grows (see rerank.py)
 
 
-def _unload_when_idle():
-    global _embedder
-    while True:
-        time.sleep(30)
-        with _embed_lock:
-            if _embedder is not None and time.time() - _last_used > IDLE_UNLOAD_SECS:
-                _embedder = None
-                gc.collect()
-                return
+class _Embedder:
+    """The model runs in the shared model worker (rerank.py), which ends after a few idle minutes and so gives
+    all its memory back; card vectors stay cached here, only a new query needs the worker."""
+
+    def embed(self, texts: list[str], batch_size: int = 2) -> list[list[float]]:
+        import rerank
+
+        return rerank.embed(texts)
 
 
 def embedder(cache_dir: str = "state/models"):
-    """The fastembed text embedder, loaded on demand and dropped after IDLE_UNLOAD_SECS unused;
-    None (remembered) when it is off or cannot load."""
-    global _embedder, _embed_failed, _last_used
-    with _embed_lock:
-        _last_used = time.time()
-        if _embedder is None and not _embed_failed:
-            threading.Thread(target=_unload_when_idle, daemon=True).start()
-            try:
-                from fastembed import TextEmbedding
-                _embedder = TextEmbedding(model_name=EMBED_MODEL, cache_dir=cache_dir, threads=2,
-                                          enable_cpu_mem_arena=False)  # the ORT arena only grows (see rerank.py)
-            except Exception:  # noqa: BLE001 - any failure leaves BM25 alone
-                _embed_failed = True
-        return _embedder
+    """The embedder, or None (remembered) when it is off or its first use failed."""
+    return None if _embed_failed else _Embedder()
+
+
+def _disable_embeddings() -> None:
+    global _embed_failed
+    _embed_failed = True
+
+
+def _unit(v: list[float]) -> list[float]:
+    norm = math.sqrt(sum(x * x for x in v)) or 1.0
+    return [x / norm for x in v]
 
 
 class Index:
@@ -263,8 +261,11 @@ class Index:
         self.vectors = None
         self.cache_dir = cache_dir
         model = embedder(cache_dir) if use_embeddings else None
-        if model:  # small batches: one batch of 41 cards peaked ~300 MB above the model itself
-            self.vectors = [v / (sum(v * v) ** 0.5) for v in model.embed([c["embed_text"] for c in cards], batch_size=2)]
+        if model:
+            try:
+                self.vectors = [_unit(v) for v in model.embed([c["embed_text"] for c in cards])]
+            except Exception:  # noqa: BLE001 - no model: BM25 alone
+                _disable_embeddings()
 
     def bm25(self, need: str) -> list[int]:
         """Card positions that match at least one word, best first."""
@@ -284,9 +285,11 @@ class Index:
         model = embedder(self.cache_dir)
         if model is None:
             return []
-        query = next(iter(model.embed([QUERY_PREFIX + need])))
-        query = query / (sum(query * query) ** 0.5)
-        sims = [float(sum(a * b for a, b in zip(v, query))) for v in self.vectors]
+        try:
+            query = _unit(model.embed([QUERY_PREFIX + need])[0])
+        except Exception:  # noqa: BLE001 - the worker failed: BM25 alone for this query
+            return []
+        sims = [sum(a * b for a, b in zip(v, query)) for v in self.vectors]
         return sorted(range(len(sims)), key=lambda i: -sims[i])
 
     def rank(self, need: str, limit: int = 4, embed_weight: float = EMBED_WEIGHT) -> list[dict]:

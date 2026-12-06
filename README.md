@@ -96,7 +96,7 @@ Pass names in `sites`. Each result has its URL, date and signals (stars, score, 
 | Kind | Sources |
 |---|---|
 | `product` | Amazon.in, Amazon.com, Flipkart. Amazon shows price and a mix of negative and positive excerpts |
-| `place` | OpenStreetMap, Google Maps, TripAdvisor, Yelp. Put the city in the query. `GOOGLE_PLACES_API_KEY` and `YELP_API_KEY` switch Google Maps and Yelp to their official APIs |
+| `place` | OpenStreetMap, Google Maps, TripAdvisor, and Yelp only with `YELP_API_KEY` (its pages block scripts and cover few places outside the US). Put the city in the query. `GOOGLE_PLACES_API_KEY` and `YELP_API_KEY` switch Google Maps and Yelp to their official APIs |
 | `film`, `tv` | IMDb, Rotten Tomatoes, Letterboxd |
 | `book` | Goodreads |
 | `game` | Steam |
@@ -567,8 +567,15 @@ uv run eval.py frames 20
 - Where things live: `server.py` registers the tools; `surface.py` the merged tools (`download`, `transcript`,
   `prices`, `watch`, `setup`, `personal`, `browser`); `websearch.py` the web_search pipeline; `fetch.py` the
   page fetcher; `net.py` the one HTTP client every source uses (public-address checks on every redirect,
-  politeness, Tor fallback, bot-check solving through `solver.py`); `media.py` media sources and downloads;
-  `ui.py`/`ui.html` the search page, which calls the same functions as the tools
+  politeness, Tor fallback, bot-check solving through `solver.py`); `media.py` routes a media search to
+  `media_sources.py` (one function per site), filters and orders the rows with `media_rank.py`, and
+  `media_dl.py` downloads books; `ui.py`/`ui.html` the search page, which calls the same functions as the tools
+- Memory: the idle HTTP server uses about 76 MB (Python and the MCP libraries are ~70 MB of that). PDF
+  reading (pymupdf), yt-dlp, page extraction (trafilatura) and torrent-name parsing (RTN) load on first use.
+  The two small models (the reranking cross-encoder and tool search's embedder, ~250-350 MB together while
+  in use) run in a separate worker process, `rerank_worker.py`, which exits after 10 idle minutes: memory
+  freed inside a long-lived Python process is never returned to the system, an exited process's is.
+  A restart waits at most 5 s for open client streams, so an old process never lingers beside the new one.
 - Provider order, monthly limits, merge set: `config.json`
 - Usage ledger: `state/usage-YYYY-MM.json`
 - SearXNG binds to loopback only, JSON API enabled, limiter off

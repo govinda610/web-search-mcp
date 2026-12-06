@@ -10,15 +10,31 @@ def _usage_file() -> Path:
     return STATE_DIR / f"usage-{date.today().strftime('%Y-%m')}.json"
 
 
+_memo: tuple[Path | None, float, dict] = (None, -1.0, {})  # (file, mtime, counts): reread only when it changed
+
+
 def _load() -> dict:
-    return load_json(_usage_file())
+    """This month's counts. Every search asks for every provider's quota, so the file is parsed once per
+    change, not once per question (other processes write it too, hence the mtime check)."""
+    global _memo
+    path = _usage_file()
+    try:
+        mtime = path.stat().st_mtime
+    except FileNotFoundError:
+        return {}
+    if _memo[0] != path or _memo[1] != mtime:
+        _memo = (path, mtime, load_json(path))
+    return dict(_memo[2])
 
 
 def record(provider: str) -> None:
     """Increment this month's counter for a provider."""
+    global _memo
     usage = _load()
     usage[provider] = usage.get(provider, 0) + 1
-    save_json(_usage_file(), usage)
+    path = _usage_file()
+    save_json(path, usage)
+    _memo = (path, path.stat().st_mtime, usage)
 
 
 def used_this_month(provider: str) -> int:

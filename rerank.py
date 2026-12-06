@@ -2,15 +2,17 @@
 can't be loaded (not installed, offline, disk full, ...). Used to pick the paragraphs most
 relevant to a query out of a fetched page or a batch of research passages."""
 import asyncio
-import gc
+import contextlib
 import hashlib
+import json
 import math
 import re
+import subprocess
+import sys
 import threading
 import time
 from collections import Counter, OrderedDict
-
-import numpy as np
+from pathlib import Path
 
 import genuine
 from store import STATE
@@ -29,20 +31,65 @@ _load_lock = threading.Lock()  # pages are reranked in parallel threads; load th
 _infer_lock = threading.Lock()  # concurrent ONNX runs each keep their own multi-hundred-MB arena; run one at a time
 
 
+def make_model():
+    """The fastembed cross-encoder, set up for low memory. Built inside rerank_worker.py's process."""
+    from fastembed.rerank.cross_encoder import TextCrossEncoder
+
+    # enable_cpu_mem_arena=False: the default arena grows with every new input shape and never shrinks
+    # (ORT on macOS/arm64; RSS after 200 mixed-length calls: 560 MB with it, 380 MB without)
+    model = TextCrossEncoder(model_name=_MODEL_NAME, cache_dir=str(STATE / "models"), threads=3,
+                             enable_cpu_mem_arena=False)
+    model.model.tokenizer.enable_padding()  # batch-longest; _pad_to_bucket then rounds the batch up
+    model.model._preprocess_onnx_input = _pad_to_bucket
+    return model
+
+
+class _Worker:
+    """The model in a child process (rerank_worker.py). Ending the process is the only way its memory goes back
+    to the system, so the idle unloader closes it; the next call starts a new one (about 2 s)."""
+
+    def __init__(self):
+        here = Path(__file__).parent
+        self.proc = subprocess.Popen([sys.executable, str(here / "rerank_worker.py")], cwd=here, text=True,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        hello = json.loads(self.proc.stdout.readline() or '{"error": "the worker exited at start"}')
+        if not hello.get("ready"):
+            self.close()
+            raise RuntimeError(hello.get("error"))
+
+    def rerank(self, query: str, texts: list[str], batch_size: int = 8) -> list[float]:
+        self.proc.stdin.write(json.dumps({"query": query, "texts": texts}) + "\n")
+        self.proc.stdin.flush()
+        reply = json.loads(self.proc.stdout.readline() or '{"error": "the worker exited"}')
+        if "scores" not in reply:
+            raise RuntimeError(reply.get("error"))
+        return reply["scores"]
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        self.proc.stdin.write(json.dumps({"op": "embed", "texts": texts}) + "\n")
+        self.proc.stdin.flush()
+        reply = json.loads(self.proc.stdout.readline() or '{"error": "the worker exited"}')
+        if "vectors" not in reply:
+            raise RuntimeError(reply.get("error"))
+        return reply["vectors"]
+
+    def close(self) -> None:
+        with contextlib.suppress(Exception):
+            self.proc.stdin.close()  # EOF: the worker leaves its loop and exits
+            self.proc.wait(5)
+        with contextlib.suppress(Exception):
+            self.proc.kill()
+
+
 def _load_model():
-    """Lazy singleton; None (and remembered) if fastembed isn't installed or loading fails."""
+    """The worker, started on first use; None (and remembered) if the model can't load (fastembed missing,
+    offline, disk full...), so callers use BM25."""
     global _model, _model_failed
     with _load_lock:
         if _model is not None or _model_failed:
             return _model
         try:
-            from fastembed.rerank.cross_encoder import TextCrossEncoder
-            # enable_cpu_mem_arena=False: the default arena grows with every new input shape and never shrinks
-            # (ORT on macOS/arm64; RSS after 200 mixed-length calls: 560 MB with it, 380 MB without)
-            _model = TextCrossEncoder(model_name=_MODEL_NAME, cache_dir=str(STATE / "models"), threads=3,
-                                      enable_cpu_mem_arena=False)
-            _model.model.tokenizer.enable_padding()  # batch-longest; _pad_to_bucket then rounds the batch up
-            _model.model._preprocess_onnx_input = _pad_to_bucket
+            _model = _Worker()
             _start_idle_unloader()
         except Exception:  # noqa: BLE001 - any load failure falls back to BM25
             _model_failed = True
@@ -52,6 +99,8 @@ def _load_model():
 def _pad_to_bucket(inputs: dict, **_) -> dict:
     """Pads a batch's tensors up to the next bucket length (fastembed's preprocess hook, so its own
     tokenize -> tensors -> session.run path is untouched). Padded positions carry attention mask 0."""
+    import numpy as np  # only needed once the embedding model is loaded
+
     length = inputs["input_ids"].shape[1]
     target = next((b for b in _LENGTH_BUCKETS if b >= length), length)
     pad = target - length
@@ -73,9 +122,34 @@ def _unload_when_idle():
         time.sleep(30)
         with _load_lock, _infer_lock:
             if _model is not None and time.time() - _last_used > _IDLE_UNLOAD_SECS:
+                _model.close()
                 _model = None
-                gc.collect()
                 return
+
+
+def _restart(dead) -> "_Worker":
+    """Called holding _infer_lock, which the idle unloader also needs, so nothing else touches _model meanwhile.
+    (Not _load_lock too: the unloader takes the two the other way round.)"""
+    global _model
+    dead.close()
+    _model = _Worker()
+    return _model
+
+
+def embed(texts: list[str]) -> list[list[float]]:
+    """Embedding vectors from the worker (tool search's model). Raises when the worker can't start or embed."""
+    global _last_used
+    worker = _load_model()
+    if worker is None:
+        raise RuntimeError("the model worker is unavailable")
+    with _infer_lock:
+        _last_used = time.time()
+        try:
+            return worker.embed(texts)
+        except Exception:
+            if worker.proc.poll() is None:
+                raise  # the worker is fine; the embedder itself failed
+            return _restart(worker).embed(texts)
 
 
 def _run(model, query: str, texts: list[str]) -> list[float]:
@@ -90,7 +164,10 @@ def _run(model, query: str, texts: list[str]) -> list[float]:
     if missing:
         with _infer_lock:
             _last_used = time.time()
-            fresh = model.rerank(query, [texts[i] for i in missing], batch_size=8)
+            try:
+                fresh = model.rerank(query, [texts[i] for i in missing], batch_size=8)
+            except Exception:  # the worker died (killed, out of memory): start a fresh one once
+                fresh = _restart(model).rerank(query, [texts[i] for i in missing], batch_size=8)
         with _score_lock:
             for i, score in zip(missing, fresh):
                 scores[keys[i]] = _scores[keys[i]] = score
