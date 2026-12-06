@@ -526,6 +526,11 @@ the system asks for it. Its look is documented in `DESIGN.md`.
 It answers only as `127.0.0.1`/`localhost`, and its API calls need a header a cross-site page
 can't send without a CORS preflight, which these routes never answer, so a web page you visit
 can't make your server search or download things.
+
+The **Agent** tab runs a model of your choice against these tools and shows every step (its thinking,
+each tool call with its arguments and result) with follow-up questions on the same run. **Steps** sets how
+many steps it may take: 8 by default, up to 500 (`uv run agent.py --steps N` from a terminal). Long runs
+drop old tool results from the model's context once it is three-quarters full, so they keep going.
 ## Wiring agents
 
 ```bash
