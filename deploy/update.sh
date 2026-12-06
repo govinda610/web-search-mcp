@@ -1,10 +1,9 @@
 #!/bin/sh
-# Daily refresh of the parts that go stale on their own: SearXNG's engine parsers and Crawl4AI
-# (Docker images), and yt-dlp's site extractors. Run by launchd (see README); safe to run by hand.
-# MCP_LABEL: the launchd label to restart when yt-dlp changed (default com.web-search-mcp).
+# Daily refresh of the parts that go stale on their own: SearXNG's engine parser (its Docker image) and
+# yt-dlp's site extractors. Run by launchd on a Mac, by a systemd timer on Linux (deploy/linux/); safe to run
+# by hand. A changed yt-dlp restarts the server through deploy/restart.sh (LABEL / UNIT pick the service).
 set -u
 cd "$(dirname "$0")/.." || exit 1
-LABEL="${MCP_LABEL:-com.web-search-mcp}"
 log() { echo "$(date '+%F %T') update: $*"; }
 
 if docker info >/dev/null 2>&1; then

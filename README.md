@@ -33,7 +33,7 @@ but are not listed, so a small model sees one tool per job. Parameters shown are
 | `media_search(query, category, num_results, sites, platform, format, min_size_mb, max_size_mb)` | Books, comics, magazines, manga/manhwa, anime, movies, TV/K-drama, games, audiobooks, music, podcasts, software, subtitles. Parallel across sources; filters by system (windows, mac, linux, android, ios, playstation, xbox, switch: also passed to The Pirate Bay and Knaben as their own category codes), file format (epub, pdf, cbz, flac, mkv, apk, ...) and size; returns what the title is and where to get it: magnets with seeders (`media_download`), md5s (`book_download`), install commands for packages and app stores, direct links. Sources per category below |
 | `download(target, format, max_height, save_dir, playlist, wait_seconds)` | Saves what `media_search` or `paper_fetch` found. `target` is a book md5 or Z-Library key (books, comics, papers: LibGen, then Z-Library with a free account in the agent Chrome, then Anna's Archive; every file is checked against its md5 and named `Title - Author`), a magnet link (aria2c with public trackers, no seeding afterwards; a torrent stalled for 5 minutes is abandoned), or a page URL (YouTube and ~1800 other sites through yt-dlp + ffmpeg: mp4, mkv, webm, or audio as mp3, m4a, opus, flac, wav; `max_height` caps the resolution; `playlist` takes up to 50 items). Waits up to `wait_seconds` (90); a slower download carries on as a background job (shown in the search page's Downloads panel), and calling again with the same target reports on it |
 | `prices(query, country, history)` | Prices across stores, cheapest first, for the exact model asked about. Up to 3 listings per store; listings of another model (a "141" query never shows a 148) and accessories are dropped and counted. `IN`: Smartprix, Amazon.in and Flipkart directly, plus Croma, Reliance Digital, Tata CLiQ and Vijay Sales through the agent Chrome. `US`: Amazon.com and Walmart. UK, DE, AE, SG...: that country's Amazon in its own currency (Google Shopping was dropped: it answers scripted visits with a CAPTCHA). `history=True`: pricehistory.app for an Amazon.in/Flipkart URL, ASIN or name: current, lowest (+date), average, highest (+date), MRP, recent drops and a good / average / high verdict. Cached 6 h |
-| `watch(action, kind, query, interval_hours, category, min_quality, since)` | Subscriptions that bring news to you, checked by the HTTP server in the background. `kind`: `rss`, `hn`, `hn_hiring`, `ats_jobs`, `reddit`, `github_releases`, `search`, `page` (a URL: `check` shows what changed since the last check, optionally only paragraphs with given words) or `release` (a film/show/anime title: a macOS notification when a copy at `min_quality`, WEB-DL by default, appears). `action`: `new` (what arrived; call it at the start of a session), `add`, `remove`, `list`, `read`, `clear`, `check` |
+| `watch(action, kind, query, interval_hours, category, min_quality, since)` | Subscriptions that bring news to you, checked by the HTTP server in the background. `kind`: `rss`, `hn`, `hn_hiring`, `ats_jobs`, `reddit`, `github_releases`, `search`, `page` (a URL: `check` shows what changed since the last check, optionally only paragraphs with given words) or `release` (a film/show/anime title: a notification (macOS, or Telegram on a server) when a copy at `min_quality`, WEB-DL by default, appears). `action`: `new` (what arrived; call it at the start of a session), `add`, `remove`, `list`, `read`, `clear`, `check` |
 | `telegram_files(action, bot, text, message_id, button)` | Books and other files over Telegram, with your own Telegram login: `ask` sends text to a bot (a book bot, Z-Library's personal bot) and returns its reply with numbered buttons; `click` presses one; `find` searches your chats and channels for files. A file shows a `tg:@Bot/1234` target for `download`. Messages go only to accounts Telegram marks as bots, never to people, groups or channels, and each one is logged to `state/telegram-sent.jsonl` |
 | `browser(action, url, ref, ...)` | Acts on pages in the agent Chrome: `open`, `state`, `click`, `type`, `select`, `press`, `scroll`, `wait`, `form`, `upload`, `downloads`, `screenshot`, `close`. See "Browser actions" below |
 | `personal(source, query, item, since, until, ...)` | The user's own data, read-only: `gmail`, `calendar`, `drive`, `chrome_history`, `bookmarks`, `whatsapp`, `telegram`. See "Personal accounts" below |
@@ -157,8 +157,8 @@ CHROME_PROFILE_DIR=~/.web-search-chrome
 ```
 
 - **Starts itself.** If nothing answers at `CHROME_CDP_URL` and `CHROME_PROFILE_DIR` is set, the
-  server launches Chrome with that profile and debugging port, without taking focus (macOS, local
-  addresses only). Chrome refuses remote debugging on your default profile, so use a dedicated one.
+  server launches Chrome with that profile and debugging port, without taking focus (local addresses
+  only; on Linux, Chrome/Chromium in a window on a virtual display, see `deploy/linux/README.md`). Chrome refuses remote debugging on your default profile, so use a dedicated one.
   To log in the first time, start it yourself: `open -na "Google Chrome" --args --user-data-dir="$HOME/.web-search-chrome" --remote-debugging-port=9333`.
 - **Background tabs.** Pages open in new tabs that don't raise the window and close when read.
   Loads on one site are 2.5 to 5 seconds apart.
@@ -248,6 +248,9 @@ whose domains changed.
 (readable only by you) because Z-Library rate-limits logins.
 
 ## Setup
+
+On a Mac, as below. On a Linux server (Ubuntu/Debian, x86_64 or arm64) one script does all of it, and
+`deploy/linux/README.md` covers moving logins and keys over, HTTPS and the access token.
 
 ```bash
 uv sync                                   # creates .venv, installs deps
@@ -409,11 +412,11 @@ Save as `~/Library/LaunchAgents/com.web-search-mcp.plist` (fix the two paths), t
    restarts its container, then prunes old images. Skipped, with a log line, if Docker isn't running.
 2. Upgrades yt-dlp (`uv lock --upgrade-package yt-dlp && uv sync`, so it edits `uv.lock`), since
    its site extractors break often.
-3. Restarts the server (`launchctl kickstart -k`) only if yt-dlp changed, and only when no
-   `aria2c` or `ffmpeg` process is running; otherwise it logs the command to run later.
+3. Restarts the server through `deploy/restart.sh` only if yt-dlp changed; it waits until no agent run,
+   download or tool call is in progress (launchd on a Mac, systemd on Linux).
 
-It logs to stdout with timestamps and is safe to run by hand: `deploy/update.sh`. `MCP_LABEL` is the
-launchd label to restart (default `com.web-search-mcp`). To run it at 05:15 every day, save as
+It logs to stdout with timestamps and is safe to run by hand: `deploy/update.sh`. `LABEL` (launchd) or
+`UNIT` (systemd) names the service `deploy/restart.sh` restarts. To run it at 05:15 every day, save as
 `~/Library/LaunchAgents/com.web-search-mcp.update.plist` and bootstrap it like the server's:
 
 ```xml
@@ -446,7 +449,7 @@ launchd label to restart (default `com.web-search-mcp`). To run it at 05:15 ever
 
 **Genuine-content ranking.** After relevance, `web_search` nudges results by provenance, not by "is it AI?": forum threads, GitHub issues, primary sources and first-hand reports (I/we plus concrete prices, dates, complaints) move up; affiliate lists, press releases, vendor marketing and SEO-template pages move down. Results are labelled (`[forum]`, `[first-hand]`, `[affiliate list: ...]`, `[listicle: ...]`, `[marketing: ...]`) and never hidden; the move is capped at `GENUINE_SHIFT` ranks (15). `GENUINE_RANKING=on|off|label`; edit `genuine_domains.json` to change the lists. AI-text detection is deliberately only a weak signal: detectors misfire on non-native English. In `reviews`, incentivised or superlative-only excerpts get `[suspicious: reason]` and duplicate review sets are flagged.
 
-**PDFs and images.** PDFs are read page by page: the text layer is used when a page has one, and only pages that need it are OCRed with Apple Vision on this Mac (~0.6–0.9 s per page): a scan with no text over the image (a digital header or page number beside it does not count; a scan that already has an OCR text layer keeps it) and text drawn as vector outlines. If OCR reads less than the page's text layer, the text layer is kept. OCRed pages are labelled `[page N: OCR]` and the document ends with a footer such as `[OCR: 3 pages via Apple Vision, 2 scanned pages skipped (budget)]` (at most 20 pages / 60 s per document; re-reading uses the cache). PNG/JPEG URLs are read the same way; an image with no text is reported as such. `OCR_ENGINE=none` turns OCR off. OCR text is less reliable than a text layer.
+**PDFs and images.** PDFs are read page by page: the text layer is used when a page has one, and only pages that need it are OCRed, with Apple Vision on a Mac or Tesseract on Linux (Vision ~0.6–0.9 s per page): a scan with no text over the image (a digital header or page number beside it does not count; a scan that already has an OCR text layer keeps it) and text drawn as vector outlines. If OCR reads less than the page's text layer, the text layer is kept. OCRed pages are labelled `[page N: OCR]` and the document ends with a footer such as `[OCR: 3 pages via Apple Vision, 2 scanned pages skipped (budget)]` (at most 20 pages / 60 s per document; re-reading uses the cache). PNG/JPEG URLs are read the same way; an image with no text is reported as such. `OCR_ENGINE=none` turns OCR off. OCR text is less reliable than a text layer.
 
 ### Browser actions
 `browser(action="open", url=...)` opens a page in one long-lived background tab of the agent Chrome and lists its
@@ -456,8 +459,9 @@ changed. Refs die when the page navigates, and the error says so. Iframes (refs 
 DOM are included. Page text is wrapped in nonce markers and is data, not instructions.
 
 Safety: clicking or pressing Enter on something that submits, buys, pays, orders, posts, sends, deletes, books,
-etc., any form on a page with a password or card field, and any upload show a native macOS Allow/Deny dialog
-(Deny by default, 90 s timeout). `BROWSER_CONFIRM=always|consequential|never` (default consequential). Page
+etc., any form on a page with a password or card field, and any upload ask you first: a native macOS Allow/Deny
+dialog (Deny by default, 90 s timeout), or on a server an Allow/Deny card on the search page (180 s, also
+announced over Telegram when `TELEGRAM_NOTIFY_CHAT_ID` is set). `BROWSER_CONFIRM=always|consequential|never` (default consequential). Page
 text is never typed into a password field. Every action is logged to `state/browser-actions.jsonl` (secret
 values never). Navigation is SSRF-checked and paced per host. Drop the tools with `MCP_TOOLS` if not wanted.
 

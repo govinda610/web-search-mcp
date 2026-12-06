@@ -1,0 +1,11 @@
+[Unit]
+Description=web-search-mcp: daily refresh (SearXNG image, yt-dlp) and capability check
+
+[Service]
+Type=oneshot
+User=__USER__
+WorkingDirectory=__DIR__
+Environment=PATH=__HOME__/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/bin/sh deploy/update.sh
+StandardOutput=append:__HOME__/.local/state/web-search-mcp/update.log
+StandardError=append:__HOME__/.local/state/web-search-mcp/update.log

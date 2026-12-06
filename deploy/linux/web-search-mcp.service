@@ -1,0 +1,23 @@
+[Unit]
+Description=web-search-mcp: the shared MCP server and search page (HTTP on MCP_HOST:MCP_PORT, 127.0.0.1:8765)
+After=network-online.target docker.service wsm-chrome.service
+Wants=network-online.target wsm-chrome.service
+
+[Service]
+User=__USER__
+WorkingDirectory=__DIR__
+Environment=MCP_TRANSPORT=http
+Environment=DISPLAY=:99
+Environment=PATH=__HOME__/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=__DIR__/.venv/bin/python server.py
+# the log the server rotates itself (LOG_FILE, LOG_MAX_MB)
+StandardOutput=append:__HOME__/.local/state/web-search-mcp/server.log
+StandardError=append:__HOME__/.local/state/web-search-mcp/server.log
+Restart=always
+RestartSec=5
+# Chrome and Xvfb are their own services, so a restart here never closes the browser and its logins
+KillMode=mixed
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

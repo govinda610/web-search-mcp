@@ -146,6 +146,56 @@ async def unit_tests():
     finally:
         net.AsyncSession, fetch.check_url = real_session, real_check
     ok("unit: media.http refuses a redirect to a local address", "local/private" in str(verdict), str(verdict)[:100])
+    # --- Mac/Linux parity layer (hostenv, httpauth, llm keys from the environment)
+    import httpauth
+    saved_tok = os.environ.pop("MCP_AUTH_TOKEN", None)
+    try:
+        ok("unit: no MCP_AUTH_TOKEN, no gate", httpauth.authorized({}), "")
+        os.environ["MCP_AUTH_TOKEN"] = "s3cret-token"
+        ok("unit: token gate (bearer, cookie, ?token=; wrong ones refused)",
+           httpauth.authorized({"authorization": "Bearer s3cret-token"})
+           and httpauth.authorized({"cookie": "a=1; wsm_auth=s3cret-token"})
+           and httpauth.authorized({}, "token=s3cret-token")
+           and not httpauth.authorized({}) and not httpauth.authorized({"authorization": "Bearer nope"})
+           and not httpauth.authorized({"cookie": "wsm_auth=nope"}), "")
+    finally:
+        os.environ.pop("MCP_AUTH_TOKEN", None)
+        if saved_tok is not None:
+            os.environ["MCP_AUTH_TOKEN"] = saved_tok
+    import hostenv
+    saved_mode = os.environ.get("APPROVALS")
+    os.environ["APPROVALS"], os.environ["APPROVAL_TIMEOUT"] = "web", "5"
+    try:
+        asking = asyncio.create_task(hostenv.ask_user("Click 'Place order' on shop.example", "Test approval"))
+        await asyncio.sleep(0.2)
+        waiting = hostenv.pending()
+        allowed = hostenv.answer(waiting[0]["id"], True) if waiting else False
+        granted = await asking
+        denied = await hostenv.ask_user("ignored", "Times out")  # nobody answers: denied
+        ok("unit: web approvals (pending list, Allow, timeout = Deny)",
+           len(waiting) == 1 and allowed and granted and not denied and not hostenv.pending(), str(waiting)[:80])
+    finally:
+        os.environ.pop("APPROVAL_TIMEOUT", None)
+        if saved_mode is None:
+            os.environ.pop("APPROVALS", None)
+        else:
+            os.environ["APPROVALS"] = saved_mode
+    argv, env = hostenv.chrome_command("/bin/echo", "~/p", 9333)
+    ok("unit: Linux Chrome command (local DevTools only, own profile, no keyring prompt)",
+       "--remote-debugging-port=9333" in argv and "--remote-debugging-address=127.0.0.1" in argv
+       and "--password-store=basic" in argv and any(a.startswith("--user-data-dir=") and "~" not in a for a in argv), "")
+    import llm
+    saved_zai = os.environ.get("LLM_ZAI_API_KEY")
+    os.environ["LLM_ZAI_API_KEY"] = "env-key"
+    try:
+        zai = next(p for p in llm._providers() if p[0] == "zai")
+        ok("unit: LLM key from the environment (servers have no Keychain)",
+           zai[3] == "env-key" and zai[2].startswith("https://api.z.ai") and llm.model_limits("zai", "glm-5.3-flash")[0] >= 1_000_000, "")
+    finally:
+        if saved_zai is None:
+            os.environ.pop("LLM_ZAI_API_KEY", None)
+        else:
+            os.environ["LLM_ZAI_API_KEY"] = saved_zai
     import surface
     tools = server.mcp._tool_manager
     lost = [f"{old}.{p}" for old, new in surface.REPLACED.items() if tools.get_tool(old) and tools.get_tool(new)
@@ -448,8 +498,8 @@ async def ocr_tests():
     t = time.perf_counter()
     first = ocr.pdf_text(scanned)
     secs = time.perf_counter() - t
-    ok("ocr: scanned PDF -> Vision text", "Attention Is All You Need" in first and "[page 1: OCR]" in first
-       and first.endswith("[OCR: 2 pages via Apple Vision]"), f"{secs / 2:.2f} s/page")
+    ok("ocr: scanned PDF -> OCR text", "Attention Is All You Need" in first and "[page 1: OCR]" in first
+       and first.endswith(f"[OCR: 2 pages via {ocr.ENGINE_NAME}]"), f"{secs / 2:.2f} s/page")
     t = time.perf_counter()
     ok("ocr: cached per (pdf sha, page)", ocr.pdf_text(scanned) == first and time.perf_counter() - t < 0.5,
        f"{1000 * (time.perf_counter() - t):.0f} ms on the second read")
@@ -473,7 +523,7 @@ async def ocr_tests():
     finally:
         ocr.MAX_PAGES = limit
     ok("ocr: budget footer on a partial read",
-       capped.endswith("[OCR: 1 page via Apple Vision, 1 scanned page skipped (budget)]") and capped.count("[page") == 1,
+       capped.endswith(f"[OCR: 1 page via {ocr.ENGINE_NAME}, 1 scanned page skipped (budget)]") and capped.count("[page") == 1,
        capped[-90:])
     folder = tempfile.mkdtemp()
     Path(folder, "page.png").write_bytes(images[0])
@@ -484,13 +534,15 @@ async def ocr_tests():
     os.environ["FETCH_ALLOW_PRIVATE"] = "1"
     try:
         r = await server.fetch_page(f"http://127.0.0.1:{srv.server_port}/page.png", max_age=0)
-        ok("ocr: PNG image URL -> text (fetch_page)", "Attention Is All You Need" in r and "image via Apple Vision" in r, r[:70])
+        ok("ocr: PNG image URL -> text (fetch_page)", "Attention Is All You Need" in r and f"image via {ocr.ENGINE_NAME}" in r, r[:70])
         message = await err(server.fetch_page(f"http://127.0.0.1:{srv.server_port}/blank.png", max_age=0))
         ok("ocr: image without text -> clear error", "image with no readable text" in message, message[-80:])
     finally:
         del os.environ["FETCH_ALLOW_PRIVATE"]
         srv.shutdown()
-    font = "/System/Library/Fonts/Kohinoor.ttc"  # Devanagari: MuPDF shapes it, Vision reads it as hi-IN
+    font = next((f for f in ("/System/Library/Fonts/Kohinoor.ttc",  # Devanagari: MuPDF shapes it; Vision/Tesseract read it
+                             "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf") if Path(f).exists()),
+                "Kohinoor.ttc or fonts-noto-core")
     if Path(font).exists():
         with pymupdf.open() as doc:
             page = doc.new_page(width=595, height=120)

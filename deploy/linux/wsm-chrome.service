@@ -1,0 +1,17 @@
+[Unit]
+Description=web-search-mcp: the agent Chrome (logged-in profile, DevTools on 127.0.0.1 only)
+After=wsm-xvfb.service
+Requires=wsm-xvfb.service
+
+[Service]
+User=__USER__
+WorkingDirectory=__DIR__
+Environment=DISPLAY=:99
+# CHROME_CDP_URL (port) and CHROME_PROFILE_DIR come from .env; logs go to state/chrome.log
+ExecStart=/bin/sh -c 'exec __DIR__/.venv/bin/python chrome.py >> state/chrome.log 2>&1'
+Restart=always
+RestartSec=5
+MemoryMax=2G
+
+[Install]
+WantedBy=multi-user.target

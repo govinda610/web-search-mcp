@@ -1,0 +1,10 @@
+[Unit]
+Description=web-search-mcp: VNC view of the virtual display, for logging in to sites (127.0.0.1:5900; reach it by SSH tunnel)
+After=wsm-xvfb.service
+Requires=wsm-xvfb.service
+
+[Service]
+User=__USER__
+# password file: x11vnc -storepasswd ~/.vnc/passwd (macOS Screen Sharing needs one)
+ExecStart=/usr/bin/x11vnc -display :99 -localhost -rfbport 5900 -forever -shared -rfbauth __HOME__/.vnc/passwd -quiet
+Restart=on-failure
