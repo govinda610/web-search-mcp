@@ -440,11 +440,44 @@ def conversation(run_id: str) -> list[dict]:
     f = (runs if runs.is_absolute() else HERE / runs) / f"{run_id}.jsonl"
     if not f.exists():
         return []
-    for line in reversed(f.read_text().splitlines()):
-        ev = json.loads(line)
+    events = [json.loads(line) for line in f.read_text().splitlines() if line.strip()]
+    if any(e.get("kind") == "compaction" for e in events):
+        return _rebuilt(events)  # the saved copy lost what compaction dropped; the event log has all of it
+    for ev in reversed(events):
         if ev.get("type") == "messages":
             return [m for m in ev["messages"] if m.get("role") != "system"]
     return []
+
+
+def _rebuilt(events: list[dict]) -> list[dict]:
+    """A run's whole conversation from its event log, every tool result exactly as the model was shown it
+    (its parent's first, for a follow-up of a follow-up). Used when the run was compacted to fit a small
+    context: continuing it with a bigger model gets back everything compaction dropped."""
+    start = next((e for e in events if e.get("type") == "start"), {})
+    prompt = next((e for e in events if e.get("type") == "prompt"), {})
+    out = conversation(start["parent"]) if start.get("parent") else []
+    out.append({"role": "user", "content": prompt.get("user") or start.get("question", "")})
+    turn = None  # the assistant message the current step's tool calls belong to
+    for e in events:
+        kind = e.get("type")
+        if kind == "step":
+            turn = None
+        elif kind == "text":
+            turn = {"role": "assistant", "content": e.get("text", "")}
+            out.append(turn)
+        elif kind == "tool_call":
+            if turn is None:
+                turn = {"role": "assistant", "content": ""}
+                out.append(turn)
+            turn.setdefault("tool_calls", []).append({"id": e["id"], "type": "function", "function": {
+                "name": e["name"], "arguments": json.dumps(e.get("args") or {}, ensure_ascii=False)}})
+        elif kind == "observation":
+            text = e.get("text") or ("(no result: the call was cut off)" if e.get("error") else "")
+            out.append({"role": "tool", "tool_call_id": e["id"], "content": text})
+        elif kind == "final":
+            out.append({"role": "assistant", "content": e.get("text", "")})
+            turn = None
+    return out
 
 
 def _evidence(messages: list[dict]) -> str:
@@ -608,19 +641,30 @@ def _claim_note(f: dict) -> str:
     return "; ".join(parts) or "a link in the first draft was not in any tool result; the answer was rewritten once"
 
 
-def history(runs_dir: str = DEFAULTS["runs_dir"], limit: int = 30) -> list[dict]:
-    """Past runs, newest first: id, question, model, mode, status, steps, seconds (from each transcript)."""
+def history(runs_dir: str = DEFAULTS["runs_dir"], limit: int = 200) -> list[dict]:
+    """Past runs, newest first: id, question, parent (the run it continues), model, mode, status, steps,
+    seconds. Reads only each transcript's first line and its tail, so a long run costs no more than a short one."""
     d = Path(runs_dir)
     d = d if d.is_absolute() else HERE / d
     out = []
     for f in sorted(d.glob("*.jsonl"), reverse=True)[:limit]:
         row = {"run_id": f.stem}
-        for line in f.read_text().splitlines():
-            ev = json.loads(line)
-            if ev["type"] == "start":
-                row |= {"question": ev["question"], "model": ev["config"].get("model"), "mode": ev["config"]["mode"]}
-            elif ev["type"] == "done":
-                row |= {"status": ev["status"], "steps": ev["stats"]["steps"], "seconds": ev["seconds"]}
+        try:
+            with f.open("rb") as fh:
+                first = fh.readline()
+                fh.seek(max(0, f.stat().st_size - 8192))
+                tail = fh.read().decode(errors="replace").splitlines()[1:]
+            ev = json.loads(first)
+            if ev.get("type") == "start":
+                row |= {"question": ev["question"], "parent": ev.get("parent", ""),
+                        "model": ev["config"].get("model"), "mode": ev["config"]["mode"]}
+            for line in reversed(tail):
+                if '"type": "done"' in line:
+                    ev = json.loads(line)
+                    row |= {"status": ev["status"], "steps": ev["stats"]["steps"], "seconds": ev["seconds"]}
+                    break
+        except (OSError, ValueError, KeyError):
+            continue
         out.append(row)
     return out
 
@@ -662,7 +706,7 @@ async def cli(args) -> int:
     cfg = load_config(args.config, provider=args.provider, model=args.model, mode=args.mode,
                       base_url=args.base_url, max_steps=args.steps, server_url=args.server_url)
     stop = asyncio.Event()
-    async for ev in run(args.question, cfg, stop):
+    async for ev in run(args.question, cfg, stop, getattr(args, "continue_run", "") or ""):
         k = ev["type"]
         if k == "step":
             print(f"\n[step {ev['n']}/{ev['of']}]")
@@ -693,5 +737,7 @@ if __name__ == "__main__":
     ap.add_argument("--base-url")
     ap.add_argument("--mode", choices=["mcp", "bash-ws"])
     ap.add_argument("--steps", type=int)
+    ap.add_argument("--continue", dest="continue_run", metavar="RUN_ID",
+                    help="continue a finished run (its id from state/agent-runs/) with this question as a follow-up")
     ap.add_argument("--server-url", help="the web-search server (default http://127.0.0.1:8765)")
     sys.exit(asyncio.run(cli(ap.parse_args())))
