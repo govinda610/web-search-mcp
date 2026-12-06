@@ -40,6 +40,7 @@ import fetch  # noqa: E402
 import index  # noqa: E402
 import llm  # noqa: E402
 import media  # noqa: E402
+import media_sources  # noqa: E402
 import mirrors  # noqa: E402
 import movies  # noqa: E402
 import net  # noqa: E402
@@ -145,6 +146,12 @@ async def unit_tests():
     finally:
         net.AsyncSession, fetch.check_url = real_session, real_check
     ok("unit: media.http refuses a redirect to a local address", "local/private" in str(verdict), str(verdict)[:100])
+    import surface
+    tools = server.mcp._tool_manager
+    lost = [f"{old}.{p}" for old, new in surface.REPLACED.items() if tools.get_tool(old) and tools.get_tool(new)
+            for p in tools.get_tool(old).parameters.get("properties", {})
+            if surface.RENAMED.get(old, {}).get(p, p) not in tools.get_tool(new).parameters.get("properties", {})]
+    ok("unit: merged tools keep every parameter of the tools they replace", not lost, str(lost)[:200])
     ok("unit: fetch flags bot-check pages and JS shells",
        fetch.is_wall_text("Checking your browser before you access eBay. Please wait")
        and not fetch.is_wall_text("A long article about browsers. " * 60)
@@ -811,20 +818,20 @@ async def media_quality_tests():
     ok("save_download: accepts a matching file", "saved" in msg, msg)
 
     # --- prowlarr/jackett parsing, via a monkeypatched media.http -----------
-    orig_http = media.http
+    orig_http = media_sources.http
 
     async def fake_prowlarr_http(url, *a, **kw):
         return _FakeResp(data=[{"indexer": "MyIndexer", "title": "Some.Movie.2026.1080p.WEB-DL", "size": 123,
                                 "seeders": 10, "publishDate": "2026-01-01", "magnetUrl": "magnet:?xt=urn:btih:" + "a" * 40,
                                 "infoHash": "a" * 40}])
 
-    media.http = fake_prowlarr_http
+    media_sources.http = fake_prowlarr_http
     os.environ["PROWLARR_URL"], os.environ["PROWLARR_API_KEY"] = "http://fake", "key"
     try:
         res = await media.prowlarr("some movie", 5)
         ok("prowlarr: parses a fake response", len(res) == 1 and res[0]["magnet"].startswith("magnet:"), res)
     finally:
-        media.http = orig_http
+        media_sources.http = orig_http
         del os.environ["PROWLARR_URL"], os.environ["PROWLARR_API_KEY"]
 
     ok("prowlarr: no-op when unconfigured", (await media.prowlarr("x", 5)) == [])
