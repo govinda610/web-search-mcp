@@ -527,8 +527,11 @@ It answers only as `127.0.0.1`/`localhost`, and its API calls need a header a cr
 can't send without a CORS preflight, which these routes never answer, so a web page you visit
 can't make your server search or download things.
 
-The **Agent** tab runs a model of your choice against these tools and shows every step (its thinking,
-each tool call with its arguments and result) with follow-up questions on the same run. **Steps** sets how
+The **Agent** tab is a chat: the message box continues the open conversation (the model gets every earlier
+turn, tool results included), and each reply has its steps folded above it (thinking, every tool call with
+its arguments and result). Chats are listed on the left, one per conversation; **New chat** starts fresh.
+A run cut off part-way, or one that was compacted, is continued with everything it found
+(`uv run agent.py --continue RUN_ID "..."` from a terminal). **Steps** sets how
 many steps it may take: 8 by default, up to 500 (`uv run agent.py --steps N` from a terminal). The context
 budget is the model's own (pi's record for a cloud model: 1M tokens for glm-5.3-flash; llama-server's `-c`
 for a local one; 8K only when nothing is known), and old tool results are dropped from the model's
