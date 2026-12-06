@@ -25,6 +25,21 @@ REPLACED = {
                                "calendar_events", "drive_search", "drive_read", "whatsapp_chats", "whatsapp_search",
                                "whatsapp_messages", "telegram_chats", "telegram_search", "telegram_messages")},
 }
+# Where each old tool's parameters went in its merged tool, when the name changed (the rest kept their names).
+# test_stack checks that every old parameter has a home, so merging never drops a capability.
+RENAMED = {
+    "book_download": {"md5": "target"}, "media_download": {"url": "target"},
+    "podcast_transcript": {"feed": "url"}, "price_history": {"product": "query"},
+    "alerts_unsubscribe": {"watcher_id": "query"}, "page_watch": {"url": "query"},
+    "site_map": {"num_results": "num_pages"}, "similar_pages": {"url": "similar_to"},
+    "browser_state": {"mode": "changed", "find": "text"},
+    "gmail_thread": {"thread_id": "item"}, "drive_read": {"file_id": "item"},
+    "calendar_events": {"start": "since", "end": "until", "limit": "num_results"},
+    **{n: {"limit": "num_results"} for n in ("chrome_history_search", "chrome_bookmarks", "gmail_search",
+                                             "drive_search", "whatsapp_chats", "telegram_chats")},
+    **{n: {"limit": "num_results", "chat": "item"} for n in ("whatsapp_search", "whatsapp_messages",
+                                                             "telegram_search", "telegram_messages")},
+}
 _PODCAST = re.compile(r"podcasts\.apple\.com|\.xml\b|\brss\b|/feed\b|feeds?\.|anchor\.fm/s/|megaphone\.fm", re.I)
 
 
@@ -57,6 +72,7 @@ def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged too
                                          ge=0, le=4320)] = 1080,
         save_dir: Annotated[str, Field(description="Folder. Empty = ~/Downloads/books or ~/Downloads/media.")] = "",
         playlist: Annotated[bool, Field(description="Video only: download a whole playlist/channel.")] = False,
+        subtitles: Annotated[bool, Field(description="Video only: embed English subtitles.")] = False,
         wait_seconds: Annotated[int, Field(description=(
             "Wait this long; a longer download carries on in the background. Call again to check."), ge=0, le=600)] = 90,
     ) -> str:
@@ -68,6 +84,7 @@ def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged too
             return await s.book_download(md5=t, save_dir=save_dir or "~/Downloads/books", wait_seconds=wait_seconds)
         if t.startswith(("magnet:", "http://", "https://")):
             return await s.media_download(url=t, format=format, max_height=max_height, playlist=playlist,
+                                          subtitles=subtitles,
                                           save_dir=save_dir or "~/Downloads/media", wait_seconds=wait_seconds)
         raise ToolError("target must be a 32-character md5, a Z-Library key (id/hash/hash), a magnet link or a URL.")
 
@@ -177,6 +194,8 @@ def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged too
             kind: Annotated[Literal["", "doc", "sheet", "slides", "pdf", "folder"], Field(description="drive only.")] = "",
             domain: Annotated[str, Field(description="chrome_history only: one site, e.g. github.com.")] = "",
             folder: Annotated[str, Field(description="bookmarks only: one folder.")] = "",
+            profile: Annotated[Literal["", "agent", "default"], Field(description=(
+                "chrome_history, bookmarks: which Chrome profile; empty = both."))] = "",
         ) -> str:
             """Read-only access to the user's own mail, calendar, Drive files, Chrome history and bookmarks,
             WhatsApp and Telegram. item reads one thing, query searches, neither lists (recent mail, chats,
@@ -191,9 +210,10 @@ def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged too
                     return await s.drive_read(file_id=it, max_chars=max_chars)
                 return await s.drive_search(query=q or "*", kind=kind, limit=n)
             if source == "chrome_history":
-                return await s.chrome_history_search(query=q, domain=domain, since=since, until=until, limit=n)
+                return await s.chrome_history_search(query=q, domain=domain, since=since, until=until, limit=n,
+                                                     profile=profile)
             if source == "bookmarks":
-                return await s.chrome_bookmarks(query=q, folder=folder, limit=n)
+                return await s.chrome_bookmarks(query=q, folder=folder, limit=n, profile=profile)
             if source == "whatsapp":
                 if q:
                     return await s.whatsapp_search(query=q, chat=it, since=since, limit=n)
@@ -218,6 +238,7 @@ def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged too
             secret: Annotated[bool, Field(description="type: a password; never written to the log.")] = False,
             amount: Annotated[int, Field(description="scroll: pixels; negative = up.")] = 800,
             what: Annotated[Literal["ms", "load", "selector", "text", "url"], Field(description="wait: for what.")] = "load",
+            timeout: Annotated[int, Field(description="wait: seconds at most.", ge=1, le=60)] = 10,
             fields: Annotated[list[s.FormField] | None, Field(description="form: [{ref, value}, ...].")] = None,
             path: Annotated[str, Field(description="upload: a file under the home folder.")] = "",
             double: Annotated[bool, Field(description="click: double-click.")] = False,
@@ -246,7 +267,7 @@ def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged too
             if a == "scroll":
                 return await s.browser_scroll(amount=amount, ref=ref or None)
             if a == "wait":
-                return await s.browser_wait(what=what, value=value)
+                return await s.browser_wait(what=what, value=value, timeout=timeout)
             if a == "form":
                 return await s.browser_form(fields=fields or [])
             if a == "upload":

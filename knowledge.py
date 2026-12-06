@@ -17,7 +17,6 @@ from urllib.parse import quote, urlparse
 from xml.etree import ElementTree
 
 import httpx
-import yt_dlp
 
 import health
 import index
@@ -425,7 +424,7 @@ async def courtlistener(query: str, limit: int) -> list[dict]:
     token = os.environ.get("COURTLISTENER_TOKEN")
     if not token:
         raise SkipSource("needs a free key (COURTLISTENER_TOKEN, free at courtlistener.com/sign-in; "
-                         "setup_connect courtlistener)")
+                         "setup(action='connect', source='courtlistener'))")
     headers["Authorization"] = f"Token {token}"
     r = await http(f"https://www.courtlistener.com/api/rest/v4/search/?q={quote(query)}&type=o",
                    headers=headers, timeout=20)
@@ -924,6 +923,8 @@ async def federalregister(query: str, limit: int) -> list[dict]:
 
 async def youtube(query: str, limit: int) -> list[dict]:
     """YouTube video search through yt-dlp (no API key)."""
+    import yt_dlp  # imported on first use: it costs 20 MB of memory the idle server doesn't need
+
     def run():
         with yt_dlp.YoutubeDL({"quiet": True, "extract_flat": True, "skip_download": True}) as ydl:
             return ydl.extract_info(f"ytsearch{limit}:{query}", download=False).get("entries", [])

@@ -742,6 +742,8 @@ async def search(query: str, kind: str, limit: int) -> str:
         raise ValueError(f"kind must be one of {', '.join(KINDS)}")
     limit = max(2, min(limit, 4))
     functions = KINDS[kind]
+    if not os.environ.get("YELP_API_KEY"):  # Yelp's own pages wall scripts and know few places outside the US
+        functions = tuple(f for f in functions if f is not yelp)
     runs = await asyncio.gather(*(f(query, limit) for f in functions), return_exceptions=True)
     logins, notes, parts, problems = [], [], [], []
     for f, payload in zip(functions, runs):

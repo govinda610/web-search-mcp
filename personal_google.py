@@ -117,7 +117,7 @@ async def gmail_search(query: str = "", limit: int = 10) -> str:
 async def gmail_thread(thread_id: str, max_chars: int = 8000) -> str:
     """Every message of one thread as plain text."""
     if not ID.fullmatch(thread_id):
-        raise ValueError("thread_id looks wrong; use an id from gmail_search")
+        raise ValueError("thread_id looks wrong; use an id from personal(source='gmail', query=...)")
     data = await run("gmail", "get_thread", threadId=thread_id)
     parts = [f"{_line(m)}\nto: {', '.join(m.get('toRecipients', []))}\n{_cap(m.get('plaintextBody') or m.get('snippet', ''), max_chars)}"
              for m in data.get("messages", [])]
@@ -155,7 +155,7 @@ async def drive_search(query: str, kind: str = "", limit: int = 10) -> str:
 async def drive_read(file_id: str, max_chars: int = 12000) -> str:
     """A Doc, Sheet, Slides or PDF as text (comments not included)."""
     if not ID.fullmatch(file_id):
-        raise ValueError("file_id looks wrong; use an id from drive_search")
+        raise ValueError("file_id looks wrong; use an id from personal(source='drive', query=...)")
     data = await run("drive", "read_file_content", fileId=file_id)
     return wrap("google:drive", f"title: {data.get('title', '')}\n{_cap(data.get('fileContent', ''), max_chars)}")
 
@@ -180,7 +180,7 @@ def connect_steps(missing: list[str] | None = None) -> str:
             "3. In your own terminal: gwscli auth setup --oauth_client_file=/path/to/client_secret.json   (answer Y)\n"
             "4. In your own terminal: gwscli auth login gmail --bundle=readonly ; gwscli auth login calendar --bundle=readonly ;"
             " gwscli auth login drive --bundle=readonly  (each prints a URL; open it, pick the account, allow)\n"
-            "5. Check: gwscli auth status lists the granted scopes. Then run setup_test google_account.\n"
+            "5. Check: gwscli auth status lists the granted scopes. Then run setup(action='test', source='google_account').\n"
             "Never run `auth login` from an agent: it blocks for ever. Reads from external senders pop up an Allow/Deny dialog.")
 
 

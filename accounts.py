@@ -110,7 +110,7 @@ def _keys() -> None:
     reg("courtlistener", "keys", "CourtListener token", "Higher rate limit for US case-law search",
         "Free account, then Profile > API token", "https://www.courtlistener.com/profile/api/",
         env_vars=["COURTLISTENER_TOKEN"], check="courtlistener", value=3)
-    reg("zlibrary", "keys", "Z-Library account", "Downloads Z-Library books, comics and manga (book_download)",
+    reg("zlibrary", "keys", "Z-Library account", "Downloads Z-Library books, comics and manga (download)",
         "Free account at z-library; put email and password in .env", "https://z-library.ec/",
         env_vars=["ZLIB_EMAIL", "ZLIB_PASSWORD"], auth="user_session", check="zlibrary", value=6,
         risk=["credentials_in_env_file"])
@@ -190,11 +190,11 @@ def _infra() -> None:
         "https://www.docker.com/products/docker-desktop/", auth="local_service", check="docker", value=7)
     reg("ffmpeg", "infra", "ffmpeg", "Audio/video handling for transcripts and media probing", "brew install ffmpeg",
         auth="local_binary", check="bin:ffmpeg", value=5)
-    reg("aria2c", "infra", "aria2c", "Fast multi-connection downloads for media_download", "brew install aria2",
+    reg("aria2c", "infra", "aria2c", "Fast multi-connection downloads for download", "brew install aria2",
         auth="local_binary", check="bin:aria2c", value=4)
     reg("npx", "infra", "npx (Node)", "Runs npm-based helper tools", "brew install node",
         auth="local_binary", check="bin:npx", value=3)
-    reg("whisper", "infra", "Whisper (whisper-cpp + model)", "youtube_transcript/podcast_transcript when no captions",
+    reg("whisper", "infra", "Whisper (whisper-cpp + model)", "transcript of videos and podcasts without captions",
         "brew install whisper-cpp; model goes to state/models/ggml-base.bin or WHISPER_MODEL",
         "https://huggingface.co/ggerganov/whisper.cpp", env_vars=["WHISPER_MODEL"], required=[],
         auth="local_binary", check="whisper", value=5)
