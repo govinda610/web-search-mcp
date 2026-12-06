@@ -82,7 +82,7 @@ TOOL_GROUPS = {  # MCP_TOOLS picks from these; server_status is always on
     "social": ["social_fetch", "transcript", "youtube_transcript", "podcast_transcript"],
     "live": ["live_data", "reviews"],
     "images": ["image_search"],
-    "media": ["media_search", "download", "book_download", "media_download", "release_watch", "watch"],
+    "media": ["media_search", "download", "book_download", "media_download", "release_watch", "watch", "telegram_files"],
     "browser": ["browser", "browser_open", "browser_state", "browser_click", "browser_type", "browser_select", "browser_press",
                 "browser_scroll", "browser_wait", "browser_form", "browser_upload", "browser_downloads",
                 "browser_screenshot", "browser_close"],
@@ -101,7 +101,7 @@ PERSONAL_GROUPS = {
     "chrome_history": ["personal", "chrome_history_search", "chrome_bookmarks"],
     "google": ["personal", "gmail_search", "gmail_thread", "calendar_events", "drive_search", "drive_read"],
     "chat": ["personal", "whatsapp_chats", "whatsapp_search", "whatsapp_messages",
-             "telegram_chats", "telegram_search", "telegram_messages"],
+             "telegram_chats", "telegram_search", "telegram_messages", "telegram_files"],
 }
 if os.environ.get("MCP_PERSONAL", "1") == "0":
     ALL_TOOLS = {name for group in TOOL_GROUPS.values() for name in group} | ALWAYS_ON
@@ -165,7 +165,8 @@ INSTRUCTIONS = """Local, keyless web research tools. Which to use:
 - the words of a video or podcast episode -> transcript
 - Reddit, X, Bluesky, Mastodon, Telegram, Instagram, LinkedIn, Facebook, Threads, TikTok, Quora, Discord -> social_fetch
 - research papers -> paper_search, then paper_fetch; pictures -> image_search
-- books, comics, film, TV, anime, games, music, software, subtitles -> media_search; to save one -> download
+- books, comics, film, TV, anime, games, music, software, subtitles -> media_search; to save one -> download;
+  a book bot or file channel on Telegram -> telegram_files
 - use a web page (click, type, fill a form, scroll, upload) -> browser(action="open", url=...), then action="state",
   "click", "type" or "form"; action="close" when done. The user is asked before buying/sending/deleting
 - tell me when something changes or appears (a page, a release, new jobs, posts, feed items) -> watch;

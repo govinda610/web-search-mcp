@@ -2214,8 +2214,8 @@ function agControls() {
     <label><span class="vh">Model</span>${model}</label>
     <div class="seg" role="group" aria-label="Tools">
       <button type="button" data-agmode="mcp" aria-pressed="${c.mode === "mcp"}">MCP tools</button>
-      <button type="button" data-agmode="bash-ws" aria-pressed="${c.mode === "bash-ws"}">ws shell</button></div>
-    <label class="lbl">Steps <input class="ctl num" id="agSteps" type="number" min="1" max="500" value="${esc(c.max_steps)}" title="Most steps the agent may take (1-500)"></label>
+      <button type="button" data-agmode="bash-ws" aria-pressed="${c.mode === "bash-ws"}">Shell</button></div>
+    <label class="lbl">Steps <input class="ctl num" id="agSteps" type="number" min="0" value="${esc(c.max_steps)}" title="Most steps the agent may take; 0 = no limit"></label>
     ${custom ? `<input class="ctl wide" id="agUrl" value="${esc(c.base_url)}" placeholder="Base URL, e.g. http://127.0.0.1:8000/v1" spellcheck="false" aria-label="Base URL">
       <select class="ctl" id="agApi" aria-label="API format">${opt("openai", "OpenAI format", c.api)}${opt("anthropic", "Anthropic format", c.api)}</select>
       <input class="ctl" id="agKey" value="${esc(c.key_env)}" placeholder="Key env var (optional)" spellcheck="false" aria-label="Key environment variable">` : ""}`;
@@ -2484,7 +2484,7 @@ function agSide(show) {  // the chats list: a column on wide screens, a drawer o
 }
 function agSetSummary() {
   const c = AG.cfg || {};
-  $("agentSetSum").textContent = `${c.model || c.provider || "model"} · ${c.mode === "bash-ws" ? "ws shell" : "MCP tools"} · up to ${c.max_steps} steps ▾`;
+  $("agentSetSum").textContent = `${c.model || c.provider || "model"} · ${c.mode === "bash-ws" ? "shell" : "MCP tools + shell"} · ${+c.max_steps ? `up to ${c.max_steps} steps` : "no step limit"} ▾`;
 }
 const inAgent = () => document.body.dataset.mode === "agent";
 async function openAgent(push = true) {

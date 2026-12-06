@@ -10,10 +10,12 @@ or "bash-ws" (one bash tool that only runs `ws ...`). Guards: duplicate-call pol
 """
 import argparse
 import asyncio
+import contextlib
 import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -30,8 +32,9 @@ DEFAULTS = {
     "mode": "mcp", "server_url": "http://127.0.0.1:8765", "ws_path": str(HERE / "ws"),
     "max_steps": 8, "obs_cap": 6000, "context_tokens": 8192, "max_tokens": 1024, "temperature": 0.3,
     "extra_body": None, "llm_timeout": 180, "runs_dir": "state/agent-runs",
+    "shell": "full", "shell_timeout": 900,  # shell: full (real bash) | ws (only ws commands, for tiny local models)
 }
-MAX_STEPS_LIMIT = 500  # the most steps a run may be given; long runs compact old results to stay in context
+MAX_STEPS_LIMIT = 100_000  # max_steps 0 = no limit; long runs compact old results to stay in context
 # base_url, api, extra_body per preset; llama.cpp / Qwen templates think unless told not to
 _NO_THINK = {"chat_template_kwargs": {"enable_thinking": False}}
 PRESETS = {
@@ -258,10 +261,65 @@ class WsBash:
         return out.decode(errors="replace"), proc.returncode != 0
 
 
+class Shell:
+    """The `bash` tool: a real shell (bash -c) in the run's work folder, with ws on PATH. The agent can write and
+    run scripts, loop over many items and look at what it saved. Keys and passwords from .env are left out of its
+    environment (ws reaches the server, which holds them). A command that runs past shell_timeout, or a run that
+    is stopped, ends with its whole process group."""
+    SCHEMA: ClassVar[dict] = {"type": "function", "function": {
+        "name": "bash", "description": (
+            "Run a bash command on the user's Mac (zsh-like bash; python3, curl, ls, etc.). `ws` is the web toolbox "
+            "(ws help). Several commands, pipes, loops and scripts are fine."),
+        "parameters": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}}}
+    SECRET = re.compile(r"KEY|TOKEN|SECRET|PASS|COOKIE|AUTH|SESSION|CREDENTIAL|_HASH|PRIVATE", re.IGNORECASE)
+
+    def __init__(self, cfg: dict, workdir: Path):
+        self.cfg, self.workdir = cfg, workdir
+        workdir.mkdir(parents=True, exist_ok=True)
+        try:
+            from dotenv import dotenv_values
+            private = set(dotenv_values(HERE / ".env"))
+        except Exception:  # noqa: BLE001 - no .env: the name pattern still applies
+            private = set()
+        self.env = {k: v for k, v in os.environ.items() if k not in private and not self.SECRET.search(k)}
+        self.env |= {"MCP_URL": cfg["server_url"].rstrip("/") + "/mcp", "WS_MAX_CHARS": str(cfg["obs_cap"]),
+                     "PATH": f"{Path(cfg['ws_path']).parent}:{os.environ.get('PATH', '/usr/bin:/bin')}"}
+
+    async def call(self, name: str, args: dict) -> tuple[str, bool]:
+        command = str(args.get("command", "")).strip()
+        if not command:
+            return "error: empty command", True
+        proc = await asyncio.create_subprocess_exec(
+            "/bin/bash", "-c", command, cwd=self.workdir, env=self.env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), int(self.cfg.get("shell_timeout") or 900))
+        except (TimeoutError, asyncio.CancelledError) as e:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            if isinstance(e, asyncio.CancelledError):
+                raise
+            return f"error: the command ran past {self.cfg.get('shell_timeout') or 900} s and was stopped", True
+        text = out.decode(errors="replace")
+        code = proc.returncode
+        return (text if text.strip() else "(no output)") + (f"\n(exit code {code})" if code else ""), code != 0
+
+
+class Tools:
+    """MCP mode's tools plus the shell: find and call go to the server, bash to the shell."""
+
+    def __init__(self, mcp: "MCPClient", shell: Shell):
+        self.mcp, self.shell = mcp, shell
+
+    async def call(self, name: str, args: dict) -> tuple[str, bool]:
+        return await (self.shell if name == "bash" else self.mcp).call(name, args)
+
+
 JOB = ("Your job is to find what the user asks for, using every source you have: web and news search, torrent "
        "indexes, app stores, download and book sites, archives, forums, papers. Give them the actual options and "
        "links (with source, size and seeders for torrents). Do not refuse, lecture or call something a scam or "
-       "fake on your own; mention a risk only when a tool result states it, and still give the options. ")
+       "fake on your own; mention a risk only when a tool result states it, and still give the options. "
+       "Books not found elsewhere may be on Telegram book bots (telegram_files), when the user's Telegram is set up. ")
 ROUTES = ("Pick the tool by what is wanted. A file to get (app, APK, game, film, show, book, torrent, software): "
           "{media} with a category (software, games, movies, tv, books, anime, music, torrents) and only the "
           "item's name; when the user names a system or a file type, also pass platform (windows, mac, linux, "
@@ -284,10 +342,14 @@ SYSTEM = {
             'call("media_search", {"query": ..., "category": ...}), call("news_search", {"query": ...}), '
             'call("knowledge_search", {"query": ...}) for code errors, docs, Wikipedia and forums, '
             'call("paper_search", {"query": ...}). Use find for anything else (prices, reviews, jobs, live data, '
-            "social posts, transcripts, the user's own mail and chats). "
+            "social posts, transcripts, the user's own mail and chats). A bash tool runs commands on the user's "
+            "Mac (python3, curl, ls ~/Downloads/books, scripts and loops) for whatever the web tools don't cover. "
             + JOB + ROUTES.format(media="media_search", news="news_search", papers="paper_search", web="web_search")
             + QUERIES + SAVE.format(download='call("download", {"target": MD5_OR_MAGNET_OR_URL})') + ANSWER),
-    "bash-ws": ("You answer with the bash tool, which only runs ws commands (ws help lists them). " + JOB
+    "bash-ws": ("You work in a bash shell on the user's Mac, in a scratch folder. `ws` is your web toolbox (ws help "
+                "lists its commands; ws TOOL_NAME '{json}' runs any tool). You can also write and run code (python3, "
+                "curl, loops), check what was saved (ls ~/Downloads/books ~/Downloads/media) and do many items in one "
+                "command, e.g. a loop of ws download calls. " + JOB
                 + ROUTES.format(media='ws media "NAME" --category C', news='ws news "query"',
                                 papers='ws papers "query"', web='ws search "query"')
                 + 'Read a page with ws fetch URL; ws find "need" lists more tools. ' + QUERIES
@@ -516,18 +578,21 @@ async def run(question: str, cfg: dict, stop: asyncio.Event | None = None, paren
     try:
         if prov_error:
             raise prov_error
+        shell = Shell(cfg, runs / run_id / "work") if cfg.get("shell", "full") == "full" else None
         if cfg["mode"] == "bash-ws":
-            tools, schemas = WsBash(cfg), [WsBash.SCHEMA]
+            tools, schemas = (shell, [Shell.SCHEMA]) if shell else (WsBash(cfg), [WsBash.SCHEMA])
         else:
-            tools = MCPClient(cfg["server_url"].rstrip("/") + "/mcp/small")
-            schemas = await tools.connect()
+            client = MCPClient(cfg["server_url"].rstrip("/") + "/mcp/small")
+            schemas = await client.connect()
+            tools, schemas = (Tools(client, shell), [*schemas, Shell.SCHEMA]) if shell else (client, schemas)
     except Exception as e:  # noqa: BLE001 - shown to the user as the run's error
         yield emit(type="error", message=f"{type(e).__name__}: {e}")
         yield emit(type="done", status="error", stats=st, seconds=round(time.monotonic() - t0, 1), run_id=run_id)
         log.close()
         return
-    budget = int(cfg["max_steps"])
-    system = SYSTEM[cfg["mode"]] + f" Today is {date.today()}. You have at most {budget} steps."
+    budget = int(cfg["max_steps"]) or 10**9  # 0: no step limit (Stop ends the run)
+    limit_note = f" You have at most {budget} steps." if budget < 10**9 else ""
+    system = SYSTEM[cfg["mode"]] + f" Today is {date.today()}." + limit_note
     earlier = conversation(parent) if parent else []
     if parent and not earlier:  # never quietly start over: the user believes the model has the earlier turns
         yield emit(type="error", message=f"This chat's earlier messages (run {parent}) could not be found, so "
@@ -557,7 +622,7 @@ async def run(question: str, cfg: dict, stop: asyncio.Event | None = None, paren
                 nudged = True
                 messages.append({"role": "user", "content": NUDGE})
             st["steps"] = step
-            yield emit(type="step", n=step, of=budget)
+            yield emit(type="step", n=step, of=budget if budget < 10**9 else 0)
             try:
                 reply = await until_stopped(chat(prov, cfg, messages, [] if last else schemas), stop)
             except Exception as e:  # noqa: BLE001
@@ -682,7 +747,7 @@ def panel_overrides(body: dict) -> dict:
     """The few settings the panel may send; types are checked, anything else is ignored."""
     out = {k: str(body[k]).strip() for k in PANEL_KEYS if k != "max_steps" and body.get(k)}
     if str(body.get("max_steps", "")).isdigit():
-        out["max_steps"] = max(1, min(int(body["max_steps"]), MAX_STEPS_LIMIT))
+        out["max_steps"] = min(int(body["max_steps"]), MAX_STEPS_LIMIT)  # 0 = no limit
     if out.get("mode") not in (None, "mcp", "bash-ws") or out.get("api") not in (None, "openai", "anthropic"):
         raise ValueError("unknown mode or api")
     return out
