@@ -41,18 +41,10 @@ def _clean(text: str) -> str:
 
 
 async def _ask_user(text: str) -> bool:
-    """Native Allow/Deny dialog for gwscli's approval question. Denies on timeout, error, or non-Mac."""
-    text = re.sub(r"[\x00-\x1f\\\"*]+", " ", text)[:400]
-    script = (f'display dialog "{text}" with title "Google read needs your approval" with icon caution '
-              'buttons {"Deny","Allow"} default button "Deny" giving up after 90')
-    try:
-        proc = await asyncio.create_subprocess_exec("osascript", "-e", script, stdout=asyncio.subprocess.PIPE,
-                                                    stderr=asyncio.subprocess.DEVNULL)
-        out, _ = await asyncio.wait_for(proc.communicate(), 100)
-    except Exception:  # noqa: BLE001 - no dialog means no approval
-        return False
-    answer = out.decode(errors="replace")
-    return proc.returncode == 0 and "button returned:Allow" in answer and "gave up:true" not in answer
+    """Allow/Deny for gwscli's approval question: a native dialog on a Mac, the search page on a server."""
+    import hostenv
+
+    return await hostenv.ask_user(text, "Google read needs your approval")
 
 
 def _json(out: str):

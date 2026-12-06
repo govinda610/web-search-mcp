@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 import httpx
 from dotenv import dotenv_values, load_dotenv
 
+import hostenv
 from store import STATE, load_json, save_json
 
 ROOT = Path(__file__).parent
@@ -184,22 +185,24 @@ def _infra() -> None:
         "docker compose up -d searxng in deploy/; set SEARXNG_URL", "", env_vars=["SEARXNG_URL"], auth="local_service",
         check="searxng", value=10)
     reg("tor", "infra", "Tor", "Reaches sites your ISP blocks (media and mirrors fall back to it)",
-        "brew install tor && brew services start tor", "", env_vars=["TOR_PROXY"], required=[],
+        hostenv.install_hint("tor"), "", env_vars=["TOR_PROXY"], required=[],
         auth="local_service", check="tor", value=4)
-    reg("docker", "infra", "Docker", "Runs SearXNG and Crawl4AI containers", "Install and start Docker Desktop",
+    reg("docker", "infra", "Docker", "Runs the SearXNG container",
+        "Install and start Docker Desktop" if hostenv.IS_MAC else "sudo apt install docker.io docker-compose-v2",
         "https://www.docker.com/products/docker-desktop/", auth="local_service", check="docker", value=7)
-    reg("ffmpeg", "infra", "ffmpeg", "Audio/video handling for transcripts and media probing", "brew install ffmpeg",
+    reg("ffmpeg", "infra", "ffmpeg", "Audio/video handling for transcripts and media probing", hostenv.install_hint("ffmpeg"),
         auth="local_binary", check="bin:ffmpeg", value=5)
-    reg("aria2c", "infra", "aria2c", "Fast multi-connection downloads for download", "brew install aria2",
+    reg("aria2c", "infra", "aria2c", "Fast multi-connection downloads for download", hostenv.install_hint("aria2c"),
         auth="local_binary", check="bin:aria2c", value=4)
-    reg("npx", "infra", "npx (Node)", "Runs npm-based helper tools", "brew install node",
+    reg("npx", "infra", "npx (Node)", "Runs npm-based helper tools", hostenv.install_hint("npx"),
         auth="local_binary", check="bin:npx", value=3)
     reg("whisper", "infra", "Whisper (whisper-cpp + model)", "transcript of videos and podcasts without captions",
-        "brew install whisper-cpp; model goes to state/models/ggml-base.bin or WHISPER_MODEL",
+        hostenv.install_hint("whisper-cli") + "; model goes to state/models/ggml-base.bin or WHISPER_MODEL",
         "https://huggingface.co/ggerganov/whisper.cpp", env_vars=["WHISPER_MODEL"], required=[],
         auth="local_binary", check="whisper", value=5)
     reg("chrome", "infra", "Agent Chrome (CDP)", "Logged-in browsing: Reddit, Instagram, LinkedIn, Anna's Archive, etc.",
-        "Set CHROME_CDP_URL (http://127.0.0.1:9444) and CHROME_PROFILE_DIR; connect starts it",
+        "Set CHROME_CDP_URL (http://127.0.0.1:9444) and CHROME_PROFILE_DIR; connect starts it"
+        + ("" if hostenv.IS_MAC else " (Linux: the wsm-chrome service, deploy/linux/README.md)"),
         "", env_vars=["CHROME_CDP_URL", "CHROME_PROFILE_DIR"], required=["CHROME_CDP_URL"],
         auth="local_service", check="chrome", value=9)
 
@@ -209,7 +212,8 @@ def _llm() -> None:
 
     for name, model in llm._CHAIN:
         reg(f"llm:{name}", "llm", f"LLM {name} ({model})", "Summaries, query planning and rerank help in deep_research",
-            "Configure the provider in pi (models-store.json + auth.json); no key lives in .env", "",
+            f"Configure the provider in pi (models-store.json + auth.json), or set LLM_{name.upper()}_API_KEY in .env "
+            "(servers have no pi)", "", env_vars=[f"LLM_{name.upper()}_API_KEY"], required=[],
             auth="api_key", check=f"llm:{name}", value=6, cost="coding plan")
 
 
@@ -518,8 +522,9 @@ async def _llm_provider(s, deep):
     import llm
 
     if s["name"].split(":")[1] not in {p[0] for p in llm._providers()}:
-        raise Needs("needs_key", "not configured in pi")
-    return "configured in pi (no call made, to save quota)"
+        raise Needs("needs_key", f"not configured (pi, or LLM_{s['name'].split(':')[1].upper()}_API_KEY)")
+    where = ".env" if os.environ.get(f"LLM_{s['name'].split(':')[1].upper()}_API_KEY") else "pi"
+    return f"configured in {where} (no call made, to save quota)"
 
 
 CHECKS = {"tinyfish": _tinyfish, "brightdata": _brightdata, "github": _github, "stackexchange": _stackexchange, "courtlistener": _courtlistener, "fred": _fred,

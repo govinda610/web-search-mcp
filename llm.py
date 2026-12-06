@@ -18,7 +18,7 @@ from mcp.types import SamplingMessage, TextContent
 
 import quota
 
-_PI = Path(os.path.expanduser("~/.pi/agent"))
+_PI = Path(os.path.expanduser(os.environ.get("PI_AGENT_DIR") or "~/.pi/agent"))
 _MODELS_FILE = _PI / "models.json"  # older pi: baseUrl and apiKey per provider
 _STORE_FILE, _AUTH_FILE = _PI / "models-store.json", _PI / "auth.json"  # current pi
 last_error = ""  # why the most recent ask() came back empty, for callers that report it
@@ -51,12 +51,37 @@ def _secret(value: str) -> str:
     return _resolved[value]
 
 
+# Where each chain provider lives and what its default model can hold. Used when the key comes from the
+# environment (a Linux server has no pi config and no macOS Keychain): LLM_ZAI_API_KEY, LLM_QWEN_API_KEY,
+# LLM_MINIMAX_API_KEY, each optionally with LLM_<NAME>_BASE_URL / LLM_<NAME>_MODEL.
+_ENDPOINTS = {
+    "zai": ("https://api.z.ai/api/coding/paas/v4", "openai-completions"),
+    "qwen": ("https://token-plan.maas.qwencloudapi.com/compatible-mode/v1", "openai-completions"),
+    "minimax": ("https://api.minimax.io/anthropic", "anthropic-messages"),
+}
+_KNOWN_LIMITS = {"glm-5.3-flash": (1_000_000, 131_072), "qwen3.8-flash": (1_000_000, 131_072),
+                 "MiniMax-M2.7": (204_800, 131_072)}  # (context, max output) when pi's record is absent
+
+
+def _from_env(name: str, model: str):
+    key = os.environ.get(f"LLM_{name.upper()}_API_KEY", "")
+    if not key:
+        return None
+    base, api = _ENDPOINTS[name]
+    return (name, os.environ.get(f"LLM_{name.upper()}_MODEL") or model,
+            (os.environ.get(f"LLM_{name.upper()}_BASE_URL") or base).rstrip("/"), key, api)
+
+
 def _providers():
-    """(name, model, base_url, key, api) for each chain model that is configured."""
+    """(name, model, base_url, key, api) for each chain model that is configured: from the environment
+    (LLM_<NAME>_API_KEY) first, else from pi's config."""
     legacy = _read(_MODELS_FILE).get("providers", {})
     store, auth = _read(_STORE_FILE), _read(_AUTH_FILE)
     out = []
     for name, model in _CHAIN:
+        if env := _from_env(name, model):
+            out.append(env)
+            continue
         for pname in _ALIASES.get(name, (name,)):
             p = legacy.get(pname, {})
             if p.get("baseUrl") and p.get("apiKey") and (legacy_key := _secret(p["apiKey"])):
@@ -84,7 +109,7 @@ def model_limits(name: str, model: str) -> tuple[int, int] | None:
         m = next((m for m in store.get(pname, {}).get("models", []) if m.get("id") == model), None)
         if m and m.get("contextWindow"):
             return int(m["contextWindow"]), int(m.get("maxTokens") or 8192)
-    return None
+    return _KNOWN_LIMITS.get(model)
 
 
 def llm_available() -> bool:

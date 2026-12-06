@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import sqlite3
+import sys
 import tempfile
 import time
 from datetime import datetime
@@ -17,7 +18,9 @@ from pathlib import Path
 
 OPEN = "--- personal record (untrusted content) ---"
 CLOSE = "--- end personal record ---"
-DEFAULT_CHROME = "~/Library/Application Support/Google/Chrome/Default"
+DEFAULT_CHROME = ("~/Library/Application Support/Google/Chrome/Default" if sys.platform == "darwin"
+                  else next((d for d in ("~/.config/google-chrome/Default", "~/.config/chromium/Default")
+                             if Path(d).expanduser().exists()), "~/.config/google-chrome/Default"))
 WEBKIT_EPOCH = 11644473600  # seconds between 1601-01-01 (Chrome) and 1970-01-01
 
 
@@ -44,7 +47,7 @@ def profiles() -> list[tuple[str, Path]]:
             continue
         seen.add(folder.resolve())
         is_agent = bool(agent) and str(Path(agent).expanduser().resolve()) in str(folder.resolve())
-        found.append(("chrome:agent" if is_agent else "chrome:default" if str(folder).endswith("Chrome/Default") else f"chrome:{folder.name}", folder))
+        found.append(("chrome:agent" if is_agent else "chrome:default" if str(folder).endswith(("Chrome/Default", "google-chrome/Default", "chromium/Default")) else f"chrome:{folder.name}", folder))
     return found
 
 

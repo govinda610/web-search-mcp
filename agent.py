@@ -200,6 +200,8 @@ class MCPClient:
             self.n += 1
             body["id"] = self.n
         headers = {"Accept": "application/json, text/event-stream"}
+        if os.environ.get("MCP_AUTH_TOKEN"):  # a server behind a token (see httpauth.py)
+            headers["Authorization"] = f"Bearer {os.environ['MCP_AUTH_TOKEN']}"
         if self.session:
             headers["mcp-session-id"] = self.session
         r = await self.http.post(self.url, json=body, headers=headers)
@@ -261,6 +263,9 @@ class WsBash:
         return out.decode(errors="replace"), proc.returncode != 0
 
 
+_MACHINE = "Mac" if sys.platform == "darwin" else "Linux server"
+
+
 class Shell:
     """The `bash` tool: a real shell (bash -c) in the run's work folder, with ws on PATH. The agent can write and
     run scripts, loop over many items and look at what it saved. Keys and passwords from .env are left out of its
@@ -268,7 +273,7 @@ class Shell:
     is stopped, ends with its whole process group."""
     SCHEMA: ClassVar[dict] = {"type": "function", "function": {
         "name": "bash", "description": (
-            "Run a bash command on the user's Mac (zsh-like bash; python3, curl, ls, etc.). `ws` is the web toolbox "
+            f"Run a bash command on the user's {_MACHINE} (python3, curl, ls, etc.). `ws` is the web toolbox "
             "(ws help). Several commands, pipes, loops and scripts are fine."),
         "parameters": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}}}
     SECRET = re.compile(r"KEY|TOKEN|SECRET|PASS|COOKIE|AUTH|SESSION|CREDENTIAL|_HASH|PRIVATE", re.IGNORECASE)
@@ -344,10 +349,10 @@ SYSTEM = {
             'call("knowledge_search", {"query": ...}) for code errors, docs, Wikipedia and forums, '
             'call("paper_search", {"query": ...}). Use find for anything else (prices, reviews, jobs, live data, '
             "social posts, transcripts, the user's own mail and chats). A bash tool runs commands on the user's "
-            "Mac (python3, curl, ls ~/Downloads/books, scripts and loops) for whatever the web tools don't cover. "
+            f"{_MACHINE} (python3, curl, ls ~/Downloads/books, scripts and loops) for whatever the web tools don't cover. "
             + JOB + ROUTES.format(media="media_search", news="news_search", papers="paper_search", web="web_search")
             + QUERIES + SAVE.format(download='call("download", {"target": MD5_OR_MAGNET_OR_URL})') + ANSWER),
-    "bash-ws": ("You work in a bash shell on the user's Mac, in a scratch folder. `ws` is your web toolbox (ws help "
+    "bash-ws": (f"You work in a bash shell on the user's {_MACHINE}, in a scratch folder. `ws` is your web toolbox (ws help "
                 "lists its commands; ws TOOL_NAME '{json}' runs any tool). You can also write and run code (python3, "
                 "curl, loops), check what was saved (ls ~/Downloads/books ~/Downloads/media) and do many items in one "
                 "command, e.g. a loop of ws download calls. " + JOB

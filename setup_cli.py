@@ -6,6 +6,8 @@
   uv run setup_cli.py set-key ENV_NAME   prompts without echo, writes .env (chmod 600); never prints it
   uv run setup_cli.py test <source>      fresh check of one source
   uv run setup_cli.py open-chrome <site> open that site's login page in the agent Chrome
+  uv run setup_cli.py export-cookies F   the agent Chrome's logins into F; import-cookies F loads them on a server
+  uv run setup_cli.py export-env F       a .env for a Linux server (LLM keys resolved, auth token added)
 Set WSM_ENV_FILE to use another env file (tests)."""
 import argparse
 import asyncio
@@ -120,6 +122,18 @@ async def run(args) -> int:
         return 0 if rec["status"] == "ready" else 1
     elif args.cmd == "set-key":
         prompt_key(args.name)
+    elif args.cmd in ("export-cookies", "import-cookies", "export-env"):
+        from pathlib import Path
+
+        import migrate
+        target = Path(args.file).expanduser()
+        if args.cmd == "export-cookies":
+            print(f"  {await migrate.export_cookies(target)} cookies written to {target} (0600; copy with scp, never git)")
+        elif args.cmd == "import-cookies":
+            print(f"  {await migrate.import_cookies(target)} cookies loaded into the agent Chrome")
+        else:
+            out = migrate.export_env(accounts.env_file(), target)
+            print(f"  {len(out['written'])} settings written to {out['file']} (0600): " + ", ".join(out["written"]))
     return 0
 
 
@@ -137,6 +151,10 @@ def main() -> int:
     sub.add_parser("set-key").add_argument("name", metavar="ENV_NAME")
     sub.add_parser("open-chrome").add_argument("site")
     sub.add_parser("telegram-login", help="log in to Telegram (phone, code, 2FA) in this terminal; read-only use")
+    sub.add_parser("export-cookies", help="the agent Chrome's cookies into FILE (0600), for a server").add_argument("file")
+    sub.add_parser("import-cookies", help="cookies from export-cookies into this machine's agent Chrome").add_argument("file")
+    sub.add_parser("export-env", help="a .env for a Linux server into FILE (0600): LLM keys resolved, auth token added"
+                   ).add_argument("file")
     args = p.parse_args()
     if args.cmd == "telegram-login":  # runs its own event loop, so it must not be inside run()
         import personal_chat
