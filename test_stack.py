@@ -2152,6 +2152,10 @@ async def telegram_files_tests():
         def __init__(self, i, username, bot):
             self.id, self.username, self.bot = i, username, bot
 
+    class Dialog:
+        def __init__(self, name, ent):
+            self.name, self.entity = name, ent
+
     class Client:
         def __init__(self):
             self.msgs, self.n = [], 100
@@ -2169,8 +2173,13 @@ async def telegram_files_tests():
 
         async def send_message(self, ent, text):
             m = self.add(text, out=True)
-            self.add(f"Results for {text}:", buttons=[[Btn("Dune EPUB", self), Btn("Site", self, "https://x.example")]])
+            long_line = "\n".join(f"Book {i}: Title {i} /book_{i:04d} " + ("x" * 120) for i in range(1, 7))
+            self.add(f"Results for {text}:\n{long_line}", buttons=[[Btn("Dune EPUB", self), Btn("Site", self, "https://x.example")]])
             return m
+
+        async def iter_dialogs(self, limit=200):
+            for name, ent in [("Book Bot", self.ents["@BookBot"]), ("Friend", self.ents["@friend"])]:
+                yield Dialog(name, ent)
 
         async def iter_messages(self, ent, min_id=0, limit=20, **k):
             for m in sorted(self.msgs, key=lambda m: -m.id):
@@ -2193,9 +2202,12 @@ async def telegram_files_tests():
     pc.LOGIN_MARK.write_text("1")
     pc._new_client, pc._lock_session_files = (lambda: fake), (lambda: None)
     try:
+        bots_out = await tf.bots()
+        ok("telegram: bots() lists bots and skips people", "@BookBot · Book Bot" in bots_out and "@friend" not in bots_out, bots_out)
         person = await outcome(tf.ask("@friend", "hi"))
         ok("telegram: never messages a person", "not a bot" in str(person) and not fake.msgs, str(person)[:80])
         reply = await tf.ask("@BookBot", "dune", wait=5)
+        ok("telegram: bot reply keeps newlines and >500 chars", "\nBook 5:" in reply and "/book_0005" in reply, str(len(reply)))
         ok("telegram: a bot's reply shows numbered buttons", "(0) Dune EPUB" in reply and "(1) Site ->" in reply, reply[-120:])
         got = await tf.click("@BookBot", 102, "0")
         ok("telegram: a button press returns the file and its target", 'tg:@BookBot/103' in got, got[-120:])

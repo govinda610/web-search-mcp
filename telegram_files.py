@@ -1,6 +1,7 @@
 """Get files from Telegram: book bots and file channels, with the user's own Telegram login (personal_chat.py's
 Telethon session).
 
+- bots(): list Telegram bots in the user's chats (e.g. a personal Z-Library bot).
 - ask(bot, text): send a message to a BOT and return its replies (text, numbered buttons, attached files).
 - click(bot, message_id, button): press one of a bot reply's buttons and return what the bot answers.
 - find(query): search the user's chats and channels for messages that carry a file.
@@ -22,6 +23,7 @@ from store import STATE
 SENT_LOG = STATE / "telegram-sent.jsonl"
 REPLY_WAIT = 25  # seconds to wait for a bot's reply
 MAX_FILE_BYTES = 2 * 1024**3
+BOT_TEXT_CAP = 2000
 
 
 class NotABot(ValueError):
@@ -78,11 +80,19 @@ def _file_line(m) -> str:
     return f"file: {f.name or (f.mime_type or 'file')} · {size}"
 
 
+def _clean_bot(text: str) -> str:
+    """Keep line breaks in bot menus and search lists while stripping control chars and capping length."""
+    cleaned = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]+", " ", text or "")
+    cleaned = re.sub(r"[ \t]+", " ", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip()[:BOT_TEXT_CAP]
+
+
 def _show(m, chat_ref: str) -> str:
     """One message as the agent sees it: id, text, numbered buttons, its file and how to save it."""
     lines = [f"[message {m.id}] {m.date.astimezone():%Y-%m-%d %H:%M}"]
     if m.message:
-        lines.append(pc._clean(m.message)[:1500])
+        lines.append(_clean_bot(m.message))
     n = 0
     for row in m.buttons or []:
         labels = []
@@ -167,6 +177,19 @@ async def click(bot: str, message_id: int, button: str) -> str:
         return note
     ref = _ref(entity)
     return pc.wrap("telegram", "\n\n".join(_show(m, ref) for m in replies) or "(the bot did not answer the press)")
+
+
+async def bots() -> str:
+    """List Telegram bot accounts in the user's chats, so the agent can discover a personal book bot."""
+    async def work(client):
+        found = []
+        async for d in client.iter_dialogs(limit=200):
+            if getattr(d.entity, "bot", False):
+                found.append(f"{_ref(d.entity)} · {pc._clean(d.name or '?')}")
+        return found
+
+    rows = await _session(work)
+    return pc.wrap("telegram", "\n".join(rows) or "(no bots in your Telegram chats)")
 
 
 async def find(query: str, limit: int = 20) -> str:
