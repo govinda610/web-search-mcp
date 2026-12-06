@@ -60,6 +60,7 @@ RETENTION_DAYS = 90  # alerts older than this are deleted on each tick
 HEALTH_INTERVAL = 600  # seconds between service checks
 START_DELAY = 120  # seconds before the first service check
 PROBE_TIMEOUT = 8  # seconds per service probe
+SEARCH_PROBE_TIMEOUT = 15  # a test search: SearXNG waits up to 10 s for its slowest engine
 DOCKER_START_WAIT = 120  # seconds `open -ga Docker` gets before we report Docker as still down
 CONTAINER_WAIT = 60  # seconds SearXNG then gets to answer before its own probe runs
 LATEST = "alerts://latest"
@@ -468,16 +469,21 @@ async def _probe(name: str) -> str | None:
         base = os.environ.get("SEARXNG_URL", "").rstrip("/")
         if not base:
             return None
+        # Up or down is SearXNG's own /healthz. A real search waits up to max_request_timeout (10 s) for the
+        # slowest outside engine, so timing one against PROBE_TIMEOUT reported "down" every time DuckDuckGo
+        # or Brave was slow; the search now only describes how the engines are doing.
         async with httpx.AsyncClient(timeout=PROBE_TIMEOUT, headers={"User-Agent": _UA}) as c:
-            r = await c.get(f"{base}/search", params={"q": "test", "format": "json"})
-        if r.status_code >= 500:
-            raise RuntimeError(f"HTTP {r.status_code}")
-        data = r.json()
+            alive = await c.get(f"{base}/healthz")
+        if alive.status_code != 200:
+            raise RuntimeError(f"healthz HTTP {alive.status_code}")
+        try:
+            async with httpx.AsyncClient(timeout=SEARCH_PROBE_TIMEOUT, headers={"User-Agent": _UA}) as c:
+                data = (await c.get(f"{base}/search", params={"q": "test", "format": "json"})).json()
+        except Exception as e:  # noqa: BLE001 - running, the engines are just slow or refusing
+            return f"running; a test search did not finish ({type(e).__name__})"
         down = [e[0] for e in data.get("unresponsive_engines", [])]
-        if not data.get("results"):
-            raise RuntimeError("answers, but every engine is unresponsive: " + ", ".join(down))
-        return (f"HTTP {r.status_code}, {len(data['results'])} results"
-                + (f"; engines suspended: {', '.join(down[:6])}" if down else ""))
+        return (f"running, {len(data.get('results', []))} results"
+                + (f"; engines not answering: {', '.join(down[:6])}" if down else ""))
     if name == "tor":
         if os.environ.get("TOR_PROXY") == "":  # set to empty: Tor is off on purpose
             return None
@@ -556,7 +562,7 @@ async def _transition(name: str, ok: bool, detail: str) -> str:
 async def _checked(name: str) -> tuple[bool, str] | None:
     """(ok, detail) for one service, or None when this machine doesn't use it."""
     try:
-        detail = await asyncio.wait_for(_probe(name), PROBE_TIMEOUT + 2)
+        detail = await asyncio.wait_for(_probe(name), PROBE_TIMEOUT + SEARCH_PROBE_TIMEOUT + 2)
     except Exception as e:  # noqa: BLE001 - any failure is the probe's answer
         return False, (str(e).strip() or type(e).__name__)[:200]
     return (True, detail) if detail is not None else None

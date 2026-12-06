@@ -31,6 +31,7 @@ DEFAULTS = {
     "max_steps": 8, "obs_cap": 6000, "context_tokens": 8192, "max_tokens": 1024, "temperature": 0.3,
     "extra_body": None, "llm_timeout": 180, "runs_dir": "state/agent-runs",
 }
+MAX_STEPS_LIMIT = 500  # the most steps a run may be given; long runs compact old results to stay in context
 # base_url, api, extra_body per preset; llama.cpp / Qwen templates think unless told not to
 _NO_THINK = {"chat_template_kwargs": {"enable_thinking": False}}
 PRESETS = {
@@ -604,7 +605,7 @@ def panel_overrides(body: dict) -> dict:
     """The few settings the panel may send; types are checked, anything else is ignored."""
     out = {k: str(body[k]).strip() for k in PANEL_KEYS if k != "max_steps" and body.get(k)}
     if str(body.get("max_steps", "")).isdigit():
-        out["max_steps"] = min(int(body["max_steps"]), 20)
+        out["max_steps"] = max(1, min(int(body["max_steps"]), MAX_STEPS_LIMIT))
     if out.get("mode") not in (None, "mcp", "bash-ws") or out.get("api") not in (None, "openai", "anthropic"):
         raise ValueError("unknown mode or api")
     return out
