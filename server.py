@@ -1784,9 +1784,13 @@ if __name__ == "__main__":
     if os.environ.get("MCP_TRANSPORT", "stdio") == "http":
         import uvicorn
         host = os.environ.get("MCP_HOST", "127.0.0.1")
-        app = mcp.streamable_http_app(host=host, json_response=True)  # /mcp, plus the search page routes
+        # An idle MCP session is kept MCP_SESSION_IDLE_HOURS (72). The SDK's default, 30 minutes, ended sessions of
+        # clients left open (Claude Code over lunch), and the next call got "Session not found": Claude Code
+        # doesn't reconnect, so the tools looked down. ws and the Agent close theirs when done.
+        idle = float(os.environ.get("MCP_SESSION_IDLE_HOURS", "72")) * 3600
+        app = mcp.streamable_http_app(host=host, json_response=True, session_idle_timeout=idle)  # /mcp + the page
         app.router.routes.append(small.streamable_http_app(streamable_http_path="/mcp/small", host=host,
-                                                           json_response=True).routes[0])
+                                                           json_response=True, session_idle_timeout=idle).routes[0])
 
         @contextlib.asynccontextmanager
         async def _both_session_managers(application):

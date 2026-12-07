@@ -73,6 +73,17 @@ def post(body: dict, session: str = "") -> tuple[dict | None, str]:
         return (json.loads(raw) if raw.strip() else None), response.headers.get("mcp-session-id", session)
 
 
+def end_session(session: str) -> None:
+    """Close this command's MCP session (DELETE), so the server isn't left holding one per ws call."""
+    if not session:
+        return
+    headers = {"mcp-session-id": session, **({"Authorization": f"Bearer {TOKEN}"} if TOKEN else {})}
+    try:
+        urllib.request.urlopen(urllib.request.Request(MCP_URL, headers=headers, method="DELETE"), timeout=5).close()
+    except OSError:
+        pass  # already gone; the server's idle timeout ends it anyway
+
+
 def call_tool(name: str, arguments: dict) -> tuple[str, bool]:
     """MCP handshake (initialize, initialized), then tools/call. Returns (text, is_error)."""
     try:
@@ -83,6 +94,7 @@ def call_tool(name: str, arguments: dict) -> tuple[str, bool]:
                          "params": {"name": name, "arguments": arguments}}, session)
     except OSError as error:
         die(f"cannot reach the search server at {MCP_URL}: {error}")
+    end_session(session)
     if "error" in reply:
         return reply["error"].get("message", str(reply["error"])), True
     result = reply["result"]

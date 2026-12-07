@@ -194,6 +194,16 @@ class MCPClient:
         self.url, self.session, self.n = url, "", 0
         self.http = httpx.AsyncClient(timeout=300)
 
+    async def close(self) -> None:
+        """End the MCP session (DELETE) and the HTTP client."""
+        if self.session:
+            headers = {"mcp-session-id": self.session}
+            if os.environ.get("MCP_AUTH_TOKEN"):
+                headers["Authorization"] = f"Bearer {os.environ['MCP_AUTH_TOKEN']}"
+            with contextlib.suppress(Exception):
+                await self.http.delete(self.url, headers=headers, timeout=5)
+        await self.http.aclose()
+
     async def rpc(self, method: str, params: dict | None = None, notify: bool = False):
         body = {"jsonrpc": "2.0", "method": method, "params": params or {}}
         if not notify:
@@ -706,8 +716,9 @@ async def run(question: str, cfg: dict, stop: asyncio.Event | None = None, paren
         log.write(json.dumps({"type": "messages", "messages": messages, "tools": names}) + "\n")
         log.write(json.dumps(done_ev) + "\n")
         log.close()
-        if getattr(tools, "http", None):
-            await tools.http.aclose()
+        client = tools.mcp if isinstance(tools, Tools) else tools
+        if isinstance(client, MCPClient):
+            await client.close()
     yield done_ev
 
 
