@@ -24,10 +24,28 @@ def _private(path: Path, text: str) -> None:
         f.write(text)
 
 
-async def export_cookies(path: Path) -> int:
-    """Every cookie of the agent Chrome's profile into path (JSON). Returns how many."""
+def site_match(domain: str, sites: list[str]) -> bool:
+    """Whether a cookie's domain belongs to one of sites ("github.com" matches .github.com and gist.github.com;
+    "z-library" with no dot matches z-library.sk, z-library.ec and every other mirror)."""
+    d = domain.lstrip(".").lower()
+    for s in sites:
+        s = s.strip().lower().lstrip(".")
+        if not s:
+            continue
+        if "." in s and (d == s or d.endswith("." + s)):
+            return True
+        if "." not in s and s in d.split("."):
+            return True
+    return False
+
+
+async def export_cookies(path: Path, sites: list[str] | None = None) -> int:
+    """The agent Chrome's cookies into path (JSON): every site, or only `sites` (an allowlist, so a server never
+    gets logins it doesn't need: your Google account, cloud consoles, shops with saved cards). Returns how many."""
     async with chrome.browser() as b:
         cookies = await b.contexts[0].cookies()
+    if sites:
+        cookies = [c for c in cookies if site_match(c.get("domain", ""), sites)]
     _private(path, json.dumps(cookies, indent=1))
     return len(cookies)
 
