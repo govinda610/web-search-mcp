@@ -54,7 +54,10 @@ if [ -n "$TUNNEL" ]; then
   say "SSH tunnel to SearXNG on $TUNNEL (127.0.0.1:$TPORT here)"
   as mkdir -p "$DIR/.ssh" && sudo chmod 700 "$DIR/.ssh"
   as test -f "$DIR/.ssh/searxng_tunnel" || as ssh-keygen -q -t ed25519 -N "" -C "searxng-tunnel@$(hostname)" -f "$DIR/.ssh/searxng_tunnel"
-  as sh -c "ssh-keyscan -q '${TUNNEL#*@}' > '$DIR/.ssh/known_hosts' 2>/dev/null" || true
+  if ! as test -s "$DIR/.ssh/known_hosts"; then  # check these fingerprints against a copy you already trust
+    as sh -c "ssh-keyscan -T 10 '${TUNNEL#*@}' 2>/dev/null > '$DIR/.ssh/known_hosts'" || true
+    as ssh-keygen -l -f "$DIR/.ssh/known_hosts" || echo "could not reach ${TUNNEL#*@} to read its host key"
+  fi
   echo "On $TUNNEL, allow only this forward (authorized_keys of ${TUNNEL%@*}):"
   echo "  restrict,port-forwarding,permitopen=\"127.0.0.1:8080\" $(as cat "$DIR/.ssh/searxng_tunnel.pub")"
   units="wsm-searxng-tunnel.service $units"

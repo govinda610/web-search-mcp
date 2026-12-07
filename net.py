@@ -109,8 +109,11 @@ async def _hops(s, url, method, json_body, form, cookies, headers, impersonate, 
         hdrs = dict(headers or {})
         if jar and jar[1] and "User-Agent" not in hdrs:
             hdrs["User-Agent"] = jar[1]  # a replayed cf_clearance only works with the UA that earned it
-        kw = {"cookies": sent, "headers": hdrs, "impersonate": impersonate, "proxy": proxy, "timeout": timeout,
-              "allow_redirects": False}
+        honest = fetch.wants_plain_ua(url)  # Wikimedia wants a client name, not a browser impersonation
+        if honest:
+            hdrs.setdefault("User-Agent", fetch.PLAIN_UA)
+        kw = {"cookies": sent, "headers": hdrs, "impersonate": None if honest else impersonate, "proxy": proxy,
+              "timeout": timeout, "allow_redirects": False}
         if save_to and method == "GET":
             r = await _stream_to_file(s, url, save_to, **kw)
         else:
