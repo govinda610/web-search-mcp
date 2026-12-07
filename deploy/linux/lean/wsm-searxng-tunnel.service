@@ -1,0 +1,15 @@
+[Unit]
+Description=web-search-mcp: SSH tunnel to a remote SearXNG (127.0.0.1:__TUNNEL_PORT__ -> __TUNNEL_TARGET__ 127.0.0.1:8080)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=__USER__
+ExecStart=/usr/bin/ssh -N -i __DIR__/.ssh/searxng_tunnel -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes \
+  -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=yes \
+  -o UserKnownHostsFile=__DIR__/.ssh/known_hosts -L 127.0.0.1:__TUNNEL_PORT__:127.0.0.1:8080 __TUNNEL_TARGET__
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

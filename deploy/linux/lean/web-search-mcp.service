@@ -1,0 +1,38 @@
+[Unit]
+Description=web-search-mcp (lean): MCP server and search page on 127.0.0.1:__PORT__
+After=network-online.target wsm-searxng-tunnel.service
+Wants=network-online.target
+
+[Service]
+User=__USER__
+WorkingDirectory=__DIR__/app
+Environment=MCP_TRANSPORT=http
+Environment=MCP_PORT=__PORT__
+Environment=HOME=__DIR__
+Environment=LOG_FILE=__DIR__/server.log
+Environment=PATH=__DIR__/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=__DIR__/app/.venv/bin/python server.py
+StandardOutput=append:__DIR__/server.log
+StandardError=append:__DIR__/server.log
+Restart=always
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=15
+# A small shared server: a soft cap (reclaim and swap past it) and a hard one well above
+MemoryHigh=__MEMHIGH__
+MemoryMax=__MEMMAX__
+CPUQuota=150%
+# Sandbox. The Agent tab's shell runs in here too: no sudo, no writes outside __DIR__, /home hidden
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=__DIR__
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

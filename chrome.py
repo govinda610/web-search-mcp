@@ -55,7 +55,9 @@ async def ensure_running() -> str:
     the Google Chrome app; Linux: Chrome or Chromium, in a window on a virtual display when there is no screen)."""
     url = endpoint()
     if not url:
-        raise RuntimeError("CHROME_CDP_URL not set")
+        raise RuntimeError("No agent Chrome on this server (CHROME_CDP_URL is not set). The browser tool, logged-in "
+                           "sites and Z-Library downloads need the machine that runs the logged-in Chrome: use its "
+                           "web-search MCP (on the Mac: http://127.0.0.1:8765/mcp).")
     if await _up(url):
         return url
     profile = os.environ.get("CHROME_PROFILE_DIR")
