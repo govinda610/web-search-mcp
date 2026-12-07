@@ -778,6 +778,9 @@ def _upload_path(path: str) -> Path:
     rel = p.relative_to(home) if p.is_relative_to(home) else None
     if rel is None or any(part.startswith(".") for part in rel.parts) or rel.parts[:1] == ("Library",):
         raise BrowserError("refused: uploads only from your home folder, not hidden folders or ~/Library.")
+    app = Path(__file__).resolve().parent  # this server's code, .env and state/ (logins, cookies, sessions)
+    if p.is_relative_to(app):
+        raise BrowserError("refused: files of the web-search server itself (its logins and keys) are never uploaded.")
     if not p.is_file():
         raise BrowserError(f"no such file: {p}")
     return p
