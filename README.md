@@ -250,7 +250,9 @@ whose domains changed.
 ## Setup
 
 On a Mac, as below. On a Linux server (Ubuntu/Debian, x86_64 or arm64) one script does all of it, and
-`deploy/linux/README.md` covers moving logins and keys over, HTTPS and the access token.
+`deploy/linux/README.md` covers moving logins and keys over, HTTPS and the access token. On a small shared
+server (1-2 GB), `deploy/linux/install-lean.sh` installs it without browsers. Use it alongside a Mac or Linux machine that keeps
+the logged-in Chrome, browser tools and downloads ("Small servers" in that file).
 
 ```bash
 uv sync                                   # creates .venv, installs deps

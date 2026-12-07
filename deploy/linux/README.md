@@ -76,7 +76,7 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_buffering off;                        # MCP streams
-        proxy_read_timeout 900s;                    # long tools (deep_research, downloads)
+        proxy_read_timeout 1h;                      # long tools (deep_research, agent runs)
     }
 }
 ```
@@ -120,6 +120,48 @@ fetch waiting on an "I'm not a robot" box.
 | `CHROME_HEADLESS` | `auto` (window on a virtual display) | `1` forces headless (sites spot it more often) |
 | `VIRTUAL_DISPLAY` | `:99` | the display the server starts when there is none |
 | `OCR_ENGINE`, `OCR_LANGS` | `tesseract`, `eng+hin` | Tesseract languages (`apt install tesseract-ocr-<lang>`) |
+
+## Small servers (1-2 GB, shared with other sites)
+
+`install-lean.sh` sets up a server without browsers or SearXNG, for a box that already runs other things. You get
+search, fetching through curl_cffi and the paid stages (Firecrawl, Jina, Exa), news, papers, knowledge,
+live data, social and forum sources that need no login, OCR (Tesseract), alerts and the Agent tab. The `browser` tool,
+logged-in sites, Z-Library and downloads stay on the machine with the agent Chrome. On a lean server they fail
+with a message that says so.
+
+```bash
+# on the server, as a user with sudo; the repo is cloned into DIR/app
+curl -fsSLO https://raw.githubusercontent.com/govinda610/web-search-mcp/master/deploy/linux/install-lean.sh
+bash install-lean.sh [--user websearch] [--dir /srv/web-search-mcp] [--port 8765] \
+                     [--searxng-tunnel sxtunnel@SEARXNG_HOST [--tunnel-port 8888]]
+```
+
+- **User and sandbox:** a system user without a login shell or sudo runs the service. The one exception is a
+  sudo rule for `systemctl restart web-search-mcp`. systemd confines the service: it can't write outside DIR,
+  `/home` is hidden, it can't gain privileges, and memory is capped (`MEMHIGH`=600M soft, `MEMMAX`=900M hard).
+  The Agent tab's shell runs inside that sandbox too.
+- **SearXNG elsewhere:** `--searxng-tunnel` creates an SSH key and a `wsm-searxng-tunnel` unit that forwards
+  127.0.0.1:8888 to the remote SearXNG's 127.0.0.1:8080, so SearXNG never listens publicly. On the SearXNG
+  host, add the printed line to `authorized_keys` of a user with no shell. The key can then open that single
+  forward and nothing else (`restrict,port-forwarding,permitopen="127.0.0.1:8080"`). Check the host key
+  fingerprints it prints against a copy you trust. SearXNG needs `json` in `search.formats`.
+- **`.env`:** write it on the Mac with only the keys the server needs, copy it with scp to `DIR/app/.env`
+  (mode 600, owned by the service user), then start the service. Settings for a small server:
+
+| Variable | Lean value | |
+|---|---|---|
+| `SEARXNG_URL` | `http://127.0.0.1:8888` | the tunnel |
+| `MCP_AUTH_TOKEN`, `PUBLIC_URL` | a long random token; `https://search.example.org` | the server refuses to start with `PUBLIC_URL` set but no token |
+| `DOWNLOADS` | `0` | files would land on the server |
+| `MCP_PERSONAL` | `0` | your accounts stay on your machine |
+| `FETCH_VISIBLE_BROWSER`, `SOLVER`, `TOR_PROXY` | `0`, `0`, empty | no browsers, no Tor |
+| `TOOLSEARCH_EMBED` | `0` | tool search with BM25 only (saves 67 MB) |
+| `RERANK` / `RERANK_IDLE_SECONDS` | `1` / `120` | the reranker worker (~250 MB) exits sooner; `RERANK=0` drops it |
+| `UPDATE_CAPABILITY` | `0` | the daily update skips the full capability run |
+
+Then add an nginx vhost of its own with a certbot certificate, as in step 3. Measured on a 1 GB Lightsail box
+(x86_64, Ubuntu 22.04): the server uses about 100 MB idle and peaks near 400 MB while the reranker is loaded.
+The install takes 0.9 GB of disk.
 
 ## Checking Linux parity after a change
 
