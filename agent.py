@@ -716,8 +716,8 @@ async def run(question: str, cfg: dict, stop: asyncio.Event | None = None, paren
         log.write(json.dumps({"type": "messages", "messages": messages, "tools": names}) + "\n")
         log.write(json.dumps(done_ev) + "\n")
         log.close()
-        client = tools.mcp if isinstance(tools, Tools) else tools
-        if isinstance(client, MCPClient):
+        client = getattr(tools, "mcp", tools)  # Tools wraps the MCP client beside the shell
+        if callable(getattr(client, "close", None)):
             await client.close()
     yield done_ev
 
