@@ -223,6 +223,14 @@ def _cap(timeout: int, deadline: float | None) -> int:
 
 # without a browser fingerprint curl_cffi sends no User-Agent at all, which archive.org answers with 400
 PLAIN_UA = "web-search-mcp/1.0 (+https://github.com/govinda610/web-search-mcp)"
+# Wikimedia's User-Agent policy: scripts say who they are. From cloud addresses it answers a browser
+# impersonation with 429, and an honest client name with the page.
+_POLITE_HOSTS = re.compile(r"(^|\.)(wikipedia|wikimedia|wiktionary|wikidata|wikivoyage|wikiquote|wikisource|"
+                           r"wikibooks|wikinews|wikiversity|mediawiki)\.org$")
+
+
+def wants_plain_ua(url: str) -> bool:
+    return bool(_POLITE_HOSTS.search(urlparse(url).hostname or ""))
 MAX_BODY_BYTES = 8_000_000  # same cap as get_checked
 
 
@@ -233,7 +241,8 @@ async def _curl_cffi(url: str, timeout: int, proxy: str | None = None, deadline:
     solved = False
     for _ in range(MAX_REDIRECTS + 1):
         await check_url(url)
-        kwargs = {"impersonate": impersonate} if impersonate else {"headers": {"User-Agent": PLAIN_UA}}
+        kwargs = ({"impersonate": impersonate} if impersonate and not wants_plain_ua(url)
+                  else {"headers": {"User-Agent": PLAIN_UA}})
         jar = solver.entry(url) if not proxy else None  # a replayed challenge cookie must match the browser's UA
         if jar:
             cookies, ua = jar
@@ -277,7 +286,8 @@ async def get_checked(url: str, timeout: int = 15, max_bytes: int = 8_000_000,
     Returns (final_url, content_type, body)."""
     for _ in range(MAX_REDIRECTS + 1):
         await check_url(url)
-        kwargs = {"impersonate": impersonate} if impersonate else {"headers": {"User-Agent": PLAIN_UA}}
+        kwargs = ({"impersonate": impersonate} if impersonate and not wants_plain_ua(url)
+                  else {"headers": {"User-Agent": PLAIN_UA}})
         async with AsyncSession() as s, s.stream("GET", url, timeout=timeout,
                                                  allow_redirects=False, **kwargs) as r:
             _check_ip(r.primary_ip, urlparse(url).hostname or "")
