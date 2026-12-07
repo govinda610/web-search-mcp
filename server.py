@@ -266,6 +266,9 @@ async def _progress(ctx: Context | None, done: float, total: float | None, messa
 def _download_dir(save_dir: str) -> Path:
     """Where a download may go: inside your home folder, not a hidden folder or ~/Library, so a
     prompt-injected page can't steer a file into ~/.ssh or LaunchAgents. DOWNLOAD_ALLOW_ANY_DIR=1 lifts it."""
+    if os.environ.get("DOWNLOADS", "1") == "0":  # a server whose disk is not where the user wants files
+        raise ToolError("Downloads are off on this server (DOWNLOADS=0): files would land on the server, not on your "
+                        "devices. Download through the web-search MCP on your own machine.")
     folder = Path(save_dir).expanduser().resolve()
     if os.environ.get("DOWNLOAD_ALLOW_ANY_DIR") == "1":
         return folder
@@ -1784,6 +1787,10 @@ if __name__ == "__main__":
     if os.environ.get("MCP_TRANSPORT", "stdio") == "http":
         import uvicorn
         host = os.environ.get("MCP_HOST", "127.0.0.1")
+        exposed = host not in ("127.0.0.1", "localhost", "::1") or bool(os.environ.get("PUBLIC_URL"))
+        if exposed and not os.environ.get("MCP_AUTH_TOKEN"):  # never serve other machines without the token
+            raise SystemExit(f"refusing to start: MCP_HOST={host}" + (f", PUBLIC_URL={os.environ['PUBLIC_URL']}"
+                             if os.environ.get("PUBLIC_URL") else "") + " but MCP_AUTH_TOKEN is not set")
         # An idle MCP session is kept MCP_SESSION_IDLE_HOURS (72). The SDK's default, 30 minutes, ended sessions of
         # clients left open (Claude Code over lunch), and the next call got "Session not found": Claude Code
         # doesn't reconnect, so the tools looked down. ws and the Agent close theirs when done.

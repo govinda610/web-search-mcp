@@ -4,6 +4,7 @@
 # by hand. A changed yt-dlp restarts the server through deploy/restart.sh (LABEL / UNIT pick the service).
 set -u
 cd "$(dirname "$0")/.." || exit 1
+[ -f .env ] && UPDATE_CAPABILITY="${UPDATE_CAPABILITY:-$(sed -n 's/^UPDATE_CAPABILITY=//p' .env | tail -n 1)}"
 log() { echo "$(date '+%F %T') update: $*"; }
 
 if docker info >/dev/null 2>&1; then
@@ -31,7 +32,9 @@ fi
 # Smoke-test every tool against the live sources (imports the code on disk, no server restart). A failed
 # case becomes a health alert in the alerts queue (alerts(action="list")); the table is in
 # state/capability-latest.json. Run by hand with: uv run capability.py [--fast]
-if out=$(uv run --quiet capability.py --fast --alert 2>&1); then
+if [ "${UPDATE_CAPABILITY:-1}" = 0 ]; then
+  log "capability check skipped (UPDATE_CAPABILITY=0)"
+elif out=$(uv run --quiet capability.py --fast --alert 2>&1); then
   log "$(printf '%s\n' "$out" | tail -n 1)"
 else
   log "capability: FAILED. $(printf '%s\n' "$out" | tail -n 1)"

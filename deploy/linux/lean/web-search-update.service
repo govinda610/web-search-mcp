@@ -1,0 +1,12 @@
+[Unit]
+Description=web-search-mcp (lean): daily refresh (yt-dlp) and restart through deploy/restart.sh
+
+[Service]
+Type=oneshot
+User=__USER__
+WorkingDirectory=__DIR__/app
+Environment=HOME=__DIR__
+Environment=PATH=__DIR__/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/bin/sh deploy/update.sh
+StandardOutput=append:__DIR__/update.log
+StandardError=append:__DIR__/update.log

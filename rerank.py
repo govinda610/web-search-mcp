@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import json
 import math
+import os
 import re
 import subprocess
 import sys
@@ -20,7 +21,7 @@ from store import STATE
 _MODEL_NAME = "Xenova/ms-marco-MiniLM-L-6-v2"
 _CANDIDATE_CAP = 64  # a cross-encoder call above this many passages is slow; BM25 shortlists first
 _model = None
-_model_failed = False
+_model_failed = os.environ.get("RERANK", "1") == "0"  # RERANK=0: BM25 only, no model (very small servers)
 _IDLE_UNLOAD_SECS = 600  # drop the model after this long unused; its ONNX memory otherwise stays resident
 _LENGTH_BUCKETS = (128, 256, 512)  # every batch is padded up to one of these, so ONNX sees 3 shapes, not one per batch
 _last_used = 0.0
