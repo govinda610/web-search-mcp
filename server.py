@@ -1795,9 +1795,20 @@ if __name__ == "__main__":
         # clients left open (Claude Code over lunch), and the next call got "Session not found": Claude Code
         # doesn't reconnect, so the tools looked down. ws and the Agent close theirs when done.
         idle = float(os.environ.get("MCP_SESSION_IDLE_HOURS", "72")) * 3600
-        app = mcp.streamable_http_app(host=host, json_response=True, session_idle_timeout=idle)  # /mcp + the page
+        # DNS-rebinding protection stays on; behind a reverse proxy the public name is allowed too (else HTTP 421)
+        security = None
+        if public := urlparse(os.environ.get("PUBLIC_URL", "")).netloc:
+            from mcp.server.transport_security import TransportSecuritySettings
+            origin = urlparse(os.environ["PUBLIC_URL"])
+            security = TransportSecuritySettings(
+                allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*", public, public + ":*"],
+                allowed_origins=["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*",
+                                 f"{origin.scheme}://{public}"])
+        app = mcp.streamable_http_app(host=host, json_response=True, session_idle_timeout=idle,  # /mcp + the page
+                                      transport_security=security)
         app.router.routes.append(small.streamable_http_app(streamable_http_path="/mcp/small", host=host,
-                                                           json_response=True, session_idle_timeout=idle).routes[0])
+                                                           json_response=True, session_idle_timeout=idle,
+                                                           transport_security=security).routes[0])
 
         @contextlib.asynccontextmanager
         async def _both_session_managers(application):
