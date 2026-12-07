@@ -36,7 +36,7 @@ swap; the 12 GB Oracle A1 box is comfortable.
 ```bash
 # on the Mac, in the repo
 uv run setup_cli.py export-env /tmp/wsm/server.env        # .env for the server: LLM keys resolved, auth token added
-uv run setup_cli.py export-cookies /tmp/wsm/cookies.json  # every login in the agent Chrome (decrypted by Chrome)
+uv run setup_cli.py export-cookies /tmp/wsm/cookies.json --sites z-library,annas-archive,reddit.com  # only these logins
 scp /tmp/wsm/server.env SERVER:web-search-mcp/.env
 scp /tmp/wsm/cookies.json SERVER:/tmp/cookies.json
 scp state/browser-cookies.json SERVER:web-search-mcp/state/                         # Camoufox's solved checks
@@ -53,6 +53,10 @@ uv run setup_cli.py status                                 # what is ready, what
 Telegram gets a login of its own on the server rather than a copy of `state/telegram.session`: the same
 session used from two places at once can be revoked by Telegram (AUTH_KEY_DUPLICATED), logging the Mac out too.
 `export-env` already carries `TELEGRAM_API_ID` and `TELEGRAM_API_HASH`.
+
+Copy only the logins the server needs (`--sites`, comma-separated). The `z-library` site name, with no dot, matches every mirror. Leave out
+your Google account, cloud consoles (a server holding the console of its own cloud account can take it over),
+AI and API dashboards that can mint keys, and shops with saved cards.
 
 Why cookies and not the Chrome profile folder: Chrome on a Mac encrypts its cookies with the macOS Keychain,
 so a copied profile opens logged out everywhere. Sites that keep the login in localStorage instead of cookies
@@ -119,6 +123,9 @@ fetch waiting on an "I'm not a robot" box.
 | `CHROME_BIN` | Chrome/Chromium on PATH, else Playwright's | the agent Chrome's binary |
 | `CHROME_HEADLESS` | `auto` (window on a virtual display) | `1` forces headless (sites spot it more often) |
 | `VIRTUAL_DISPLAY` | `:99` | the display the server starts when there is none |
+| `AGENT_SHELL` | unset | `ws`: the Agent tab's shell runs only `ws` commands, whatever the panel asks (a prompt-injected page can't read files) |
+| `DOWNLOAD_TORRENTS` | `1` | `0` on a cloud server: a torrent shows the server's address to the whole swarm |
+| `BOOKS_PUSH_TARGET`, `BOOKS_PUSH_KEY`, `BOOKS_PUSH_KNOWN_HOSTS` | unset | send finished ebooks to `user@host:` (e.g. a Calibre inbox, with an `rrsync -wo` key there) and remove them here; `wsm-books-push.timer` |
 | `OCR_ENGINE`, `OCR_LANGS` | `tesseract`, `eng+hin` | Tesseract languages (`apt install tesseract-ocr-<lang>`) |
 
 ## Small servers (1-2 GB, shared with other sites)

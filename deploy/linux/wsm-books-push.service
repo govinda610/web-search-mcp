@@ -1,0 +1,13 @@
+[Unit]
+Description=web-search-mcp: send downloaded ebooks to BOOKS_PUSH_TARGET (e.g. a Calibre inbox); off unless .env sets it
+
+[Service]
+Type=oneshot
+User=__USER__
+WorkingDirectory=__DIR__
+ExecStart=/bin/sh deploy/books-push.sh
+StandardOutput=append:__HOME__/.local/state/web-search-mcp/books-push.log
+StandardError=append:__HOME__/.local/state/web-search-mcp/books-push.log
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=__HOME__ __DIR__ /tmp

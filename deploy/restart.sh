@@ -23,6 +23,11 @@ busy() {  # prints what is running and succeeds while something is. No server an
     out=$(curl -s -m 5 -H "x-requested-with: web-search-ui" "$URL") || return 1
   fi
   [ -n "$out" ] || return 1
+  case "$out" in unauthorized*)  # the running server has another token: .env was changed (rotated) since it started
+    echo "the running server rejects the MCP_AUTH_TOKEN in .env (changed since it started?), so it can't be asked"
+    echo "whether it is busy. Check the search page, then: deploy/restart.sh --now"
+    exit 3 ;;
+  esac
   python3 - "$out" <<'PY'
 import json, sys
 try:

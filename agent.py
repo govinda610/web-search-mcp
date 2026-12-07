@@ -55,6 +55,8 @@ def load_config(path: str | None = None, **overrides) -> dict:
         import yaml  # a transitive dependency (uvicorn/mcp); only needed when a yaml file exists
         cfg.update(yaml.safe_load(file.read_text()) or {})
     cfg.update({k: v for k, v in overrides.items() if v not in (None, "")})
+    if os.environ.get("AGENT_SHELL") in ("ws", "full"):  # a server's .env: AGENT_SHELL=ws, and no panel can undo it
+        cfg["shell"] = os.environ["AGENT_SHELL"]
     for k, v in PRESETS.get(cfg["provider"], {}).items():
         if cfg.get(k) in (None, ""):
             cfg[k] = v
