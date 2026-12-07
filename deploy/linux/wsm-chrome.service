@@ -12,6 +12,18 @@ ExecStart=/bin/sh -c 'exec __DIR__/.venv/bin/python chrome.py >> state/chrome.lo
 Restart=always
 RestartSec=5
 MemoryMax=2G
+# Sandbox: no writes outside the app's folders, other users' homes hidden, no privilege gain. Namespaces and
+# writable+executable memory stay allowed (the browser sandbox and V8's JIT need them).
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=__HOME__ __DIR__ /tmp
+ProtectHome=tmpfs
+BindPaths=__HOME__
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
 
 [Install]
 WantedBy=multi-user.target

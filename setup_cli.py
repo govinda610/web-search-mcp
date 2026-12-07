@@ -128,7 +128,10 @@ async def run(args) -> int:
         import migrate
         target = Path(args.file).expanduser()
         if args.cmd == "export-cookies":
-            print(f"  {await migrate.export_cookies(target)} cookies written to {target} (0600; copy with scp, never git)")
+            sites = [s for s in (args.sites or "").split(",") if s.strip()] or None
+            n = await migrate.export_cookies(target, sites)
+            print(f"  {n} cookies{' of ' + str(len(sites)) + ' sites' if sites else ' (every site)'} written to {target}"
+                  " (0600; copy with scp, never git)")
         elif args.cmd == "import-cookies":
             print(f"  {await migrate.import_cookies(target)} cookies loaded into the agent Chrome")
         else:
@@ -151,7 +154,10 @@ def main() -> int:
     sub.add_parser("set-key").add_argument("name", metavar="ENV_NAME")
     sub.add_parser("open-chrome").add_argument("site")
     sub.add_parser("telegram-login", help="log in to Telegram (phone, code, 2FA) in this terminal; read-only use")
-    sub.add_parser("export-cookies", help="the agent Chrome's cookies into FILE (0600), for a server").add_argument("file")
+    ec = sub.add_parser("export-cookies", help="the agent Chrome's cookies into FILE (0600), for a server")
+    ec.add_argument("file")
+    ec.add_argument("--sites", help="only these sites, comma-separated (github.com,reddit.com,z-library): a server gets "
+                    "just the logins it needs")
     sub.add_parser("import-cookies", help="cookies from export-cookies into this machine's agent Chrome").add_argument("file")
     sub.add_parser("export-env", help="a .env for a Linux server into FILE (0600): LLM keys resolved, auth token added"
                    ).add_argument("file")

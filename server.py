@@ -1253,6 +1253,9 @@ async def _media_download_now(url: str, format: str = "mp4", max_height: int = 1
         await _progress(ctx, 0, None, line)
     try:
         if url.startswith("magnet:"):
+            if os.environ.get("DOWNLOAD_TORRENTS", "1") == "0":  # e.g. a cloud server: swarms log every peer's address
+                raise ToolError("Torrent downloads are off on this server (DOWNLOAD_TORRENTS=0): a torrent shows the "
+                                "server's address to everyone in the swarm. Download magnets on your own machine.")
             return await torrent.download(url, folder, on_progress)
         return await download.download(url, format, max_height, folder, playlist, subtitles, on_progress)
     except Exception as e:  # noqa: BLE001
@@ -1812,6 +1815,15 @@ if __name__ == "__main__":
 
         @contextlib.asynccontextmanager
         async def _both_session_managers(application):
+            import logging
+
+            class _NoToken(logging.Filter):  # /?token=... would otherwise sit in the access log in the clear
+                def filter(self, record):
+                    if isinstance(record.args, tuple):
+                        record.args = tuple(re.sub(r"(?i)(token=)[^&\s]+", r"\1REDACTED", a) if isinstance(a, str)
+                                            else a for a in record.args)
+                    return True
+            logging.getLogger("uvicorn.access").addFilter(_NoToken())
             async with main_lifespan(application), small.session_manager.run():
                 yield
 
