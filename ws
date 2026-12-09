@@ -168,8 +168,8 @@ BROWSE = {"open": ("browser", ["url"], "open"), "state": ("browser", [], "state"
           "back": ("browser", [], "back"), "forward": ("browser", [], "forward"), "reload": ("browser", [], "reload"),
           "tabs": ("browser", [], "tabs"), "new-tab": ("browser", ["url"], "new_tab"),
           "switch": ("browser", ["value"], "switch_tab"), "close-tab": ("browser", ["value"], "close_tab"),
-          "dialog": ("browser", ["value"], "dialog"), "network": ("browser", [], "network"),
-          "request": ("browser", ["value"], "request"), "console": ("browser", [], "console"),
+          "dialog": ("browser", ["value"], "dialog"), "network": ("browser", ["text"], "network"),
+          "request": ("browser", ["value"], "request"), "console": ("browser", ["value"], "console"),
           "eval": ("browser", ["code"], "eval"), "shot": ("browser", [], "screenshot"),
           "pdf": ("browser", [], "pdf"), "device": ("browser", ["value"], "device"),
           "solve": ("browser", [], "solve"), "login": ("browser", ["value"], "login"),
@@ -280,7 +280,8 @@ def request_for(command: str, rest: list[str]) -> tuple[str, dict]:
                 args[key] = int(v)
         if isinstance(args.get("x"), str) or isinstance(args.get("y"), str):
             args["x"], args["y"] = float(args.get("x", 0)), float(args.get("y", 0))
-        optional = ({"amount"} if action == "scroll" else {"value"} if action == "login" else set())
+        optional = {"scroll": {"amount"}, "login": {"value"}, "console": {"value"}, "network": {"text"},
+                    "close_tab": {"value"}}.get(action, set())
         if action == "scroll" and "query" in args:  # `ws browse scroll -q "phrase"` scrolls to the phrase
             args["text"] = args.pop("query")
         needed = all(n in args and args[n] != "" for n in names if n not in optional)

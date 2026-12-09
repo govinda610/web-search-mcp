@@ -19,8 +19,21 @@ def _keychain() -> bool:
 
 
 def _norm(site: str) -> str:
-    site = site.strip().lower().removeprefix("https://").removeprefix("http://").split("/")[0]
-    return site.removeprefix("www.")
+    """"https://www.GitHub.com:443/login" -> "github.com": the host a login belongs to."""
+    site = site.strip().lower().removeprefix("https://").removeprefix("http://").split("/")[0].split("@")[-1]
+    if site.startswith("*."):
+        return "*." + _norm(site[2:])
+    return site.rsplit(":", 1)[0].removeprefix("www.") if site.count(":") == 1 else site.removeprefix("www.")
+
+
+def covers(site: str, host: str) -> bool:
+    """Whether the login saved for site may be used on host: that exact host (www. or not). Subdomains only when
+    the login was saved as "*.example.com": many sites host other people's pages on their subdomains
+    (sites.google.com, *.wordpress.com), and a login must never be typed into one of those."""
+    host = (host or "").lower().removeprefix("www.")
+    if site.startswith("*."):
+        return host == site[2:] or host.endswith(site[1:])
+    return host == site
 
 
 def sites() -> dict:
@@ -78,5 +91,5 @@ def get(site: str) -> tuple[str, str] | None:
 def match(host: str) -> str | None:
     """The saved site a page's host belongs to (github.com covers gist.github.com), longest match first."""
     host = (host or "").lower().removeprefix("www.")
-    hits = [s for s in sites() if host == s or host.endswith("." + s)]
+    hits = [s for s in sites() if covers(s, host)]
     return max(hits, key=len) if hits else None

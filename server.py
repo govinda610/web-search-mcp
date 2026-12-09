@@ -24,7 +24,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.subscriptions import InMemorySubscriptionBus
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import AliasChoices, BaseModel, Field, ValidationError
 
 import accounts
 import alerts as alerts_mod
@@ -1269,8 +1269,10 @@ Ref = Annotated[str | int, Field(description="The number in [brackets] from brow
 
 
 class FormField(BaseModel):
-    ref: str | int = Field(description="Element number from browser_state.")
-    value: str = Field(description="Text to type, option to select, or true/false for a checkbox.")
+    ref: str | int = Field(default="", description="Element number from browser_state.")
+    label: str = Field(default="", description="Instead of ref: the field's label or name, e.g. Email.",
+                       validation_alias=AliasChoices("label", "name", "field"))
+    value: str | int | float | bool = Field(description="Text to type, option to select, or true/false for a checkbox.")
     secret: bool = Field(default=False, description="True for private values: never written to the audit log.")
 
 
@@ -1370,7 +1372,7 @@ async def browser_wait(
 async def browser_form(fields: Annotated[list[FormField], Field(description="Fields to fill, in order.", min_length=1)]) -> str:
     """Fill several fields in one call (text, dropdown, checkbox, radio). Always prefer this over several
     browser_type calls. It does not submit: click the submit button afterwards (the user is asked first for
-    buying or sending). A form with a password or card field always asks the user first."""
+    buying or sending). A card number always asks the user first; saved logins: {{username}} / {{password}}."""
     return await _browser(browser_actions.form([f.model_dump() for f in fields]))
 
 
@@ -1719,7 +1721,7 @@ def _normalize_args(name: str, arguments: dict) -> dict:
     if tool is None or not isinstance(arguments, dict):
         return arguments
     params = set(tool.parameters.get("properties", {}))
-    out = dict(arguments)
+    out = surface.normalize_browser(arguments) if name == "browser" else dict(arguments)
     for canonical, aliases in ARG_ALIASES.items():
         if canonical not in params or canonical in out:
             continue

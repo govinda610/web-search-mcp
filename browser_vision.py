@@ -3,6 +3,7 @@
 All captures use CDP directly so mobile emulation survives full-page captures.
 Coordinates are CSS pixels in the main frame unless an element session says otherwise.
 """
+import asyncio
 import base64
 import re
 from pathlib import Path
@@ -30,8 +31,12 @@ async def _capture(cdp, path: Path, box: tuple, scale: float = 1.0) -> Path:
     dpr_result = await cdp.send("Runtime.evaluate", {
         "expression": "window.devicePixelRatio || 1", "returnByValue": True})
     dpr = dpr_result["result"].get("value") or 1
+    view = await viewport(cdp)
+    # captureBeyondViewport makes Chrome lay out the whole page (96 s on a long article): only when the clip needs it
+    beyond = (x < view["x"] - 1 or y < view["y"] - 1 or x + width > view["x"] + view["width"] + 1
+              or y + height > view["y"] + view["height"] + 1)
     result = await cdp.send("Page.captureScreenshot", {
-        "format": "png", "captureBeyondViewport": True,
+        "format": "png", "captureBeyondViewport": beyond,
         "clip": {"x": x, "y": y, "width": width, "height": height, "scale": scale / dpr}})
     path.parent.mkdir(parents=True, exist_ok=True)
     raw = base64.b64decode(result["data"])
@@ -77,8 +82,8 @@ async def _frame_offset(cdp, sess) -> tuple | None:
         return None
 
 
-async def _element_box(cdp, sess, element: dict) -> tuple | None:
-    """Get an element rectangle in main-frame coordinates."""
+async def _element_box(cdp, sess, element: dict, offsets: dict | None = None) -> tuple | None:
+    """Get an element rectangle in main-frame coordinates (offsets: each out-of-process frame's position, by session)."""
     try:
         result = await sess.send("DOM.getContentQuads", {"backendNodeId": element["bid"]})
     except Exception:  # noqa: BLE001 - skip nodes detached since the accessibility snapshot
@@ -88,7 +93,7 @@ async def _element_box(cdp, sess, element: dict) -> tuple | None:
         return None
     if sess is cdp:
         return box
-    offset = await _frame_offset(cdp, sess)
+    offset = offsets[id(sess)] if offsets is not None and id(sess) in offsets else await _frame_offset(cdp, sess)
     if offset is None:
         return None
     return box[0] + offset[0], box[1] + offset[1], box[2], box[3]
@@ -118,16 +123,16 @@ async def annotated(cdp, elements: list[dict], sessions: dict, path: Path) -> tu
     """Label visible elements in reading order and return their snapshot legend."""
     view = await viewport(cdp)
     visible = []
-    for element in elements:
-        if not element.get("ref"):
-            continue
-        sess = sessions.get(element.get("fidx", 0), cdp)
-        box = await _element_box(cdp, sess, element)
+    wanted = [e for e in elements if e.get("ref")]
+    # one round trip per element, sent together: thousands of links take under a second instead of minutes
+    frames = {id(s): s for s in sessions.values() if s is not cdp}
+    offsets = dict(zip(frames, await asyncio.gather(*[_frame_offset(cdp, s) for s in frames.values()]), strict=True))
+    boxes = await asyncio.gather(*[_element_box(cdp, sessions.get(e.get("fidx", 0), cdp), e, offsets) for e in wanted])
+    for element, box in zip(wanted, boxes, strict=True):
         if not box or box[2] < 4 or box[3] < 4:
             continue
         x, y, width, height = box
-        if (x + width <= view["x"] or y + height <= view["y"] or
-                x >= view["x"] + view["width"] or y >= view["y"] + view["height"]):
+        if x + width <= 0 or y + height <= 0 or x >= view["width"] or y >= view["height"]:  # boxes are viewport-relative
             continue
         visible.append((y, x, element, box))
     visible.sort(key=lambda item: (item[0], item[1]))
@@ -140,10 +145,10 @@ async def annotated(cdp, elements: list[dict], sessions: dict, path: Path) -> tu
     for index, (_, _, element, box) in enumerate(visible):
         colour = COLOURS[index % len(COLOURS)]
         x, y, width, height = box
-        left = max(0, min(image.width - 1, round(x - view["x"])))
-        top = max(0, min(image.height - 1, round(y - view["y"])))
-        right = max(0, min(image.width - 1, round(x + width - view["x"])))
-        bottom = max(0, min(image.height - 1, round(y + height - view["y"])))
+        left = max(0, min(image.width - 1, round(x)))
+        top = max(0, min(image.height - 1, round(y)))
+        right = max(0, min(image.width - 1, round(x + width)))
+        bottom = max(0, min(image.height - 1, round(y + height)))
         draw.rectangle((left, top, right, bottom), outline=colour, width=2)
         text = str(element["ref"])
         text_box = draw.textbbox((0, 0), text, font=font)
@@ -168,16 +173,18 @@ async def element_shot(cdp, sess, object_id: str, path: Path, pad: int = 8) -> P
     box = _box(result.get("quads", []))
     if not box:
         raise ValueError("The element has no visible box; take a viewport screenshot instead.")
-    x, y, width, height = box
+    x, y, width, height = box  # viewport-relative; the capture clip is in page coordinates
+    view = await viewport(sess)
     pad = max(0, pad)
-    return await _capture(sess, path, (x - pad, y - pad, width + 2 * pad, height + 2 * pad))
+    return await _capture(sess, path, (view["x"] + x - pad, view["y"] + y - pad, width + 2 * pad, height + 2 * pad))
 
 
 async def zoom(cdp, x: float, y: float, w: float, h: float, path: Path, scale: float = 2.0) -> Path:
-    """Magnify a CSS-pixel page region for small text, up to four times."""
+    """Magnify a region of the visible viewport (CSS px) for small text, up to four times."""
     if scale <= 0:
         raise ValueError("scale must be positive")
-    return await _capture(cdp, path, (x, y, w, h), min(scale, 4.0))
+    view = await viewport(cdp)
+    return await _capture(cdp, path, (view["x"] + x, view["y"] + y, w, h), min(scale, 4.0))
 
 
 async def pdf(cdp, path: Path, landscape: bool = False) -> Path:

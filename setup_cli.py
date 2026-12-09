@@ -42,7 +42,9 @@ def login_cmd(cmd: str, site: str) -> int:
         print("  nothing saved: the password was empty")
         return 1
     saved = credentials.save(site, username, password)
-    print(f"  saved the login for {saved}. It is filled in only on {saved} and its subdomains, over HTTPS.")
+    print(f"  saved the login for {saved}. It is filled in only on {saved} pages (over HTTPS, into forms that "
+          f"post to {saved}). Save the host of the sign-in page itself (e.g. accounts.google.com); "
+          f"*.{saved.removeprefix('*.')} covers every subdomain.")
     return 0
 
 

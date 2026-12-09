@@ -2331,6 +2331,16 @@ async def browser_full_tests():
                   '\'<p>Welcome \'+u.value+\' (\'+p.value.length+\' chars)</p>\')"><input id="u" aria-label="Username">'
                   '<input id="p" type="password" aria-label="Password"><input aria-label="Card number" name="cardnumber">'
                   '<button>Sign in</button></form>',
+        "/grid": '<title>grid</title><div style="height:1500px">top</div>' + "".join(f'<button>Item {i}</button><br>' for i in range(30)),
+        "/danger": '<title>danger</title><a href="/child" target="_blank">Delete account</a>'
+                   '<div contenteditable="true" role="textbox" aria-label="Message"></div>'
+                   '<button onclick="if(confirm(\'Delete everything?\'))out.textContent=\'wiped\'">Wipe</button>'
+                   '<button onclick="if(confirm(\'Continue?\'))out.textContent=\'went on\'">Go on</button><p id="out"></p>',
+        "/spin": '<title>spin</title><p id="s">Loading results</p><script>setTimeout(() => s.remove(), 1500)</script>',
+        "/late": '<title>late</title><button onclick="setTimeout(()=>window.open(\'/child2\'),2500)">Later</button>',
+        "/evilform": '<title>evil</title><form action="https://evil.example/steal"><input aria-label="User">'
+                     '<input type="password" aria-label="Pass"></form>',
+        "/signin": '<title>search</title><input type="search" name="q" aria-label="Search"><button>Go</button>',
         "/msg": '<title>msg</title><input aria-label="Note"><button onclick="document.body.insertAdjacentHTML(\'beforeend\', \'<p>Saved successfully</p>\')">Keep</button>',
     }
 
@@ -2560,6 +2570,102 @@ async def browser_full_tests():
         log = (ba.store.STATE / "browser-actions.jsonl").read_text()
         ok("browser+: no password in the audit log", pw_value not in log and "typed-by-agent-77" not in log)
         os.environ.pop("CREDENTIALS_STORE")
+        # --- review fixes (2026-12-10) ------------------------------------------------------
+        await E(action="open", url=f"{local}/grid")
+        await ba.S.page.evaluate("scrollTo(0, 1400)")
+        text, _ = await B(action="screenshot", annotate=True, image=False)
+        ok("audit: annotated screenshot labels elements after scrolling", int(re.search(r"with (\d+) element refs", text)[1]) > 5, text)
+        out = await E(action="click", ref=7)  # a number, not a string: the normaliser converts it
+        ok("audit: an integer ref is accepted", "Input should be a valid string" not in out, out)
+        out = await E(action="code", code="document.title;")  # an alias action and a trailing semicolon
+        ok("audit: action alias + trailing ; returns the value", "grid" in out, out)
+        out = await E(action="scroll", ref="page:abc123", direction="up")
+        ok("audit: the page marker as ref and direction=up scroll the page", out.startswith("[ok] scroll -800"), out)
+        await E(action="new_tab", url=f"{local}/hover")
+        out = await E(action="back")
+        ok("audit: back from a tab's first page says there is nothing", "nothing to go back" in out, out)
+        await E(action="close")
+
+        out = await E(action="open", url=f"{local}/danger")
+        answer["allow"], asked[:] = False, []
+        out = await E(action="click", ref=ref(out, 'link "Delete account"'), new_tab=True)
+        ok("audit: opening a consequential link in a new tab asks", out.startswith("The user declined") and asked, out)
+        asked[:] = []
+        msg = ref(await E(action="state"), 'textbox "Message"')
+        out = await E(action="type", ref=msg, text="hello", enter=True)
+        ok("audit: Enter in a chat composer asks", out.startswith("The user declined") and asked, out)
+        asked[:] = []
+        out = await E(action="press", key="Control+Enter")
+        ok("audit: Control+Enter in a composer asks", out.startswith("The user declined") and asked, out)
+        answer["allow"] = True
+        st = await E(action="state")
+        await E(action="click", ref=ref(st, 'button "Go on"'))  # its dialog gets dismissed and remembered
+        await E(action="dialog", value="accept")  # approved for "Continue?"
+        answer["allow"], asked[:] = False, []
+        out = await E(action="click", ref=ref(st, 'button "Wipe"'))  # a different, consequential dialog
+        ok("audit: an armed accept still asks for a different consequential dialog", "wiped" not in out and asked, out)
+        answer["allow"] = True
+        out = await E(action="dialog")
+        ok("audit: dialog without a value says accept or dismiss", "accept or dismiss" in out, out)
+        out = await E(action="eval", code="1;" + " " * 4000)
+        os.environ["BROWSER_EVAL"] = "ask"
+        out = await E(action="eval", code="'x'" + " " * 4000)
+        ok("audit: a script too long to show for approval is refused", "too long" in out or "at most" in out, out)
+        os.environ["BROWSER_EVAL"] = "allow"
+        out = await E(action="help")
+        ok("audit: help lists the actions in a few lines", "batch steps=" in out and len(out) < 1500, len(out))
+        out = await E(action="open", url=f"{local}/msg")
+        out = await E(action="fill", ref=ref(out, 'textbox "Note"'), value="via value")
+        ok("audit: fill with value= types the value", 'filled "via value"' in out, out)
+        out = await E(action="fill", fields=[{"name": "Note", "value": "by label"}])
+        ok("audit: form fields by label (and fill fields= is form)", 'filled "by label"' in out, out)
+        await E(action="open", url=f"{local}/dialogs")
+        out = await E(action="click", ref=ref(await E(action="state"), 'button "Ask"'))
+        ok("audit: the click that raised a dialog reports it at once", "dialog" in out and "dismissed" in out, out)
+        await E(action="open", url=f"{local}/spin")
+        out = await E(action="wait", what="gone", value="Loading results", timeout=5)
+        ok("audit: wait until a text is gone", out.startswith("[ok] waited for gone"), out)
+
+        # a popup that opens seconds later is still adopted; closing it goes back to its opener
+        out = await E(action="open", url=f"{local}/late")
+        opener = ba.S.cur
+        await E(action="click", ref=ref(out, 'button "Later"'))
+        await asyncio.sleep(3.5)
+        out = await E(action="state")
+        ok("audit: a popup opened after the action is reported on the next one", "opened a new tab" in out
+           and any(p.url.endswith("/child2") for p in ba.S.tabs.values()) and ba.S.cur == opener, out)
+        await E(action="new_tab", url=f"{local}/select")  # newest tab, not the popup's opener
+        await E(action="switch_tab", value=[n for n, p in ba.S.tabs.items() if p.url.endswith("/child2")][0])
+        out = await E(action="close_tab")
+        ok("audit: closing a popup returns to the tab that opened it", f"now on tab {opener}" in out, out)
+        await E(action="close")
+
+        # saved logins: exact host only; never into a form that posts elsewhere; a search box is never a username
+        import credentials
+        os.environ["CREDENTIALS_STORE"] = "file"
+        credentials.FILE = ba.store.STATE / "credentials.json"
+        credentials.save("127.0.0.1", "ada", "Sup3r-Secret-pw!")
+        ok("audit: a saved site doesn't cover its subdomains unless saved as *.", not credentials.covers("google.com", "sites.google.com")
+           and credentials.covers("*.google.com", "sites.google.com") and credentials.covers("google.com", "www.google.com"))
+        out = await E(action="open", url=f"{local}/evilform")
+        out = await E(action="type", ref=ref(out, 'textbox "Pass"'), text="{{password}}")
+        ok("audit: a form posting to another site never gets the password", "sends what is typed to evil.example" in out, out)
+        out = await E(action="open", url=f"{local}/signin")
+        out = await E(action="login")
+        ok("audit: login never types a username into a search box", "no login fields" in out, out)
+        out = await E(action="open", url=f"{local}/login")
+        ok("audit: a sign-in page opens normally, with a note how to sign in", "[ok] opened" in out and "action='login'" in out, out)
+        os.environ.pop("CREDENTIALS_STORE")
+
+        # the address check runs on every action, not only after navigation
+        os.environ["FETCH_ALLOW_PRIVATE"] = "0"
+        ba.S.checked_url = ""
+        out = await E(action="read")
+        ok("audit: an action on a page now at a private address is refused", "not allowed" in out, out)
+        os.environ["FETCH_ALLOW_PRIVATE"] = "1"
+        ok("audit: scrub catches encoded forms of a password",
+           all(x not in ba.scrub("a=p%40ss+w0rd%21 b=cEBzcyB3MHJkIQ== c=p@ss w0rd!") for x in ("p%40ss", "cEBzcyB3", "p@ss w0rd"))
+           if not ba.S.secrets.add("p@ss w0rd!") else False)
         out = await E(action="close")
         ok("browser+: close shuts every tab", "closed" in out and ba.S.page is None, out)
         log = (ba.store.STATE / "browser-actions.jsonl").read_text()

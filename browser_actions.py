@@ -4,6 +4,7 @@ Actions print only what changed. Page text is wrapped in nonce markers; conseque
 native macOS "Allow" click (BROWSER_CONFIRM=always|consequential|never); every action is audited.
 Design: full_control/research/R-028-browser-actions-dec2026.md section 5."""
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -18,16 +19,18 @@ import fetch
 import hostenv
 import store
 
-NONCE = secrets.token_hex(3)  # per process: a page can't guess it, so it can't fake a boundary
+NONCE = secrets.token_hex(8)
+OBJECTS = "wsm-browser"  # Chrome keeps every node we resolve until this group is released (each action starts by it)  # per process: a page can't guess it, so it can't fake a boundary
 ROLES = {"link", "button", "textbox", "searchbox", "combobox", "checkbox", "radio", "menuitem", "menuitemcheckbox",
          "menuitemradio", "option", "tab", "switch", "slider", "spinbutton", "treeitem"}
 CONTROLS = {"textbox", "searchbox", "combobox", "checkbox", "radio", "switch", "slider", "spinbutton"}
 FLAGS = ("checked", "expanded", "selected", "disabled")
 CONSEQUENTIAL = re.compile(r"\b(submit|buy|purchase|pay|order|checkout|check out|place|post|publish|send|delete|"
                            r"remove|unsubscribe|confirm|transfer|book|reserve|apply)(s|es|ed|ing|ment|ments)?\b", re.IGNORECASE)
-SECRET_FIELD = re.compile(r"password|passcode|card|cvv|cvc|ssn|social security|otp|2fa|one.time|pin\b|account number", re.IGNORECASE)
-CLICKABLE = {"button", "link", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "switch", "checkbox", "radio"}
-OPEN_LINES, ACTION_LINES, STATE_CHARS, NEW_TEXT_LINES = 60, 25, 8000, 8
+SECRET_FIELD = re.compile(r"password|passcode|card ?(?:number|num|no\b)|credit card|debit card|cvv|cvc|ssn|social security|otp|2fa|one.time|pin\b|account number", re.IGNORECASE)
+CLICKABLE = {"button", "link", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "switch", "checkbox", "radio",
+             "clickable"}
+OPEN_LINES, ACTION_LINES, STATE_CHARS, NEW_TEXT_LINES, EVAL_SHOWN = 60, 25, 8000, 8, 3000
 
 
 class BrowserError(Exception):
@@ -58,9 +61,13 @@ class _State:
         self.strings = set()    # text of the page seen so far (never typed into password fields)
         self.dialog_plan = None  # {"accept": bool, "text": str, "at": time}: the answer for the next dialog
         self.last_dialog = ""   # the last dialog's message, for the approval question when accepting one
-        self.before = None      # the context's pages when the running action started
+        self.bcdp = None        # a browser-level CDP session (lists every tab with its opener)
+        self.foreign = set()    # target ids of popups already handled
+        self.opener = {}        # tab id -> the tab that opened it (closing it goes back there)
         self.text_before = None  # the visible text lines then
         self.secrets = set()    # passwords filled this session: scrubbed from everything shown to the model
+        self.checked_url = ""   # the last URL that passed the private-address check
+        self.answering = []     # dialog answers still being sent
 
 
 S = _State()
@@ -75,6 +82,8 @@ def _clean(text, limit=80) -> str:
 
 
 def fence(text: str) -> str:
+    """Page-controlled text between nonce markers; the page can't write a marker of its own (‹› are replaced)."""
+    text = str(text).replace("‹", "<").replace("›", ">")
     return f"‹page:{NONCE}›\n{text}\n‹/page:{NONCE}›"
 
 
@@ -94,10 +103,11 @@ async def _ask_user(text: str) -> bool:
     return await hostenv.ask_user(text, "Browser action needs your approval")
 
 
-async def gate(tool: str, action: str, consequential: bool, **log) -> str:
-    """"" when the action may go ahead, else the text to return to the agent."""
+async def gate(tool: str, action: str, consequential: bool, force: bool = False, **log) -> str:
+    """"" when the action may go ahead, else the text to return to the agent. force: ask even under
+    BROWSER_CONFIRM=never (scripts have their own switch, BROWSER_EVAL)."""
     mode = os.environ.get("BROWSER_CONFIRM", "consequential").lower()
-    if mode == "never" or (mode != "always" and not consequential):
+    if not force and (mode == "never" or (mode != "always" and not consequential)):
         return ""
     site = urlparse(S.page.url).hostname or S.page.url
     if await _ask_user(f"Allow this on {site}?\n\n{action}"):
@@ -119,7 +129,7 @@ async def _drop(close_tab: bool = False) -> None:
     """Forget the connection (and close the agent's tabs, when close_tab). The tabs otherwise stay open in Chrome."""
     pages, browser, pw = list(S.tabs.values()), S.browser, S.pw
     S.page = S.browser = S.pw = S.cdp = None
-    S.tabs, S.cdps, S.tids, S.recs, S.cur = {}, {}, {}, {}, ""
+    S.tabs, S.cdps, S.tids, S.recs, S.cur, S.opener, S.bcdp = {}, {}, {}, {}, "", {}, None
     S.refs, S.old_refs, S.lines, S.elements, S.doc, S.sessions = {}, set(), {}, [], None, {}
     S.dialog_plan = None
     try:
@@ -155,25 +165,43 @@ def _on_download(download) -> None:
 
 def _on_dialog(dialog) -> None:
     """alert/confirm/prompt: answered the way browser(action='dialog') armed, else dismissed (the safe answer).
-    A "leave this page?" check is accepted: the agent asked to navigate."""
-    msg, kind = _clean(dialog.message, 150), dialog.type
-    plan, S.dialog_plan = S.dialog_plan, None
-    if kind == "beforeunload":
+    A "leave this page?" check is accepted: the agent asked to navigate. The note is written here, at once, so
+    the action that raised the dialog reports it; only an accept that needs the user's OK waits for them."""
+    if dialog.type == "beforeunload":  # before the plan is taken: it is meant for the dialog the agent expects
         S.notes.append("the page asked to confirm leaving it; accepted")
         asyncio.ensure_future(dialog.accept())
         return
-    if plan and time.time() - plan["at"] < 300:
-        if plan["accept"]:
-            asyncio.ensure_future(dialog.accept(plan["text"]) if kind == "prompt" else dialog.accept())
-        else:
-            asyncio.ensure_future(dialog.dismiss())
-        S.notes.append(f"the page showed a {kind} dialog \"{msg}\": {'accepted' if plan['accept'] else 'dismissed'} as asked")
+    msg, plan = _clean(dialog.message, 150), S.dialog_plan
+    if plan and time.time() - plan["at"] <= 300 and plan["accept"] and consequential_text(msg) and msg != plan.get("approved"):
+        S.answering.append(asyncio.ensure_future(_answer(dialog)))  # an accept the user hasn't approved: ask first
         return
-    S.last_dialog = msg
-    S.notes.append(f"the page showed a {kind} dialog \"{msg}\": dismissed. To accept it instead, call "
-                   f"browser(action='dialog', value='accept'{', text=ANSWER' if kind == 'prompt' else ''}) "
-                   "and repeat the action")
-    asyncio.ensure_future(dialog.dismiss())
+    S.dialog_plan = None
+    if not plan or time.time() - plan["at"] > 300:
+        S.last_dialog = msg
+        S.notes.append(f"the page showed a {dialog.type} dialog \"{msg}\": dismissed. To accept it instead, call "
+                       f"browser(action='dialog', value='accept'{', text=ANSWER' if dialog.type == 'prompt' else ''}) "
+                       "and repeat the action")
+        S.answering.append(asyncio.ensure_future(dialog.dismiss()))
+        return
+    S.notes.append(f"the page showed a {dialog.type} dialog \"{msg}\": {'accepted' if plan['accept'] else 'dismissed'} as asked")
+    S.answering.append(asyncio.ensure_future((dialog.accept(plan["text"]) if dialog.type == "prompt" else dialog.accept())
+                                             if plan["accept"] else dialog.dismiss()))
+
+
+async def _answer(dialog) -> None:
+    """An armed accept for a consequential dialog the user didn't approve: ask, then answer."""
+    msg, kind = _clean(dialog.message, 150), dialog.type
+    plan, S.dialog_plan = S.dialog_plan, None
+    try:
+        accept = not await gate("browser_dialog", f"accept the page's dialog \"{msg}\"", True)
+        if accept:
+            await (dialog.accept(plan["text"]) if kind == "prompt" else dialog.accept())
+        else:
+            await dialog.dismiss()
+        S.notes.append(f"the page showed a {kind} dialog \"{msg}\": "
+                       f"{'accepted' if accept else 'dismissed'}{' as asked' if accept == plan['accept'] else ' (the user declined)'}")
+    except Exception:  # noqa: BLE001, S110 - the page or tab went away with the dialog open
+        pass
 
 
 async def _setup(page) -> str:
@@ -182,11 +210,7 @@ async def _setup(page) -> str:
     await cdp.send("Emulation.setFocusEmulationEnabled", {"enabled": True})  # acts focused; no focus theft
     tid = (await cdp.send("Target.getTargetInfo"))["targetInfo"]["targetId"]
     chrome._tab_ids[page] = tid
-    chrome.mark(page, "actions")
-    try:
-        chrome._record(tid, "actions")  # the janitor closes it when the agent forgets it
-    except OSError:
-        pass
+    chrome.mark(page, "actions")  # recorded: the janitor closes it once the agent forgets it
     page.on("download", _on_download)
     page.on("dialog", _on_dialog)
     S.cdps[page], S.tids[page] = cdp, tid
@@ -209,10 +233,28 @@ def _use(name: str) -> None:
 
 
 def _live_tabs() -> dict:
+    """The agent's open tabs, after forgetting the ones that were closed (by the page, the user or the janitor)."""
     for name in [n for n, p in S.tabs.items() if p.is_closed()]:
         page = S.tabs.pop(name)
-        S.cdps.pop(page, None), S.tids.pop(page, None), S.recs.pop(page, None)
+        for table in (S.cdps, S.tids, S.recs):
+            table.pop(page, None)
     return S.tabs
+
+
+def _next_tab(gone: str) -> str:
+    """Where to carry on when tab `gone` closes: the tab that opened it if still open, else the newest."""
+    back = S.opener.get(gone)
+    return back if back in S.tabs else list(S.tabs)[-1]
+
+
+def _carry_on() -> bool:
+    """The current tab was closed but others are open: continue in its opener or the newest one."""
+    if not (S.page and S.page.is_closed() and _live_tabs()):
+        return False
+    gone = S.cur
+    _use(_next_tab(gone))
+    S.notes.append(f"tab {gone} was closed; now on tab {S.cur}")
+    return True
 
 
 async def tab():
@@ -221,10 +263,7 @@ async def tab():
         if S.page and not S.page.is_closed():
             chrome.mark(S.page, "actions")  # still in use: the janitor closes it only after IDLE_TAB_TTL unused
             return S.page
-        if _live_tabs():  # the page closed its own tab (window.close): carry on in another one
-            gone = S.cur
-            _use(list(S.tabs)[-1])
-            S.notes.append(f"tab {gone} was closed by the page; now on tab {S.cur}")
+        if _carry_on():  # the page closed its own tab (window.close)
             return S.page
     await _drop()
     S.pw, S.browser = await chrome.connect()
@@ -315,34 +354,36 @@ for (const el of document.body ? document.body.querySelectorAll('*') : []) {
 
 
 async def _extra_controls(known: set) -> list[dict]:
-    """Element dicts for EXTRA's finds in the main document (role "draggable" or "clickable")."""
+    """Element dicts for EXTRA's finds in the main document (role "draggable" or "clickable"): one script, then one
+    describeNode per find, sent together."""
     try:
-        arr = await S.cdp.send("Runtime.evaluate", {"expression": f"({EXTRA})()", "returnByValue": False})
-        oid = arr["result"].get("objectId")
+        res = await S.cdp.send("Runtime.evaluate", {"expression": f"(() => {{ const els = ({EXTRA})(); return {{els, "
+                               "info: JSON.stringify(els.map(e => [e.getAttribute('draggable') === 'true', (e.getAttribute("
+                               "'aria-label') || e.innerText || e.title || e.getAttribute('alt') || '').trim().replace(/\\s+/g, "
+                               "' ').slice(0, 80)]))}; })()", "objectGroup": OBJECTS})
+        oid = res["result"].get("objectId")
         if not oid:
             return []
-        props = (await S.cdp.send("Runtime.getProperties", {"objectId": oid, "ownProperties": True}))["result"]
+        props = {p["name"]: p.get("value") or {} for p in
+                 (await S.cdp.send("Runtime.getProperties", {"objectId": oid, "ownProperties": True}))["result"]}
+        info = json.loads(props["info"]["value"])
+        if not info:
+            return []
+        items = (await S.cdp.send("Runtime.getProperties", {"objectId": props["els"]["objectId"], "ownProperties": True}))["result"]
+        objs = [p["value"]["objectId"] for p in sorted((p for p in items if p["name"].isdigit()), key=lambda p: int(p["name"]))]
+        nodes = await asyncio.gather(*[S.cdp.send("DOM.describeNode", {"objectId": o}) for o in objs], return_exceptions=True)
     except Exception:  # noqa: BLE001 - mid-navigation: the accessibility list still stands
         return []
     out = []
-    for p in props:
-        obj = (p.get("value") or {}).get("objectId")
-        if not obj or not p["name"].isdigit():
+    for node, (drag, name) in zip(nodes, info, strict=False):
+        if isinstance(node, BaseException):
             continue
-        try:
-            node = (await S.cdp.send("DOM.describeNode", {"objectId": obj}))["node"]
-            info = await _call(S.cdp, obj, "return [this.getAttribute('draggable') === 'true', "
-                               "(this.getAttribute('aria-label') || this.innerText || this.title || this.getAttribute('alt') || '')"
-                               ".trim().replace(/\\s+/g, ' ').slice(0, 80)];")
-        except Exception:  # noqa: BLE001, S112 - removed meanwhile
-            continue
-        bid = node["backendNodeId"]
+        bid = node["node"]["backendNodeId"]
         if str(bid) in known:
             continue
-        role = "draggable" if info[0] else "clickable"
-        ref = str(bid)
-        out.append({"ref": ref, "key": ref, "role": role, "name": info[1], "fidx": 0, "bid": bid,
-                    "line": f'[{ref}] {role} "{_clean(info[1])}"'})
+        role, ref = "draggable" if drag else "clickable", str(bid)
+        out.append({"ref": ref, "key": ref, "role": role, "name": name, "fidx": 0, "bid": bid,
+                    "line": f'[{ref}] {role} "{_clean(name)}"'})
     return out
 
 
@@ -424,12 +465,14 @@ def listing(lines: list[str], limit: int, hint: str) -> str:
 
 # Runs with `el` bound to the element: what it is, and the text of the submit button of its form.
 DESCRIBE = """const f = el.form || el.closest('form'); let sub = '';
+const c = el.closest('button,a,[role=button],[role=link],[role=menuitem],input,[onclick]') || el;
 if (f) { const s = f.querySelector('button:not([type=button]):not([type=reset]),input[type=submit],input[type=image]');
   if (s) sub = s.innerText || s.value || s.getAttribute('aria-label') || s.title || ''; }
 const t = (el.type || '').toLowerCase(); const ac = (el.autocomplete || '').toLowerCase();
-return {tag: el.tagName, type: t, text: (el.innerText || (t === 'password' ? '' : el.value) || el.getAttribute('aria-label') || '').slice(0, 100),
-  card: ac.startsWith('cc-') || /card|cvv|cvc|csc/i.test((el.name || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('aria-label') || '')),
-  submit: sub.slice(0, 100), isSubmit: t === 'submit' || (el.tagName === 'BUTTON' && t === '' && !!f),
+return {tag: el.tagName, type: t, text: (c.innerText || (t === 'password' ? '' : c.value) || c.getAttribute('aria-label') || c.title || '').slice(0, 100),
+  card: ac.startsWith('cc-') || /card.?(number|num|no\\b)|cc.?num|cvv|cvc|csc|security.?code/i.test((el.name || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('aria-label') || '')),
+  chat: el.isContentEditable || (el.tagName === 'TEXTAREA' && !f),
+  submit: sub.slice(0, 100), isSubmit: !!f && ['submit', 'image'].includes((c.type || '').toLowerCase()),
   secret: t === 'password' || ac.startsWith('cc-') || ac.includes('password') || ac === 'one-time-code'};"""
 ACTIVE = "() => { const el = document.activeElement; if (!el || el === document.body || el === document.documentElement) return null; " + DESCRIBE + " }"
 
@@ -447,7 +490,7 @@ async def _call(sess, oid: str, body: str, *args):
 
 async def _node(sess, bid: int) -> str:
     try:
-        oid = (await sess.send("DOM.resolveNode", {"backendNodeId": bid}))["object"]["objectId"]
+        oid = (await sess.send("DOM.resolveNode", {"backendNodeId": bid, "objectGroup": OBJECTS}))["object"]["objectId"]
         if await _call(sess, oid, "return this.isConnected;"):
             return oid
     except Exception:  # noqa: BLE001, S110 - detached or gone: the caller tries to remap
@@ -486,12 +529,11 @@ async def target(ref) -> tuple[dict, object, str, str]:
 
 
 async def tab_ready():
-    if S.page and S.page.is_closed() and _live_tabs():  # the page closed its own tab: carry on in another
-        gone = S.cur
-        _use(list(S.tabs)[-1])
-        S.notes.append(f"tab {gone} was closed by the page; now on tab {S.cur}")
+    _carry_on()
     if not S.page or S.page.is_closed():
         raise BrowserError("no page is open. Call browser(action='open', url=...) first.")
+    await _check_page_url()  # the page may have moved on its own (a timer, a script) since the last check
+    await _follow_popups(switch=False)  # a tab it opened late (after a timer)
     chrome.mark(S.page, "actions")
 
 
@@ -540,6 +582,11 @@ class Covered(BrowserError):
 async def center(sess, oid: str) -> tuple[float, float] | None:
     """The middle of the element's first box after scrolling it into view, or None when it has no box."""
     await _call(sess, oid, "this.scrollIntoView({block: 'center', inline: 'center'});")
+    return await _quad_center(sess, oid)
+
+
+async def _quad_center(sess, oid: str) -> tuple[float, float] | None:
+    """The middle of the element's first box where it is now (viewport coordinates), or None."""
     quads = (await sess.send("DOM.getContentQuads", {"objectId": oid})).get("quads")
     if not quads:
         return None
@@ -597,15 +644,30 @@ async def choose(sess, oid: str, value: str) -> dict:
 
 
 PLACEHOLDER = re.compile(r"\{\{\s*(username|password)\s*(?::\s*([^}\s]+)\s*)?\}\}", re.IGNORECASE)
-CARD_FIELD = re.compile(r"card|cvv|cvc|security code|expir", re.IGNORECASE)
+CARD_FIELD = re.compile(r"card ?(?:number|num|no\b)|credit card|debit card|cvv|cvc|security code|expir", re.IGNORECASE)
+
+
+def _forms(secret: str) -> set[str]:
+    """A secret as it may appear in an answer: as typed, URL-encoded (a form post), JSON-escaped, base64."""
+    import base64
+    from urllib.parse import quote, quote_plus
+    raw = base64.b64encode(secret.encode()).decode()
+    return {f for f in (secret, quote(secret, safe=""), quote_plus(secret), json.dumps(secret)[1:-1],
+                        raw, raw.rstrip("=")) if len(f) >= 4}
 
 
 def scrub(text: str) -> str:
     """Every password filled in this session replaced by [redacted], wherever it shows up (page text, a script's
     result, a request body): the model must never see one."""
-    for secret in sorted(S.secrets, key=len, reverse=True):
-        text = text.replace(secret, "[redacted]")
+    for form in sorted({f for secret in S.secrets for f in _forms(secret)}, key=len, reverse=True):
+        text = text.replace(form, "[redacted]")
     return text
+
+
+def _hidden(e: dict, d: dict, value: str, secret: bool) -> bool:
+    """Whether a typed value is kept out of answers and the audit log: the agent said so, a password-like field,
+    or a saved login."""
+    return secret or d["secret"] or bool(SECRET_FIELD.search(e["name"])) or bool(PLACEHOLDER.search(value or ""))
 
 
 def _secrets_mode() -> str:
@@ -621,7 +683,8 @@ async def _resolve(value: str, sess, oid: str, d: dict) -> tuple[str, str]:
         return value, ""
     import credentials
 
-    where = await _call(sess, oid, "return this.ownerDocument.location.href;") or S.page.url
+    where, posts_to = await _call(sess, oid, "return [this.ownerDocument.location.href, this.form ? this.form.action : ''];") \
+        or [S.page.url, ""]
     url = urlparse(where)
     host = (url.hostname or "").lower()
     loopback = host in ("127.0.0.1", "localhost", "::1") and os.environ.get("FETCH_ALLOW_PRIVATE") == "1"
@@ -634,11 +697,16 @@ async def _resolve(value: str, sess, oid: str, d: dict) -> tuple[str, str]:
             saved = ", ".join(credentials.sites()) or "none yet"
             raise BrowserError(f"no saved login for {wanted or host}. Saved: {saved}. The user adds one in a "
                                f"terminal: uv run setup_cli.py login-save {wanted or host}")
-        if credentials.match(host) != site:
+        if not credentials.covers(site, host):
             raise BrowserError(f"refused: the saved login for {site} is only filled on {site}, and this field is on "
                                f"{host or where[:60]}. Open the real {site} login page.")
         if url.scheme != "https" and not loopback:
             raise BrowserError(f"refused: {host} is not using HTTPS, so the login for {site} is not filled in.")
+        action = urlparse(posts_to)
+        if posts_to and not (credentials.covers(site, action.hostname or "")
+                             and (action.scheme == "https" or loopback)):  # a form that sends it elsewhere
+            raise BrowserError(f"refused: this form sends what is typed to {action.hostname or posts_to[:60]}, not to "
+                               f"{site}, so the login for {site} is not filled in.")
         if kind == "password" and d["type"] != "password":
             raise BrowserError("refused: {{password}} only goes into a password field (type=password), and this is "
                                f"a {d['tag'].lower()} {d['type'] or ''}. Use {{{{username}}}} here.")
@@ -670,6 +738,16 @@ async def logins() -> str:
     return await run("browser_logins", body)
 
 
+# Runs with this = a text input: how much it looks like a username field (0 = no sign; a search box scores below 0)
+USERISH = """const a = [this.autocomplete, this.name, this.id, this.placeholder, this.getAttribute('aria-label'), this.type]
+  .join(' ').toLowerCase(); const f = this.form || this.closest('form');
+if (/search|query|\\bq\\b/.test(a) || this.type === 'search') return -5;
+let s = 0; if (/username|email|e-mail|login|user|phone|mobile|account|identifier/.test(a)) s += 3;
+if (this.type === 'email' || this.type === 'tel') s += 2;
+if (f && f.querySelector('input[type=password]')) s += 2;
+return s;"""
+
+
 async def login(site: str = "", submit: bool = True) -> str:
     """Sign in on the current page with a saved login: finds the username and password fields, fills them from
     the vault and submits. Two-step logins (username first, then a password page) take two calls."""
@@ -678,19 +756,23 @@ async def login(site: str = "", submit: bool = True) -> str:
         await _sync_doc()
         await snapshot()
         tag = f":{site.strip()}" if site.strip() else ""
-        pw = user = None
+        pw, users = None, []
         for e in S.elements:
-            if not e["ref"] or e["role"] not in ("textbox", "searchbox", "combobox"):
+            if not e["ref"] or e["role"] not in ("textbox", "combobox"):  # never a searchbox
                 continue
             sess = S.sessions.get(e["fidx"], S.cdp)
             oid = await _node(sess, e["bid"])
             if not oid:
                 continue
             d = await describe(sess, oid)
-            if d["type"] == "password" and pw is None:
-                pw = (e, sess, oid, d)
-            elif pw is None and d["type"] in ("text", "email", "tel", "") and d["tag"] == "INPUT":
-                user = (e, sess, oid, d)  # the last text field before the password field
+            if d["type"] == "password":
+                pw = pw or (e, sess, oid, d)
+            elif d["tag"] == "INPUT" and d["type"] in ("text", "email", "tel", "") and not pw:
+                users.append((await _call(sess, oid, USERISH), (e, sess, oid, d)))
+        # the username: the field that looks most like one, and only if it clearly is one (in the password's form,
+        # or named like a username): a search box or newsletter field is never filled and submitted
+        best = max(users, key=lambda u: u[0], default=None)
+        user = best[1] if best and best[0] >= (2 if pw else 3) else None
         if not pw and not user:
             raise BrowserError("no login fields on this page. Open the site's sign-in page first "
                                "(browser(action='state', text='sign in|log in') finds the link).")
@@ -732,11 +814,12 @@ async def run(tool: str, body, **log) -> str:
     """Run body(info) alone (one action at a time); audit the outcome. body fills info with ref/role/name."""
     info = dict(log)
     async with lock:
-        try:  # pages open before the action: any new one our tab opened is a popup to adopt (_follow_popups)
-            S.before = set(S.page.context.pages) if S.page and S.browser and S.browser.is_connected() else None
-        except Exception:  # noqa: BLE001 - a dead connection: tab() reconnects
-            S.before = None
-        S.text_before = await _visible_lines() if S.before is not None and not S.page.is_closed() else None
+        live = S.page and not S.page.is_closed() and S.browser and S.browser.is_connected()
+        if live:  # objects the previous action resolved: let Chrome free them (long-lived app tabs would grow)
+            for sess in {id(x): x for x in (S.cdp, *S.sessions.values()) if x}.values():
+                with contextlib.suppress(Exception):
+                    await sess.send("Runtime.releaseObjectGroup", {"objectGroup": OBJECTS})
+        S.text_before = await _visible_lines() if tool in _CHANGES_PAGE and live else None
         try:
             result = await body(info)
         except (BrowserError, chrome.LoginRequired, fetch.FetchError) as ex:
@@ -747,9 +830,17 @@ async def run(tool: str, body, **log) -> str:
                 raise BrowserError(str(ex)) from ex
             raise
         except Exception as ex:
-            audit(tool, "error", error=f"{type(ex).__name__}: {str(ex)[:200]}", **info)
+            audit(tool, "error", error=f"{type(ex).__name__}: {scrub(str(ex))[:200]}", **info)
             said = scrub(str(ex).splitlines()[0][:200]) if str(ex) else type(ex).__name__
             raise BrowserError(f"{tool} failed: {said}") from None
+        if S.notes and isinstance(result, str | tuple):  # notes no answer has shown yet (a late popup, a closed tab)
+            extra = "".join(f"\n({note})" for note in S.notes)
+            S.notes.clear()
+            if isinstance(result, str):
+                result += extra
+            else:  # (url, title, text) of read: on the text; (text, file) of screenshot: on the text
+                at = 2 if tool == "browser_read" else 0
+                result = (*result[:at], result[at] + extra, *result[at + 1:])
         if isinstance(result, str):
             result = scrub(result)
         elif isinstance(result, tuple) and result and isinstance(result[0], str):  # (text, file) of a screenshot
@@ -774,31 +865,41 @@ async def _settle() -> None:
 async def _check_page_url() -> None:
     """SSRF check for wherever the tab ended up (clicks and redirects can move it to a private address)."""
     url = S.page.url
+    if url == S.checked_url:
+        return
     if url.startswith("http"):
         try:
             await fetch.check_url(url)
         except fetch.FetchError as ex:
             await S.page.goto("about:blank")
             raise BrowserError(f"the page moved to {url[:80]}, which is not allowed ({ex}); the tab was reset.") from ex
+    S.checked_url = url
 
 
-async def _follow_popups() -> None:
-    """Tabs our tabs opened during the action (target=_blank links, window.open, sign-in popups) become agent
-    tabs and the newest one is made current, so a sign-in popup can still talk to its opener. Chrome's openerId
-    tells them apart from tabs other processes open at the same moment (it is set even for rel=noopener)."""
-    before = getattr(S, "before", None)
-    if before is None:
+async def _follow_popups(switch: bool = True) -> None:
+    """Tabs our tabs opened (target=_blank links, window.open, sign-in popups), whenever they appeared, become agent
+    tabs; the newest is made current so a sign-in popup can still talk to its opener. One browser-level call
+    lists every target with its openerId (set even for rel=noopener); the user's own tabs are never touched."""
+    if not S.browser or not S.browser.is_connected():
         return
-    ours = set(S.tids.values())
-    for popup in [p for p in S.page.context.pages if p not in before and p not in S.cdps]:
+    if S.bcdp is None:
+        S.bcdp = await S.browser.new_browser_cdp_session()
+    ours = {tid: name for name, p in _live_tabs().items() for tid in [S.tids.get(p)] if tid}
+    infos = (await S.bcdp.send("Target.getTargets"))["targetInfos"]
+    fresh = {t["targetId"]: ours[t["openerId"]] for t in infos if t.get("type") == "page"
+             and t.get("openerId") in ours and t["targetId"] not in ours and t["targetId"] not in S.foreign}
+    if not fresh:
+        return
+    for popup in [p for p in S.page.context.pages if p not in S.cdps]:
         try:
             cdp = await popup.context.new_cdp_session(popup)
-            info = (await cdp.send("Target.getTargetInfo"))["targetInfo"]
+            tid = (await cdp.send("Target.getTargetInfo"))["targetInfo"]["targetId"]
             await cdp.detach()
         except Exception:  # noqa: BLE001, S112 - closed again already
             continue
-        if info.get("openerId") not in ours:
+        if tid not in fresh:
             continue
+        S.foreign.add(tid)  # handled, whatever happens next
         try:
             await popup.wait_for_load_state("domcontentloaded", timeout=5000)
         except Exception:  # noqa: BLE001, S110 - a slow page: take it as it is
@@ -809,19 +910,30 @@ async def _follow_popups() -> None:
                 await fetch.check_url(url)
             except fetch.FetchError as ex:
                 await popup.close()
-                S.notes.append(f"the action opened a tab at {url[:80]}, which is not allowed ({ex}); it was closed")
+                S.notes.append(f"a tab opened at {url[:80]}, which is not allowed ({ex}); it was closed")
                 continue
         if len(_live_tabs()) >= MAX_ACTION_TABS:
             await popup.close()
             if url.startswith("http"):
                 await chrome.goto(S.page, url, 30)
-            S.notes.append(f"the action opened a new tab; {MAX_ACTION_TABS} tabs are open already, so it was "
-                           "loaded in this tab instead (browser(action='close_tab') frees one)")
+            S.notes.append(f"a new tab opened; {MAX_ACTION_TABS} tabs are open already, so it was loaded in this "
+                           "tab instead (browser(action='close_tab') frees one)")
             continue
-        came_from = S.cur
-        _use(await _setup(popup))
-        S.notes.append(f"the action opened a new tab {S.cur}, now the current tab "
-                       f"(browser(action='switch_tab', value='{came_from}') goes back)")
+        name = await _setup(popup)
+        S.opener[name] = fresh[tid]
+        if switch:  # right after the action that opened it
+            _use(name)
+            S.notes.append(f"tab {fresh[tid]} opened a new tab {name}, now the current tab "
+                           f"(browser(action='switch_tab', value='{fresh[tid]}') goes back)")
+        else:  # it appeared later: say so, but don't move the agent off the tab its refs belong to
+            S.notes.append(f"tab {fresh[tid]} opened a new tab {name} ({_clean(popup.url, 100)}): "
+                           f"browser(action='switch_tab', value='{name}') goes there")
+
+
+# actions whose answer reports new page text ("Added to cart", "Wrong password"): only they read it first
+_CHANGES_PAGE = {"browser_click", "browser_type", "browser_select", "browser_options", "browser_press", "browser_hover",
+                 "browser_drag", "browser_scroll", "browser_wait", "browser_form", "browser_upload", "browser_login",
+                 "browser_solve"}
 
 
 async def _visible_lines() -> set | None:
@@ -835,13 +947,12 @@ async def _visible_lines() -> set | None:
 
 async def _new_text(shown: list[str]) -> list[str]:
     """Lines of visible text that appeared with the action and aren't already in the element lines."""
-    before = getattr(S, "text_before", None)
-    after = await _visible_lines() if before is not None else None
-    if not after:
+    before = S.text_before
+    if before is None:
         return []
     try:
-        text = await S.page.evaluate("document.body ? document.body.innerText : ''")
-    except Exception:  # noqa: BLE001
+        text = await asyncio.wait_for(S.page.evaluate("document.body ? document.body.innerText : ''"), 3)
+    except Exception:  # noqa: BLE001 - mid-navigation or a frozen page
         return []
     seen, out = " ".join(shown), []
     for line in (raw.strip() for raw in text.splitlines()):
@@ -851,9 +962,29 @@ async def _new_text(shown: list[str]) -> list[str]:
         [f"(+{len(out) - NEW_TEXT_LINES} more new lines: browser(action='read'))"] if len(out) > NEW_TEXT_LINES else [])
 
 
+async def _login_note() -> None:
+    """On a sign-in page, say how to sign in. (The fetch pipeline treats a login page as a wall; for the browser
+    tool it is just a page to act on.)"""
+    if not await chrome.is_login_wall(S.page):
+        return
+    import credentials
+
+    host = (urlparse(S.page.url).hostname or "").removeprefix("www.")
+    if credentials.match(host):
+        S.notes.append(f"this is a sign-in page; a login for {credentials.match(host)} is saved: browser(action='login')")
+    else:
+        S.notes.append(f"this is a sign-in page and no login for {host} is saved. Ask the user to sign in in the "
+                       f"agent Chrome (or to save one: uv run setup_cli.py login-save {host}), or type credentials "
+                       "the user gave you with secret=true")
+
+
 async def finish(head: str, limit: int = ACTION_LINES) -> str:
     """Settle, check the page, snapshot, and describe what changed."""
     await _settle()
+    if S.answering:  # a dialog the action raised: its answer first (the user may be deciding), then the page's reaction
+        pending, S.answering = S.answering, []
+        await asyncio.wait(pending, timeout=200)
+        await _settle()
     await _follow_popups()
     await _check_page_url()
     navigated, added, removed = await snapshot()
@@ -866,7 +997,7 @@ async def finish(head: str, limit: int = ACTION_LINES) -> str:
         await snapshot()
     parts = [head]
     if navigated:
-        await chrome.require_login_free(S.page, "call browser(action='state') again")
+        await _login_note()
         title = _clean(await S.page.title(), 100)
         lines = [f"url: {S.page.url[:200]}", f"title: {title}"] + [e["line"] for e in S.elements]
         parts[0] += f" -> navigated, {len(S.refs)} elements"
@@ -889,19 +1020,28 @@ async def finish(head: str, limit: int = ACTION_LINES) -> str:
 
 # --- tools ------------------------------------------------------------------------------------
 
+def _target(url: str) -> str:
+    return url.strip() if "://" in url else f"https://{url.strip()}"
+
+
+async def _load(page, url: str, where: str = "") -> None:
+    """Load url in page: paced per host, and the error says where it happened."""
+    await chrome.pace(urlparse(url).hostname or "")
+    try:
+        await chrome.goto(page, url, 30)
+    except Exception as ex:
+        raise BrowserError(f"could not load {url[:100]}{where}: {str(ex).splitlines()[0][:150]}") from ex
+    await asyncio.sleep(0.8)
+
+
 async def open_url(url: str) -> str:
     async def body(info):
-        target_url = url.strip() if "://" in url else f"https://{url.strip()}"
+        target_url = _target(url)
         await fetch.check_url(target_url)
         page = await tab()
-        await chrome.pace(urlparse(target_url).hostname or "")
-        try:
-            await chrome.goto(page, target_url, 30)
-        except Exception as ex:
-            raise BrowserError(f"could not load {target_url[:100]}: {str(ex).splitlines()[0][:150]}") from ex
-        await asyncio.sleep(0.8)
+        await _load(page, target_url)
         await _check_page_url()
-        await chrome.require_login_free(page, "call browser(action='open') again")
+        await _login_note()
         await snapshot()
         info["url"] = page.url
         lines = [e["line"] for e in S.elements]
@@ -909,7 +1049,9 @@ async def open_url(url: str) -> str:
         body_text = listing([f"url: {page.url[:200]}", f"title: {_clean(await page.title(), 100)}"] + lines,
                             OPEN_LINES + 2, 'browser(action="state", text="word") finds one element; browser(action="state", start=60) continues')
         extra = f"\n({S.unreachable} iframe(s) not accessible)" if S.unreachable else ""
-        return f"{head}\n{body_text}{extra}"
+        notes = "".join(f"\n({n})" for n in S.notes)
+        S.notes.clear()
+        return f"{head}\n{body_text}{extra}{notes}"
     return await run("browser_open", body, requested=url[:200])
 
 
@@ -934,7 +1076,8 @@ async def state(mode: str = "all", find: str = "", start: int = 0) -> str:
         while end < len(lines) and size < STATE_CHARS:
             size += len(lines[end]) + 1
             end += 1
-        text = f"{head}\ntitle: {_clean(await S.page.title(), 100)}\n" + fence("\n".join(lines[start:end]) or "(nothing)")
+        title = f"title: {_clean(await S.page.title(), 100)}"
+        text = f"{head}\n" + fence("\n".join([title, *lines[start:end]]))
         if end < len(lines):
             text += f"\n({len(lines) - end} more lines: browser(action='state', start={end}))"
         return text + (f"\n({S.unreachable} iframe(s) not accessible)" if S.unreachable else "")
@@ -945,7 +1088,7 @@ async def _at(x: float, y: float) -> tuple[dict, object, str]:
     """The element at a viewport point (CSS px, as in an annotated screenshot): (description, session, objectId)."""
     try:
         node = await S.cdp.send("DOM.getNodeForLocation", {"x": int(x), "y": int(y), "includeUserAgentShadowDOM": False})
-        oid = (await S.cdp.send("DOM.resolveNode", {"backendNodeId": node["backendNodeId"]}))["object"]["objectId"]
+        oid = (await S.cdp.send("DOM.resolveNode", {"backendNodeId": node["backendNodeId"], "objectGroup": OBJECTS}))["object"]["objectId"]
     except Exception as ex:
         raise BrowserError(f"nothing at x={x}, y={y} (the viewport is the visible part of the page; "
                            "browser(action='screenshot', annotate=true) shows positions)") from ex
@@ -966,7 +1109,7 @@ async def click(ref, double: bool = False, right: bool = False, modifiers: str =
             d, sess, oid = await _at(x, y)
             label = _point_label(d, x, y)
             info.update(point=[round(x), round(y)], name=_clean(d["text"], 60))
-            flagged = consequential_text(d["text"], d["submit"] if d["isSubmit"] else "")
+            flagged = consequential_text(d["text"], d["submit"] if d["isSubmit"] else "") or d["tag"] == "IFRAME"
             declined = await gate("browser_click", f"click {label}", flagged, point=[round(x), round(y)])
             if declined:
                 return declined
@@ -976,15 +1119,16 @@ async def click(ref, double: bool = False, right: bool = False, modifiers: str =
         e, sess, oid, note = await target(ref)
         d = await describe(sess, oid)
         _note(info, e)
+        flagged = e["role"] in CLICKABLE and consequential_text(e["name"], d["text"], d["submit"] if d["isSubmit"] else "")
+        declined = await gate("browser_click", f"{'open in a new tab' if new_tab else 'click'} {what(e)}", flagged,
+                              ref=e["ref"], name=_clean(e["name"], 60))
+        if declined:
+            return declined
         if new_tab:  # a link opened in a tab of its own, so the current page stays as it is
             href = await _call(sess, oid, "const a = this.closest('a[href]'); return a ? a.href : '';")
             if not href:
                 raise BrowserError(f"{what(e)} is not a link, so it can't be opened in a new tab. Click it normally.")
             return await _open_tab(href, f"opened {what(e)} in a new tab")
-        flagged = e["role"] in CLICKABLE and consequential_text(e["name"], d["text"], d["submit"] if d["isSubmit"] else "")
-        declined = await gate("browser_click", f"click {what(e)}", flagged, ref=e["ref"], name=_clean(e["name"], 60))
-        if declined:
-            return declined
         if e["role"] == "link" or d["isSubmit"] or flagged:
             await chrome.pace(urlparse(S.page.url).hostname or "")
         try:
@@ -1019,8 +1163,10 @@ async def _fill(sess, oid: str, e: dict, d: dict, value: str, secret: bool, slow
         await set_text(sess, oid, value)
         return f"filled from the saved login for {used} (hidden)"
     if d["secret"] and await pasted_from_page(value):
-        raise BrowserError(f"refused: the value for {what(e)} appears in the page's own text. A password or card "
-                           "number must come from the user, never from the page. Ask the user for it.")
+        raise BrowserError(f"refused: the value for {what(e)} appears in the page's own text, and a password must "
+                           "come from the user, never from a page (a page could get you signed in to someone else's "
+                           "account). If the user gave it to you, ask them to save it (uv run setup_cli.py login-save "
+                           "SITE) and type {{password}}, or to sign in themselves in the agent Chrome.")
     if slowly:  # one key at a time, for autocomplete boxes that ignore pasted text
         await set_text(sess, oid, "")
         await S.page.keyboard.type(value, delay=60)
@@ -1039,7 +1185,7 @@ async def type_text(ref, text: str, enter: bool = False, secret: bool = False, s
     async def body(info):
         e, sess, oid, note = await target(ref)
         d = await describe(sess, oid)
-        hidden = secret or d["secret"] or bool(SECRET_FIELD.search(e["name"])) or bool(PLACEHOLDER.search(text or ""))
+        hidden = _hidden(e, d, text, secret)
         _note(info, e, value=None if hidden else text[:80])
         card = d["card"] or bool(CARD_FIELD.search(e["name"]))
         raw = not PLACEHOLDER.search(text or "")
@@ -1050,8 +1196,9 @@ async def type_text(ref, text: str, enter: bool = False, secret: bool = False, s
                 return declined
         result = await _fill(sess, oid, e, d, text, hidden, slowly)
         if enter:
-            flagged = consequential_text(d["submit"]) and d["tag"] != "TEXTAREA"
-            declined = await gate("browser_type", f"press Enter in {what(e)} (submits '{_clean(d['submit'], 30)}')",
+            flagged = (consequential_text(d["submit"]) and d["tag"] != "TEXTAREA") or d["chat"]
+            sends = f"submits '{_clean(d['submit'], 30)}'" if d["submit"] else "may send what was typed"
+            declined = await gate("browser_type", f"press Enter in {what(e)} ({sends}: {_clean(text, 80)!r})",
                                   flagged, ref=e["ref"])
             if declined:
                 return declined + f" (the text was already typed: {result})"
@@ -1097,10 +1244,13 @@ async def press(key: str) -> str:
         k = key.strip()
         info["key"] = k
         d = await _focused()
-        activates = k.lower() in ("enter", "return", "numpadenter", "space", " ")
+        base = k.lower().rsplit("+", 1)[-1]  # Control+Enter posts in Gmail, GitHub, Slack...
+        activates = base in ("enter", "return", "numpadenter", "space", " ")
+        enter_key = base != "space" and base != " "
         flagged = bool(d and activates and (
             (d["tag"] in ("BUTTON", "A") or d["type"] in ("submit", "button")) and consequential_text(d["text"])
-            or (k.lower() != "space" and d["tag"] != "TEXTAREA" and consequential_text(d["submit"]))))
+            or (enter_key and d["tag"] != "TEXTAREA" and consequential_text(d["submit"]))
+            or (enter_key and (d["chat"] or ("+" in k and d["tag"] == "TEXTAREA")))))
         what_is = f'{d["tag"].lower()} "{_clean(d["text"], 40)}"' if d else "the page"
         declined = await gate("browser_press", f"press {k} on {what_is}", flagged, key=k)
         if declined:
@@ -1198,12 +1348,15 @@ async def drag(ref, to=None, x: float | None = None, y: float | None = None) -> 
             end, dest, note2 = (float(dest_point[1]), float(dest_point[2])), f"({dest_point[1]}, {dest_point[2]})", ""
         elif to not in (None, ""):
             e2, sess2, oid2, note2 = await target(to)
-            end, dest = await center(sess2, oid2), what(e2)
             if sess2 is not sess:
                 raise BrowserError("the two elements are in different frames; drag within one frame")
-            start = await center(sess, oid)  # scrolling to the target may have moved the source
-            if start is None:
-                raise BrowserError(f"{what(e)} has no visible box to drag")
+            await _call(sess, oid, "this.scrollIntoView({block: 'nearest'});")  # both in view, if they fit
+            await _call(sess2, oid2, "this.scrollIntoView({block: 'nearest'});")
+            start, end, dest = await _quad_center(sess, oid), await _quad_center(sess2, oid2), what(e2)
+            view = await S.page.evaluate("[innerWidth, innerHeight]")
+            if start is None or not (0 <= start[0] <= view[0] and 0 <= start[1] <= view[1]):
+                raise BrowserError(f"{what(e)} and {dest} don't fit on the screen together. Scroll so both show and "
+                                   "drag to the target's x,y, or use a smaller window (browser(action='device', value='1280x1600')).")
         elif x is not None and y is not None:
             end, dest, note2 = (x, y), f"({round(x)}, {round(y)})", ""
         else:
@@ -1259,10 +1412,12 @@ async def wait(what_for: str, value: str = "", timeout: int = 10) -> str:
                 await S.page.wait_for_selector(value, timeout=ms)
             elif what_for == "text":
                 await S.page.get_by_text(value).first.wait_for(timeout=ms)
+            elif what_for == "gone":  # a spinner or "Loading..." to disappear
+                await S.page.get_by_text(value).first.wait_for(state="hidden", timeout=ms)
             elif what_for == "url":
                 await S.page.wait_for_url(re.compile(value), timeout=ms)
             else:
-                raise BrowserError("what must be one of ms, load, selector, text, url.")
+                raise BrowserError("what must be one of ms, load, selector, text, gone, url.")
         except BrowserError:
             raise
         except Exception as ex:
@@ -1272,13 +1427,32 @@ async def wait(what_for: str, value: str = "", timeout: int = 10) -> str:
     return await run("browser_wait", body)
 
 
+async def _by_label(label: str) -> str:
+    """The ref of the one form field whose name matches label (fields named rather than numbered)."""
+    await tab_ready()
+    await _sync_doc()
+    if not S.refs:
+        await snapshot()
+    want = str(label).strip().lower()
+    fields = [e for e in S.elements if e["ref"] and e["role"] in CONTROLS]
+    exact = [e for e in fields if e["name"].strip().lower() == want]
+    hits = exact or [e for e in fields if want in e["name"].lower()]
+    if len(hits) == 1:
+        return hits[0]["ref"]
+    named = ", ".join(what(e) for e in (hits or fields)[:8]) or "none"
+    raise BrowserError(f"{'several' if hits else 'no'} fields named {label!r}; "
+                       f"use ref instead. {'Matches' if hits else 'Fields'}: {named}")
+
+
 async def form(fields: list) -> str:
     async def body(info):
         todo = []
         for f in fields:
-            if not isinstance(f, dict) or "ref" not in f or "value" not in f:
-                raise BrowserError('each field is {"ref": 12, "value": "text"} (optional "secret": true).')
-            e, sess, oid, note = await target(f["ref"])
+            label = isinstance(f, dict) and (f.get("label") or f.get("name") or f.get("field"))
+            if not isinstance(f, dict) or (f.get("ref") in (None, "") and not label) or "value" not in f:
+                raise BrowserError('each field is {"ref": 12, "value": "text"} or {"label": "Email", "value": "..."} '
+                                   '(optional "secret": true).')
+            e, sess, oid, note = await target(f["ref"] if f.get("ref") not in (None, "") else await _by_label(label))
             todo.append((e, sess, oid, await describe(sess, oid), str(f["value"]), bool(f.get("secret")), note))
         names = ", ".join(f'"{_clean(t[0]["name"], 25)}"' for t in todo)[:200]
         info["fields"] = [{"ref": t[0]["ref"], "role": t[0]["role"], "name": _clean(t[0]["name"], 40)} for t in todo]
@@ -1290,10 +1464,16 @@ async def form(fields: list) -> str:
         if declined:
             return declined
         lines = []
-        for e, sess, oid, d, value, secret, note in todo:
-            hidden = secret or d["secret"] or bool(SECRET_FIELD.search(e["name"])) or bool(PLACEHOLDER.search(value))
-            info["fields"][len(lines)]["value"] = None if hidden else value[:80]
-            lines.append(f"{note}{what(e)}: {await _fill(sess, oid, e, d, value, hidden)}")
+        for i, (e, sess, oid, d, value, secret, note) in enumerate(todo):
+            hidden = _hidden(e, d, value, secret)
+            info["fields"][i]["value"] = None if hidden else value[:80]
+            try:
+                if i and not await _node(sess, e["bid"]):  # an earlier field re-rendered the form: find it again
+                    e, sess, oid, note = await target(e["ref"])
+                lines.append(f"{note}{what(e)}: {await _fill(sess, oid, e, d, value, hidden)}")
+            except BrowserError as ex:
+                done = "\n".join(lines) or "(none)"
+                raise BrowserError(f"filling {what(e)} failed: {ex}\nAlready filled:\n{done}") from None
         return await finish(f"[ok] filled {len(todo)} field(s)\n" + "\n".join(lines))
     return await run("browser_form", body)
 
@@ -1334,8 +1514,8 @@ async def upload(ref, path: str) -> str:
 
 async def downloads() -> str:
     async def body(info):
-        for _ in range(30):  # a click's download may still be starting or being saved
-            if S.downloads and not S.pending:
+        for _ in range(30 if S.pending else 0):  # a click's download still being saved
+            if not S.pending:
                 break
             await asyncio.sleep(0.1)
         if not S.downloads:
@@ -1397,9 +1577,12 @@ async def eval_js(code: str, ref=None) -> str:
         if ref not in (None, ""):
             e, sess, oid, _ = await target(ref)
             label = what(e)
-        info["code"] = code[:300]
+        info["code"] = code[:2000]
         if mode != "allow":
-            declined = await gate("browser_eval", f"run this script on {label}:\n\n{code[:600]}", True)
+            if len(code) > EVAL_SHOWN:  # the user approves what they can read: all of it
+                raise BrowserError(f"the script is {len(code)} characters; at most {EVAL_SHOWN} can be shown to the "
+                                   "user for approval. Split it into smaller scripts.")
+            declined = await gate("browser_eval", f"run this script on {label}:\n\n{code}", True, force=True)
             if declined:
                 return declined
         out = await bd.evaluate(sess, code, oid)
@@ -1496,6 +1679,8 @@ async def history(step: str) -> str:
                 return (f"[ok] nothing to go {step} to: this tab has no {'earlier' if step == 'back' else 'later'} "
                         f"page. Still at {page.url[:150]}")
             goal = hist["entries"][at - 1 if step == "back" else at + 1]["url"]
+            if not goal.startswith("http"):  # the blank page the tab was created with
+                return f"[ok] nothing to go {step} to: this tab has no {'earlier' if step == 'back' else 'later'} page. Still at {page.url[:150]}"
             if goal.startswith("http"):
                 await fetch.check_url(goal)
         try:
@@ -1536,7 +1721,7 @@ async def tabs() -> str:
 
 async def _open_tab(url: str, head: str) -> str:
     """Open url in a new agent tab and make it current (called inside run())."""
-    target_url = url.strip() if "://" in url else f"https://{url.strip()}"
+    target_url = _target(url)
     await fetch.check_url(target_url)
     await tab()
     if len(_live_tabs()) >= MAX_ACTION_TABS:
@@ -1544,13 +1729,10 @@ async def _open_tab(url: str, head: str) -> str:
                            "value='t1') first, or open the page in this tab with action='open'.")
     came_from = S.cur
     page = await chrome.open_tab(S.browser, kind="actions")
-    _use(await _setup(page))
-    await chrome.pace(urlparse(target_url).hostname or "")
-    try:
-        await chrome.goto(page, target_url, 30)
-    except Exception as ex:
-        raise BrowserError(f"could not load {target_url[:100]}: {str(ex).splitlines()[0][:150]}") from ex
-    await asyncio.sleep(0.8)
+    name = await _setup(page)
+    S.opener[name] = came_from
+    _use(name)
+    await _load(page, target_url, f" in the new tab {name} (now the current tab; tab {came_from} is unchanged)")
     return await finish(f"[ok] {head}: tab {S.cur} (tab {came_from} is still open)", OPEN_LINES)
 
 
@@ -1589,7 +1771,7 @@ async def close_tab(name: str = "") -> str:
         await page.close()
         _live_tabs()
         if key == S.cur:
-            _use(list(S.tabs)[-1])
+            _use(_next_tab(key))
             return await finish(f"[ok] closed tab {key}; now on tab {S.cur}", OPEN_LINES)
         return f"[ok] closed tab {key}; still on tab {S.cur}\n" + "\n".join(_tab_lines())
     return await run("browser_close_tab", body)
@@ -1602,12 +1784,14 @@ async def dialog(answer: str, text: str = "") -> str:
         if a not in ("accept", "dismiss"):
             raise BrowserError("value must be accept or dismiss")
         info.update(answer=a, dialog=S.last_dialog[:100])
-        if a == "accept":
-            declined = await gate("browser_dialog", f"accept the page's dialog \"{S.last_dialog or '(the next one)'}\"",
+        approved = ""
+        if a == "accept" and S.last_dialog:  # asked now about the dialog the agent saw; any other one asks again
+            declined = await gate("browser_dialog", f"accept the page's dialog \"{S.last_dialog}\"",
                                   consequential_text(S.last_dialog))
             if declined:
                 return declined
-        S.dialog_plan = {"accept": a == "accept", "text": text, "at": time.time()}
+            approved = S.last_dialog
+        S.dialog_plan = {"accept": a == "accept", "text": text, "at": time.time(), "approved": approved}
         return (f"[ok] the next dialog this page shows will be {a}ed{' with the answer ' + repr(text) if text else ''}. "
                 "Now repeat the action that opens it.")
     return await run("browser_dialog", body)

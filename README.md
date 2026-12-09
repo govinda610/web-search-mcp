@@ -466,7 +466,10 @@ for anything `state` doesn't show (prices, messages, article text). `back`/`forw
 becomes a tab of its own. `hover` opens hover menus; `drag` moves cards and sliders (to a ref or `x,y`);
 `options` lists a dropdown's choices; `click` also takes `x,y` viewport coordinates (as shown on an annotated
 screenshot), `modifiers` ("Control", "Shift", "Meta" = Cmd), `new_tab` and `force` (through a banner);
-`type(slowly=true)` for autocomplete boxes; `batch` runs up to 12 steps in one call and stops at the first error.
+`type(slowly=true)` for autocomplete boxes; `wait(what="gone")` waits for a spinner's text to disappear; `batch`
+runs up to 12 steps in one call and stops at the first error. Common slips are accepted: numbers for refs,
+other toolkits' action names (`navigate`, `fill`, `evaluate`, `key`...), `direction` for scroll. A popup that
+opens later (after a timer) is reported on the next call; closing a tab returns to the one that opened it.
 Under the page: `network` lists the API calls the page made — often cleaner data than the page itself — and
 `request(value=N)` shows one response (JSON pretty-printed). `console` shows the page's errors. `eval` runs
 JavaScript (asks first; `BROWSER_EVAL=off` disables, `allow` skips asking). Seeing: `screenshot(annotate=true)`
@@ -476,14 +479,16 @@ draws every element's ref on the picture and returns it with the answer (for vis
 
 Saved logins: `uv run setup_cli.py login-save SITE` stores a username and password (macOS Keychain, or
 `state/credentials.json` 0600 on Linux). In the browser, `{{username}}` and `{{password}}` are replaced by the
-server — on the site's own pages only, over HTTPS, and only into matching fields — and `login` signs in on the
-current page with one call. The agent never sees a password: it is scrubbed from every answer, error and log.
+server: only on that exact host (save the sign-in page's host, e.g. `accounts.google.com`; `*.example.com`
+covers subdomains), over HTTPS, into a form that posts to the same site, and a password only into a password
+field. `login` signs in on the current page with one call; a sign-in page says whether a login is saved. The agent never sees a password: it is scrubbed from every answer, error and log.
 `logins` lists the saved sites. Passwords the agent is given by the user are typed with `secret=true`
 (`BROWSER_SECRETS=ask` makes those ask first; card numbers always ask).
 
 Safety: clicking or pressing Enter on something that submits, buys, pays, orders, posts, sends, deletes, books,
-etc., accepting a dialog whose text sounds consequential, any form with a card field, an upload, and a script
-always ask you first: a native macOS Allow/Deny
+etc., Enter in a chat box or Ctrl/Cmd+Enter (sends a message), opening such a link in a new tab, accepting a
+dialog whose text sounds consequential (each dialog: an accept armed for one never covers another), a card
+number, an upload, and a script (shown in full) always ask you first: a native macOS Allow/Deny
 dialog (Deny by default, 90 s timeout), or on a server an Allow/Deny card on the search page (180 s, also
 announced over Telegram when `TELEGRAM_NOTIFY_CHAT_ID` is set). `BROWSER_CONFIRM=always|consequential|never` (default consequential). A page's
 own text is never typed into a password field, and a click whose target is covered by a banner is refused
