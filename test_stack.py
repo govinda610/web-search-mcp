@@ -2612,6 +2612,8 @@ async def browser_full_tests():
         out = await E(action="eval", code="'x'" + " " * 4000)
         ok("audit: a script too long to show for approval is refused", "too long" in out or "at most" in out, out)
         os.environ["BROWSER_EVAL"] = "allow"
+        out = await err(server.call("browser", {"action": "scroll", "direction": "up", "page": "abc123", "index": 99999}))
+        ok("audit: slips are fixed through call() too (the small endpoint)", "no argument" not in out and "99999" in out, out)
         out = await E(action="help")
         ok("audit: help lists the actions in a few lines", "batch steps=" in out and len(out) < 1500, len(out))
         out = await E(action="open", url=f"{local}/msg")
