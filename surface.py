@@ -136,6 +136,8 @@ def normalize_browser(args: dict) -> dict:
         out["ref"] = out["ref"].strip().strip("[]")
         if out["ref"].startswith(("page:", "‹page")):  # the fence around page text, not an element
             out.pop("ref")
+    if "page" in out and "://" not in str(out["page"]):  # the page-text marker's id, not an address: ignore it
+        out.pop("page")
     direction = str(out.pop("direction", "") or "").lower() if "direction" in out else ""
     if direction in ("up", "down"):
         out["amount"] = -abs(int(out.get("amount") or 800)) if direction == "up" else abs(int(out.get("amount") or 800))

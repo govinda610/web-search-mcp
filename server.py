@@ -1590,6 +1590,7 @@ async def call(
         close = ", ".join(c["name"] for c in (await asyncio.to_thread(_card_index().rank, tool, 3)))
         raise ToolError(f"Unknown tool {tool!r}. Closest: {close}. find(need) searches the tools."
                         if tool not in ("call", "find") else f"{tool} is not run through call: use {tool}(...) itself (find(need) lists tools; call(tool, args) runs one).")
+    args = _normalize_args(tool, args)  # the same slips fixed as on a direct call, before judging the names
     allowed = [*registered.parameters.get("properties", {}), *HIDDEN_PARAMS.get(tool, [])]
     unknown = sorted(set(args) - set(allowed))
     if unknown:
