@@ -1393,7 +1393,7 @@ async def browser_downloads() -> str:
 async def browser_screenshot(full: Annotated[bool, Field(description="The whole page, not just what is visible.")] = False) -> str:
     """Save a PNG of the page under state/screenshots/ and return its path (for vision models only; the
     element list is the normal way to see the page)."""
-    return await _browser(browser_actions.screenshot(full))
+    return (await _browser(browser_actions.screenshot(full)))[0]
 
 
 @mcp.tool(title="Close the browser tab", annotations=MOVES, structured_output=False)

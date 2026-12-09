@@ -1,5 +1,6 @@
 """The merged tool surface: one tool per job, each dispatching to the existing single-purpose tools, which stay
 registered (callable by old clients, left out of tools/list). Fewer, clearer choices for small models."""
+import asyncio
 import re
 from typing import Annotated, Literal
 
@@ -259,55 +260,170 @@ def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged too
                 raise ToolError(str(e)) from e
 
     if "browser_open" in s.ENABLED:
+        from mcp.server.mcpserver.utilities.types import Image
+
+        import browser_actions as ba
+        import fetch
+        import rerank
+
+        def _inline(path) -> Image | None:
+            """The screenshot as a JPEG for the model to look at (at most 1280 px wide), or None when it can't be read."""
+            try:
+                import io
+
+                from PIL import Image as Pil
+                with Pil.open(path) as im:
+                    im = im.convert("RGB")
+                    if im.width > 1280:
+                        im = im.resize((1280, round(im.height * 1280 / im.width)))
+                    if im.height > 4000:  # a whole long page: the top is what a model can use
+                        im = im.crop((0, 0, im.width, 4000))
+                    buf = io.BytesIO()
+                    im.save(buf, "JPEG", quality=75)
+                return Image(data=buf.getvalue(), format="jpeg")
+            except Exception:  # noqa: BLE001 - the path in the text still works
+                return None
+
+        async def _read(query: str, extract: str, start: int, max_chars: int, ctx) -> str:
+            url, title, text = await s._browser(ba.page_text())
+            head = f"tab {ba.S.cur}: {url[:150]}\ntitle: {ba._clean(title, 100)}"
+            if extract:
+                s._need_llm(ctx)
+                data = await s._extract(fetch.window(text, start, max_chars), extract, ctx)
+                if not data:
+                    raise ToolError("The LLM gave no answer (models down or quota exhausted). Read the page instead.")
+                return f"{head}\n(extracted by LLM)\n{ba.fence(data)}"
+            if query:
+                found = await asyncio.to_thread(rerank.best_passages, text, query, max_chars)
+                return f"{head}\n(passages matching {query!r} out of {len(text)} chars)\n{ba.fence(found)}"
+            return f"{head}\n{ba.fence(fetch.window(text, start, max_chars))}"
+
+        async def _act(a: str, p: dict, ctx) -> str | list:  # noqa: C901, PLR0911, PLR0912 - one branch per action
+            ref, text, value = p.get("ref") or "", p.get("text") or "", str(p.get("value") or "")
+            x, y = p.get("x"), p.get("y")
+            if a in ("click", "hover") and not ref and (x is None or y is None):
+                raise ToolError(f"{a} needs ref (the element's number from state) or x and y (a point on the page).")
+            if a in ("type", "select", "options", "upload") and not ref:
+                raise ToolError(f"{a} needs ref: the element's number from browser(action='state').")
+            if a == "drag" and not ref and (x is None or y is None):
+                raise ToolError("drag needs ref (what to drag) and to (where: a ref or 'x,y'), or x, y and to='x,y'.")
+            go = {
+                "open": lambda: ba.open_url(p.get("url") or ""),
+                "state": lambda: ba.state(mode="changed" if p.get("changed") else "all", find=text, start=p.get("start") or 0),
+                "click": lambda: ba.click(ref, p.get("double", False), p.get("right", False), p.get("modifiers") or "",
+                                          p.get("new_tab", False), p.get("force", False), x if not ref else None, y if not ref else None),
+                "type": lambda: ba.type_text(ref, text, p.get("enter", False), p.get("secret", False), p.get("slowly", False)),
+                "select": lambda: ba.select(ref, value),
+                "options": lambda: ba.options(ref),
+                "press": lambda: ba.press(p.get("key") or "Enter"),
+                "hover": lambda: ba.hover(ref or None, x, y),
+                "drag": lambda: ba.drag(ref or None, p.get("to") or None, x, y),
+                "scroll": lambda: ba.scroll(p.get("amount", 800), ref or None, text),
+                "wait": lambda: ba.wait(p.get("what") or "load", value, p.get("timeout") or 10),
+                "form": lambda: ba.form([f.model_dump() if hasattr(f, "model_dump") else f for f in p.get("fields") or []]),
+                "upload": lambda: ba.upload(ref, p.get("path") or ""),
+                "back": lambda: ba.history("back"), "forward": lambda: ba.history("forward"),
+                "reload": lambda: ba.history("reload"),
+                "tabs": ba.tabs, "new_tab": lambda: ba.new_tab(p.get("url") or ""),
+                "switch_tab": lambda: ba.switch_tab(value), "close_tab": lambda: ba.close_tab(value),
+                "dialog": lambda: ba.dialog(value or "accept", text),
+                "network": lambda: ba.network(text, p.get("all", False), p.get("start") or 0),
+                "request": lambda: ba.request(int(value or 0), p.get("max_chars") or 4000),
+                "console": lambda: ba.console(value),
+                "eval": lambda: ba.eval_js(p.get("code") or "", ref or None),
+                "pdf": ba.pdf, "device": lambda: ba.device(value or "desktop"),
+                "solve": ba.solve, "downloads": ba.downloads, "close": ba.close,
+                "login": lambda: ba.login(value), "logins": ba.logins,  # login always submits; type {{password}} to only fill
+            }
+            if a == "read":
+                return await _read(p.get("query") or "", p.get("extract") or "", p.get("start") or 0,
+                                   p.get("max_chars") or 6000, ctx)
+            if a == "request" and not value.strip().isdigit():
+                raise ToolError("request needs value: the request's number from browser(action='network').")
+            if a == "screenshot":
+                said, path = await s._browser(ba.screenshot(p.get("full", False), p.get("annotate", False),
+                                                            ref or None, p.get("region") or ""))
+                pic = _inline(path) if p.get("image", True) else None
+                return [said, pic] if pic else said
+            if a not in go:
+                raise ToolError(f"unknown action {a!r}")
+            return await s._browser(go[a]())
+
+        async def _batch(steps: list, ctx) -> str | list:
+            if not steps:
+                raise ToolError("batch needs steps: [{\"action\": \"type\", \"ref\": \"5\", \"text\": \"...\"}, ...].")
+            if len(steps) > 12:
+                raise ToolError("at most 12 steps per batch")
+            done = []
+            for i, step in enumerate(steps, 1):
+                if not isinstance(step, dict) or step.get("action") in (None, "batch"):
+                    raise ToolError(f"step {i}: each step is an object with an action (not batch)")
+                try:
+                    out = await _act(step["action"], step, ctx)
+                except ToolError as e:
+                    return "\n".join([*done, f"step {i} ({step['action']}) failed, so the rest did not run: {e}"])
+                text = out[0] if isinstance(out, list) else out
+                if text.startswith("The user declined"):
+                    return "\n".join([*done, f"step {i}: {text} (the rest did not run)"])
+                if i == len(steps):
+                    return "\n".join([*done, f"step {i}: {text}"]) if not isinstance(out, list) else [
+                        "\n".join([*done, f"step {i}: {text}"]), *out[1:]]
+                done.append(f"step {i}: {text.splitlines()[0]}")
+            return "\n".join(done)
+
         @mcp.tool(title="Use the logged-in browser", annotations=ACTS, structured_output=False)
         async def browser(
-            action: Annotated[Literal["open", "state", "click", "type", "select", "press", "scroll", "wait", "form",
-                                      "upload", "screenshot", "downloads", "close"], Field(description=(
-                "open a url, then read state (numbered elements), click/type/select by their number, press a key, "
-                "scroll, wait, fill a whole form, upload a file, take a screenshot, list downloads, close the tab."))],
-            url: Annotated[str, Field(description="open: the page.")] = "",
-            ref: Annotated[str, Field(description="click/type/select/upload/scroll: the element's [number] from state.")] = "",
-            text: Annotated[str, Field(description="type: the text. state: only elements containing this.")] = "",
-            value: Annotated[str, Field(description="select: the option. wait: ms, selector, text or url to wait for.")] = "",
-            key: Annotated[str, Field(description="press: e.g. Enter, Escape, ArrowDown.")] = "",
+            action: Annotated[Literal[
+                "open", "state", "read", "click", "type", "select", "options", "press", "hover", "drag", "scroll",
+                "wait", "form", "upload", "back", "forward", "reload", "tabs", "new_tab", "switch_tab", "close_tab",
+                "dialog", "network", "request", "console", "eval", "screenshot", "pdf", "device", "solve", "batch",
+                "login", "logins", "downloads", "close"], Field(description=(
+                "open a url; state lists numbered elements; read gives the page text (query= passages, extract= "
+                "LLM fields); click/type/select/hover/drag by number (or x,y); options lists a dropdown; scroll "
+                "(text= to a phrase); back/forward/reload; tabs/new_tab/switch_tab/close_tab; dialog arms "
+                "accept|dismiss for the next popup dialog; network/request show the page's API calls; console; "
+                "eval runs JavaScript; screenshot (annotate=true draws the numbers); pdf; device mobile|desktop; "
+                "solve a bot check; batch runs steps=[...] in one call; login signs in with the user's saved login "
+                "(logins lists them; or type {{username}} / {{password}}, filled by the server, never shown); "
+                "downloads; close."))],
+            url: Annotated[str, Field(description="open, new_tab: the page.")] = "",
+            ref: Annotated[str, Field(description="The element's [number] from state (click, type, select, options, hover, drag, upload, scroll, eval, screenshot).")] = "",
+            text: Annotated[str, Field(description="type: the text ({{username}}/{{password}} = the saved login for this site). state: only elements matching this. scroll: scroll to this phrase. dialog: a prompt's answer. network: filter.")] = "",
+            value: Annotated[str, Field(description="login: the saved site (blank = this page's). select: the option. wait: ms/selector/text/url. switch_tab/close_tab: tab id (t2). dialog: accept|dismiss. request: number from network. console: level. device: mobile|desktop|1280x800.")] = "",
+            key: Annotated[str, Field(description="press: e.g. Enter, Escape, ArrowDown, Control+A.")] = "",
+            x: Annotated[float | None, Field(description="click/hover/drag: a point in the viewport (CSS px), as on an annotated screenshot, instead of ref.")] = None,
+            y: Annotated[float | None, Field(description="With x.")] = None,
+            to: Annotated[str, Field(description="drag: the ref to drop on, or 'x,y'.")] = "",
             enter: Annotated[bool, Field(description="type: press Enter after.")] = False,
-            secret: Annotated[bool, Field(description="type: a password; never written to the log.")] = False,
+            secret: Annotated[bool, Field(description="type: a password the user gave you; never shown or logged.")] = False,
+            slowly: Annotated[bool, Field(description="type: one key at a time (autocomplete boxes).")] = False,
+            double: Annotated[bool, Field(description="click: double-click.")] = False,
+            right: Annotated[bool, Field(description="click: right-click (context menu).")] = False,
+            modifiers: Annotated[str, Field(description="click: keys held, e.g. Shift or Control+Shift (Meta = Cmd).")] = "",
+            new_tab: Annotated[bool, Field(description="click: open the link in a new tab.")] = False,
+            force: Annotated[bool, Field(description="click: click by script even if a banner covers it.")] = False,
             amount: Annotated[int, Field(description="scroll: pixels; negative = up.")] = 800,
             what: Annotated[Literal["ms", "load", "selector", "text", "url"], Field(description="wait: for what.")] = "load",
             timeout: Annotated[int, Field(description="wait: seconds at most.", ge=1, le=60)] = 10,
             fields: Annotated[list[s.FormField] | None, Field(description="form: [{ref, value}, ...].")] = None,
             path: Annotated[str, Field(description="upload: a file under the home folder.")] = "",
-            double: Annotated[bool, Field(description="click: double-click.")] = False,
-            right: Annotated[bool, Field(description="click: right-click (context menu).")] = False,
+            query: Annotated[str, Field(description="read: only the passages about this.")] = "",
+            extract: Annotated[str, Field(description='read: have an LLM return these fields as JSON, e.g. "title, price".')] = "",
+            max_chars: Annotated[int, Field(description="read/request: characters to return.", ge=500)] = 6000,
+            code: Annotated[str, Field(description="eval: JavaScript (an expression, or a body with return; with ref, `this` is the element).")] = "",
             full: Annotated[bool, Field(description="screenshot: the whole page.")] = False,
+            annotate: Annotated[bool, Field(description="screenshot: draw each element's number on it.")] = False,
+            region: Annotated[str, Field(description="screenshot: zoom into 'x,y,width,height'.")] = "",
+            image: Annotated[bool, Field(description="screenshot: include the picture in the answer (false = only the file path).")] = True,
+            all: Annotated[bool, Field(description="network: also scripts, images, styles.")] = False,  # noqa: A002
             changed: Annotated[bool, Field(description="state: only what changed since the last state.")] = False,
-            start: Annotated[int, Field(description="state: continue the element list from this line.", ge=0)] = 0,
-        ) -> str:
-            """Drive the agent Chrome, which is signed in to the user's sites: open pages, read them as numbered
-            elements, click, type, fill forms, upload, download. Buying, posting and sending ask the user first."""
-            a = action
-            if a == "open":
-                return await s.browser_open(url=url)
-            if a == "state":
-                return await s.browser_state(mode="changed" if changed else "all", find=text, start=start)
-            if a in ("click", "type", "select", "upload") and not ref:
-                raise ToolError(f"{a} needs ref: the element's number from browser(action='state').")
-            if a == "click":
-                return await s.browser_click(ref=ref, double=double, right=right)
-            if a == "type":
-                return await s.browser_type(ref=ref, text=text, enter=enter, secret=secret)
-            if a == "select":
-                return await s.browser_select(ref=ref, value=value)
-            if a == "press":
-                return await s.browser_press(key=key or "Enter")
-            if a == "scroll":
-                return await s.browser_scroll(amount=amount, ref=ref or None)
-            if a == "wait":
-                return await s.browser_wait(what=what, value=value, timeout=timeout)
-            if a == "form":
-                return await s.browser_form(fields=fields or [])
-            if a == "upload":
-                return await s.browser_upload(ref=ref, path=path)
-            if a == "screenshot":
-                return await s.browser_screenshot(full=full)
-            return await (s.browser_downloads() if a == "downloads" else s.browser_close())
+            start: Annotated[int, Field(description="state/read/network: continue from this line or character.", ge=0)] = 0,
+            steps: Annotated[list[dict] | None, Field(description='batch: [{"action": "type", "ref": "5", "text": "hi"}, {"action": "click", "ref": "9"}]; stops at the first error.')] = None,
+            ctx: s.Context | None = None,
+        ) -> str | list:
+            """Drive the agent Chrome, which is signed in to the user's sites: open pages, read them, click,
+            type, fill forms, use tabs, upload and download. Buying, posting, sending and scripts ask the user first."""
+            params = {k: v for k, v in locals().items() if k not in ("action", "ctx", "steps")}
+            if action == "batch":
+                return await _batch(steps or [], ctx)
+            return await _act(action, params, ctx)

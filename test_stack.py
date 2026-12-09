@@ -1238,15 +1238,17 @@ async def browser_tests():
         user_ref = re.search(r'\[(\d+)\] textbox "Username"', pw_page).group(1)
         asked.clear()
         answer["allow"] = True
+        os.environ["BROWSER_SECRETS"] = "ask"
         refused = await err(server.browser_type(pw_ref, "hunter22abc"))
         ok("browser: page text is never typed into a password field", "page's own text" in refused and len(asked) == 1, refused)
         answer["allow"] = False
         asked.clear()
-        declined = await server.browser_form([server.FormField(ref=user_ref, value="ada")])
-        ok("browser: form on a page with a password field asks first", declined.startswith("The user declined") and len(asked) == 1, declined)
+        filled = await server.browser_form([server.FormField(ref=user_ref, value="ada")])
+        ok("browser: a username on a login page fills without asking", "filled" in filled and not asked, filled)
         answer["allow"] = True
         res = await server.browser_type(pw_ref, "my-own-secret-9", secret=True)
         ok("browser: password typed when the user allows, value hidden", "filled (hidden)" in res and "my-own-secret-9" not in res, res[:120])
+        os.environ.pop("BROWSER_SECRETS", None)
         answer["allow"] = False
 
         # upload and download
@@ -2271,11 +2273,314 @@ async def telegram_files_tests():
         pc.LOGIN_MARK, pc._new_client, pc._lock_session_files, tf.SENT_LOG = saved
 
 
+async def browser_full_tests():
+    """Live: every action of the merged browser tool against local fixture pages, through the MCP layer
+    (schema checks included). Approval dialogs are faked; fixtures are served on 127.0.0.1 only."""
+    import base64
+    import http.server
+    import threading
+
+    import browser_actions as ba
+    import chrome
+
+    asked, answer = [], {"allow": True}
+
+    async def fake_dialog(text):
+        asked.append(text)
+        return answer["allow"]
+
+    async def B(**args) -> tuple[str, int]:
+        """(text, number of images) of one browser call; a tool error comes back as its text."""
+        res = await server.mcp.call_tool("browser", args)
+        texts = [c.text for c in res.content if getattr(c, "type", "") == "text"]
+        return "\n".join(texts), sum(1 for c in res.content if getattr(c, "type", "") == "image")
+
+    async def E(**args) -> str:
+        try:
+            return (await B(**args))[0]
+        except ToolError as e:
+            return f"ERROR {e}"
+
+    def ref(out, pattern):
+        m = re.search(r"\[(f?\d*e?\d+)\] " + pattern, out)
+        return m.group(1) if m else "missing"
+
+    pages = {
+        "/cover": '<title>cover</title><button onclick="document.body.insertAdjacentHTML(\'beforeend\', \'<p>details shown</p>\')">Show details</button>'
+                  '<div id="cookie" style="position:fixed;inset:0;background:#eee;padding:40px">We use cookies'
+                  '<button onclick="document.getElementById(\'cookie\').remove()">Accept all</button></div>',
+        "/dialogs": '<title>dialogs</title><button onclick="out.textContent=\'answer: \'+confirm(\'Proceed with the step?\')">Ask</button>'
+                    '<button onclick="out.textContent=\'name: \'+prompt(\'Your name?\')">Name</button><p id="out"></p>',
+        "/popup": '<title>opener</title><a href="/child" target="_blank" rel="noopener">Open child</a>'
+                  '<button onclick="window.open(\'/child2\')">Pop window</button>',
+        "/child": '<title>child</title><h1>Child page</h1>',
+        "/child2": '<title>child2</title><h1>Second child</h1>',
+        "/hover": '<title>hover</title><div id="m" style="padding:20px;border:1px solid" onmouseenter="h.hidden=false">Menu</div>'
+                  '<div id="h" hidden><a href="/child">Hidden item</a></div>',
+        "/dnd": '<title>dnd</title><div id="a" draggable="true" style="width:100px;height:60px;background:#fcc">Card A</div>'
+                '<div id="b" style="width:200px;height:120px;background:#ccf;margin-top:40px">Drop zone</div><p id="out"></p>'
+                '<script>a.ondragstart=e=>e.dataTransfer.setData("text","a");b.ondragover=e=>e.preventDefault();'
+                'b.ondrop=e=>{e.preventDefault();out.textContent="dropped "+e.dataTransfer.getData("text")}</script>',
+        "/select": '<title>select</title><label>Size <select id="s"><option>Small</option><option value="m">Medium</option>'
+                   '<option>Large</option></select></label>',
+        "/long": '<title>long</title><p>top</p><div style="height:4000px"></div><p>Target paragraph is here</p>',
+        "/api": '<title>api</title><p id="n">loading</p><script>console.log("hello log");console.error("bad thing");'
+                'fetch("/data.json",{headers:{"Authorization":"Bearer aa.bb.cc"}}).then(r=>r.json()).then(d=>n.textContent="items "+d.items.length)</script>',
+        "/divsoup": '<title>soup</title><div style="cursor:pointer;padding:10px" onclick="this.textContent=\'tile clicked\'">Fancy tile</div>',
+        "/login": '<title>login</title><form onsubmit="event.preventDefault();document.body.insertAdjacentHTML(\'beforeend\','
+                  '\'<p>Welcome \'+u.value+\' (\'+p.value.length+\' chars)</p>\')"><input id="u" aria-label="Username">'
+                  '<input id="p" type="password" aria-label="Password"><input aria-label="Card number" name="cardnumber">'
+                  '<button>Sign in</button></form>',
+        "/msg": '<title>msg</title><input aria-label="Note"><button onclick="document.body.insertAdjacentHTML(\'beforeend\', \'<p>Saved successfully</p>\')">Keep</button>',
+    }
+
+    class Fixture(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            if path == "/data.json":
+                data, ctype = json.dumps({"token": "s3cret-token", "items": [1, 2, 3]}).encode(), "application/json"
+            else:
+                data, ctype = pages.get(path, "<p>none</p>").encode(), "text/html"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    real_ask, real_pace = ba._ask_user, chrome.PACE
+    ba._ask_user, chrome.PACE = fake_dialog, (0.1, 0.3)
+    old_env = {k: os.environ.get(k) for k in ("BROWSER_CONFIRM", "FETCH_ALLOW_PRIVATE", "BROWSER_EVAL")}
+    os.environ.update(BROWSER_CONFIRM="consequential", FETCH_ALLOW_PRIVATE="1")
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    local = f"http://127.0.0.1:{srv.server_port}"
+    try:
+        os.environ["FETCH_ALLOW_PRIVATE"] = "0"
+        out = await E(action="new_tab", url=f"{local}/popup")
+        ok("browser+: new_tab checks the address too", "private" in out or "local" in out, out)
+        os.environ["FETCH_ALLOW_PRIVATE"] = "1"
+        # a banner over the button: refuse to click the banner by mistake; clear it; or force
+        out = await E(action="open", url=f"{local}/cover")
+        show = ref(out, 'button "Show details"')
+        out = await E(action="click", ref=show)
+        ok("browser+: a covered element is not clicked blindly", "covered by" in out and "We use cookies" in out, out)
+        out = await E(action="click", ref=ref(await E(action="state", text="Accept"), 'button "Accept all"'))
+        out = await E(action="click", ref=show)
+        ok("browser+: new text after an action is reported", "details shown" in out and "new text" in out, out)
+        await E(action="reload")
+        out = await E(action="click", ref=ref(await E(action="state"), 'button "Show details"'), force=True)
+        ok("browser+: force clicks through a banner", "details shown" in out, out)
+
+        # dialogs: dismissed unless armed; accept asks when the message sounds consequential
+        out = await E(action="open", url=f"{local}/dialogs")
+        ask_ref, name_ref = ref(out, 'button "Ask"'), ref(out, 'button "Name"')
+        out = await E(action="click", ref=ask_ref)
+        ok("browser+: a confirm is dismissed and the agent told how to accept", "dismissed" in out and "value='accept'" in out
+           and "answer: false" in out, out)
+        out = await E(action="dialog", value="accept")
+        out = await E(action="click", ref=ask_ref)
+        ok("browser+: an armed accept answers the confirm", "accepted as asked" in out and "answer: true" in out, out)
+        await E(action="dialog", value="accept", text="Ada")
+        out = await E(action="click", ref=name_ref)
+        ok("browser+: a prompt gets the armed answer", "name: Ada" in out, out)
+        answer["allow"], asked[:] = False, []
+        ba.S.last_dialog = "Delete your account?"
+        out = await E(action="dialog", value="accept")
+        ok("browser+: accepting a consequential dialog asks the user", out.startswith("The user declined") and asked, out)
+        answer["allow"] = True
+
+        # popups become tabs (rel=noopener too); tabs, switch, close
+        out = await E(action="open", url=f"{local}/popup")
+        out = await E(action="click", ref=ref(out, 'link "Open child"'))
+        ok("browser+: a target=_blank (noopener) link becomes a new current tab", "new tab t" in out and "Child page" in out, out)
+        opener = re.search(r"value='(t\d+)'", out).group(1)  # the click's note names the tab it came from
+        back = await E(action="switch_tab", value=opener)
+        ok("browser+: switch_tab goes to the opener", f"switched to tab {opener}" in back and "opener" in back, back[:110])
+        out = await E(action="click", ref=ref(await E(action="state"), 'button "Pop window"'))
+        ok("browser+: window.open becomes a tab too", "Second child" in out, out)
+        tabs_out = await E(action="tabs")
+        ok("browser+: tabs lists every tab, current marked",
+           len(ba.S.tabs) == 3 and tabs_out.count("* t") == 1 and "opener" in tabs_out, tabs_out[:110])
+        out = await E(action="close_tab")
+        ok("browser+: close_tab closes the current one and moves on", "closed tab" in out, out)
+        out = await E(action="switch_tab", value="t99")
+        ok("browser+: a wrong tab id lists the real ones", "no tab" in out and len(out.splitlines()) == 1 + len(ba.S.tabs), out)
+        await E(action="close")
+
+        # navigation history
+        await E(action="open", url=f"{local}/hover")
+        await E(action="open", url=f"{local}/select")
+        out = await E(action="back")
+        ok("browser+: back", "/hover" in out, out)
+        out = await E(action="forward")
+        ok("browser+: forward", "/select" in out, out)
+        out = await E(action="forward")
+        ok("browser+: forward with nowhere to go says so", "nothing to go forward" in out, out)
+
+        # dropdown options, select
+        out = await E(action="state")
+        sel = ref(out, "combobox")
+        out = await E(action="options", ref=sel)
+        ok("browser+: options lists a select's choices", "Medium (value m)" in out and "* Small" in out, out)
+        out = await E(action="select", ref=sel, value="Large")
+        ok("browser+: select picks one", "Large" in out, out)
+
+        # hover, drag, scroll to text, the read action
+        out = await E(action="open", url=f"{local}/hover")
+        out = await E(action="hover", ref=ref(out, 'clickable "Menu"') if "clickable" in out else "missing")
+        if "Hidden item" not in out:  # the menu div isn't a control; hover its spot instead
+            box = await ba.S.page.locator("#m").bounding_box()
+            out = await E(action="hover", x=box["x"] + 10, y=box["y"] + 10)
+        ok("browser+: hover reveals a menu", "Hidden item" in out, out)
+        out = await E(action="open", url=f"{local}/dnd")
+        out = await E(action="drag", ref=ref(out, 'draggable "Card A"'), to=ref(await E(action="state"), r'\w+ "Drop zone"')
+                      if ref(out, r'\w+ "Drop zone"') != "missing" else "")
+        if "dropped a" not in out:  # the drop zone has no role: drop on its middle
+            box = await ba.S.page.locator("#b").bounding_box()
+            out = await E(action="drag", ref=ref(await E(action="state"), 'draggable "Card A"'),
+                          to=f"{box['x'] + 100},{box['y'] + 60}")
+        ok("browser+: HTML5 drag and drop", "dropped a" in out, out)
+        await E(action="open", url=f"{local}/long")
+        out = await E(action="scroll", text="target paragraph")
+        ok("browser+: scroll to a phrase, with screen position", "scrolled to" in out and "screen" in out, out)
+        out = await E(action="read")
+        ok("browser+: read gives the page text", "Target paragraph is here" in out and "‹page:" in out, out)
+        out = await E(action="read", query="target paragraph")
+        ok("browser+: read with query", "Target paragraph" in out and "passages" in out, out)
+        # div soup: role-less controls get refs; a click by point works and is described
+        out = await E(action="open", url=f"{local}/divsoup")
+        tile = ref(out, 'clickable "Fancy tile"')
+        ok("browser+: a clickable div without a role gets a ref", tile != "missing", out)
+        out = await E(action="click", ref=tile)
+        ok("browser+: clicking it works", "tile clicked" in out, out)
+        await E(action="reload")
+        box = await ba.S.page.locator("div").first.bounding_box()
+        out = await E(action="click", x=box["x"] + 20, y=box["y"] + 10)
+        ok("browser+: click by x,y names what it hit", "tile clicked" in out and "div" in out, out)
+
+        # batch: several steps, one call
+        out = await E(action="open", url=f"{local}/msg")
+        note, keep = ref(out, 'textbox "Note"'), ref(out, 'button "Keep"')
+        out = await E(action="batch", steps=[{"action": "type", "ref": note, "text": "hello"},
+                                             {"action": "click", "ref": keep}])
+        ok("browser+: batch runs the steps in order", "step 1: [ok]" in out and "step 2: [ok]" in out
+           and "Saved successfully" in out, out)
+        out = await E(action="batch", steps=[{"action": "click", "ref": "999999"}, {"action": "click", "ref": keep}])
+        ok("browser+: batch stops at the first error", "step 1 (click) failed" in out and "step 2" not in out, out)
+
+        # network and console log, with secrets redacted
+        out = await E(action="open", url=f"{local}/api")
+        await asyncio.sleep(1)
+        net = await E(action="network")
+        num = re.search(r"(\d+) GET \S+ \S+ application/json[^\n]*data\.json", net)
+        ok("browser+: network lists the page's API call", num is not None, net)
+        out = await E(action="request", value=num.group(1) if num else "1")
+        ok("browser+: request shows the JSON with secrets redacted", '"items"' in out and "s3cret-token" not in out
+           and "aa.bb.cc" not in out and "redacted" in out, out)
+        out = await E(action="console")
+        ok("browser+: console shows logs and errors", "hello log" in out and "bad thing" in out, out)
+
+        # scripts: ask (default), allow, off
+        os.environ["BROWSER_EVAL"] = "ask"
+        answer["allow"], asked[:] = False, []
+        out = await E(action="eval", code="document.title")
+        ok("browser+: eval asks the user first", out.startswith("The user declined") and asked, out)
+        answer["allow"] = True
+        out = await E(action="eval", code="document.title")
+        ok("browser+: eval runs once allowed", "api" in out and "[ok] ran" in out, out)
+        os.environ["BROWSER_EVAL"] = "off"
+        out = await E(action="eval", code="1+1")
+        ok("browser+: eval off says so", "BROWSER_EVAL=off" in out, out)
+        os.environ["BROWSER_EVAL"] = "allow"
+
+        # screenshots (inline image), zoom, pdf, mobile view, solve
+        text, images = await B(action="screenshot", annotate=True)
+        ok("browser+: annotated screenshot returns the picture and the refs", images == 1 and "element refs" in text, text)
+        text, images = await B(action="screenshot", region="0,0,200,100", image=False)
+        ok("browser+: zoom, without the picture when image=false", images == 0 and "zoomed" in text, text)
+        out = await E(action="pdf")
+        pdf_path = re.search(r"PDF: (\S+\.pdf)", out)
+        ok("browser+: pdf saves the page", pdf_path and Path(pdf_path.group(1)).read_bytes()[:4] == b"%PDF", out)
+        out = await E(action="device", value="mobile")
+        width = await E(action="eval", code="screen.width")
+        ok("browser+: mobile view", "mobile" in out and "390" in width, width)
+        await E(action="device", value="desktop")
+        out = await E(action="solve")
+        ok("browser+: solve on a normal page", "no bot check" in out, out)
+        out = await E(action="dialog", value="maybe")
+        ok("browser+: a bad dialog value is explained", "accept or dismiss" in out, out)
+        # saved logins: filled by the server, only on their own site, never shown to the model
+        import credentials
+        os.environ["CREDENTIALS_STORE"] = "file"
+        credentials.FILE = ba.store.STATE / "credentials.json"
+        pw_value = "Sup3r-Secret-pw!"
+        credentials.save("127.0.0.1", "ada", pw_value)
+        credentials.save("example.com", "bob", "other-site-pw-99")
+        out = await E(action="open", url=f"{local}/login")
+        out = await E(action="logins")
+        ok("browser+: logins lists sites and usernames, marks this one", "* 127.0.0.1  (ada)" in out and pw_value not in out, out)
+        asked[:] = []
+        out = await E(action="login")
+        ok("browser+: login fills the saved username and password and submits", "Welcome ada (16 chars)" in out
+           and pw_value not in out and not asked, out)
+        out = await E(action="eval", code="document.querySelector('[type=password]').value")
+        ok("browser+: the password is scrubbed from script results", pw_value not in out and "[redacted]" in out, out)
+        out = await E(action="read")
+        ok("browser+: and from the page text", pw_value not in out, out)
+        await E(action="reload")
+        st = await E(action="state")
+        user_ref, pass_ref = ref(st, 'textbox "Username"'), ref(st, 'textbox "Password"')
+        out = await E(action="type", ref=user_ref, text="{{password}}")
+        ok("browser+: {{password}} never goes into a text field", "only goes into a password field" in out, out)
+        out = await E(action="type", ref=pass_ref, text="{{password:example.com}}")
+        ok("browser+: another site's login is refused here", "only filled on example.com" in out, out)
+        out = await E(action="type", ref=pass_ref, text="{{password:nosuch.org}}")
+        ok("browser+: an unknown site says how to save one", "login-save" in out, out)
+        out = await E(action="batch", steps=[{"action": "type", "ref": user_ref, "text": "{{username}}"},
+                                             {"action": "type", "ref": pass_ref, "text": "{{password}}", "enter": True}])
+        ok("browser+: placeholders work in type (and batch)", "Welcome ada" in out and pw_value not in out, out)
+        await E(action="reload")
+        st = await E(action="state")
+        asked[:] = []
+        out = await E(action="type", ref=ref(st, 'textbox "Password"'), text="typed-by-agent-77")
+        ok("browser+: a password the agent was given is typed without asking", "filled (hidden)" in out and not asked
+           and "typed-by-agent-77" not in out, out)
+        os.environ["BROWSER_SECRETS"] = "ask"
+        answer["allow"] = False
+        out = await E(action="type", ref=ref(st, 'textbox "Password"'), text="typed-by-agent-77")
+        ok("browser+: BROWSER_SECRETS=ask asks first", out.startswith("The user declined"), out)
+        os.environ.pop("BROWSER_SECRETS")
+        asked[:] = []
+        out = await E(action="type", ref=ref(st, 'textbox "Card number"'), text="4111111111111111")
+        ok("browser+: a card number still needs the user's OK", out.startswith("The user declined") and asked, out)
+        answer["allow"] = True
+        log = (ba.store.STATE / "browser-actions.jsonl").read_text()
+        ok("browser+: no password in the audit log", pw_value not in log and "typed-by-agent-77" not in log)
+        os.environ.pop("CREDENTIALS_STORE")
+        out = await E(action="close")
+        ok("browser+: close shuts every tab", "closed" in out and ba.S.page is None, out)
+        log = (ba.store.STATE / "browser-actions.jsonl").read_text()
+        ok("browser+: new actions are audited", all(f'"browser_{a}"' in log for a in ("hover", "drag", "eval", "dialog", "network")))
+        del base64
+    finally:
+        srv.shutdown()
+        await ba.close()
+        ba._ask_user, chrome.PACE = real_ask, real_pace
+        for key, value in old_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
 async def main():
     _reset()
     groups = (unit_tests, telegram_files_tests, agent_tests, search_tests, paper_tests, fetch_tests, reddit_tests, social_tests, download_tests, discover_tests,
               llm_tests, research_tests, degradation_tests, media_tests, media_quality_tests, data_tests, usage_test,
-              browser_tests, transport_stdio, transport_http, accounts_tests, personal_tests, chat_tests, toolsearch_tests, jobs_tests, shopping_tests,
+              browser_tests, browser_full_tests, transport_stdio, transport_http, accounts_tests, personal_tests, chat_tests, toolsearch_tests, jobs_tests, shopping_tests,
               ocr_tests, alerts_tests, genuine_tests, searchquality_tests)
     only = [a for a in sys.argv[1:] if not a.startswith("--")]  # e.g. `uv run test_stack.py media_tests`
     for group in [g for g in groups if not only or g.__name__ in only]:
