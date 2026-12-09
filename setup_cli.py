@@ -8,6 +8,8 @@
   uv run setup_cli.py open-chrome <site> open that site's login page in the agent Chrome
   uv run setup_cli.py export-cookies F   the agent Chrome's logins into F; import-cookies F loads them on a server
   uv run setup_cli.py export-env F       a .env for a Linux server (LLM keys resolved, auth token added)
+  uv run setup_cli.py login-save SITE    save a site's username and password for the browser tool (asked here,
+                                         never through the agent); login-list, login-remove SITE
 Set WSM_ENV_FILE to use another env file (tests)."""
 import argparse
 import asyncio
@@ -21,6 +23,27 @@ import accounts
 COLOURS = {"ready": "32", "needs_key": "33", "needs_login": "33", "waiting_for_user": "36", "broken": "31",
            "disabled": "90", "unknown": "90"}
 USE_COLOUR = sys.stdout.isatty() and "NO_COLOR" not in os.environ
+
+
+def login_cmd(cmd: str, site: str) -> int:
+    """Saved logins: the agent fills them in with {{username}}/{{password}} or browser(action='login'), only on
+    the site itself, and never sees the password."""
+    import credentials
+    if cmd == "login-list":
+        saved = credentials.sites()
+        print("\n".join(f"  {s}  ({u or 'no username'})" for s, u in sorted(saved.items())) or "  no saved logins")
+        return 0
+    if cmd == "login-remove":
+        print("  removed" if credentials.remove(site) else f"  no saved login for {site}")
+        return 0
+    username = input(f"  username or email for {site}: ").strip()
+    password = getpass.getpass(f"  password for {site} (not shown): ")
+    if not password:
+        print("  nothing saved: the password was empty")
+        return 1
+    saved = credentials.save(site, username, password)
+    print(f"  saved the login for {saved}. It is filled in only on {saved} and its subdomains, over HTTPS.")
+    return 0
 
 
 def paint(text: str, code: str) -> str:
@@ -122,6 +145,8 @@ async def run(args) -> int:
         return 0 if rec["status"] == "ready" else 1
     elif args.cmd == "set-key":
         prompt_key(args.name)
+    elif args.cmd in ("login-save", "login-list", "login-remove"):
+        return login_cmd(args.cmd, getattr(args, "site", ""))
     elif args.cmd in ("export-cookies", "import-cookies", "export-env"):
         from pathlib import Path
 
@@ -152,6 +177,10 @@ def main() -> int:
     sub.add_parser("connect").add_argument("source")
     sub.add_parser("test").add_argument("source")
     sub.add_parser("set-key").add_argument("name", metavar="ENV_NAME")
+    sub.add_parser("login-save", help="save a site's login for the browser tool (password asked without echo)"
+                   ).add_argument("site")
+    sub.add_parser("login-list", help="the saved logins (sites and usernames)")
+    sub.add_parser("login-remove", help="forget a saved login").add_argument("site")
     sub.add_parser("open-chrome").add_argument("site")
     sub.add_parser("telegram-login", help="log in to Telegram (phone, code, 2FA) in this terminal; read-only use")
     ec = sub.add_parser("export-cookies", help="the agent Chrome's cookies into FILE (0600), for a server")

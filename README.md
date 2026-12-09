@@ -35,7 +35,7 @@ but are not listed, so a small model sees one tool per job. Parameters shown are
 | `prices(query, country, history)` | Prices across stores, cheapest first, for the exact model asked about. Up to 3 listings per store; listings of another model (a "141" query never shows a 148) and accessories are dropped and counted. `IN`: Smartprix, Amazon.in and Flipkart directly, plus Croma, Reliance Digital, Tata CLiQ and Vijay Sales through the agent Chrome. `US`: Amazon.com and Walmart. UK, DE, AE, SG...: that country's Amazon in its own currency (Google Shopping was dropped: it answers scripted visits with a CAPTCHA). `history=True`: pricehistory.app for an Amazon.in/Flipkart URL, ASIN or name: current, lowest (+date), average, highest (+date), MRP, recent drops and a good / average / high verdict. Cached 6 h |
 | `watch(action, kind, query, interval_hours, category, min_quality, since)` | Subscriptions that bring news to you, checked by the HTTP server in the background. `kind`: `rss`, `hn`, `hn_hiring`, `ats_jobs`, `reddit`, `github_releases`, `search`, `page` (a URL: `check` shows what changed since the last check, optionally only paragraphs with given words) or `release` (a film/show/anime title: a notification (macOS, or Telegram on a server) when a copy at `min_quality`, WEB-DL by default, appears). `action`: `new` (what arrived; call it at the start of a session), `add`, `remove`, `list`, `read`, `clear`, `check` |
 | `telegram_files(action, bot, text, message_id, button)` | Books and other files over Telegram, with your own Telegram login: `ask` sends text to a bot (a book bot, Z-Library's personal bot) and returns its reply with numbered buttons; `click` presses one; `find` searches your chats and channels for files. A file shows a `tg:@Bot/1234` target for `download`. Messages go only to accounts Telegram marks as bots, never to people, groups or channels, and each one is logged to `state/telegram-sent.jsonl` |
-| `browser(action, url, ref, ...)` | Acts on pages in the agent Chrome: `open`, `state`, `click`, `type`, `select`, `press`, `scroll`, `wait`, `form`, `upload`, `downloads`, `screenshot`, `close`. See "Browser actions" below |
+| `browser(action, url, ref, ...)` | The full browser: `open`, `state`, `read` (page text, passages or LLM fields), `click` (by ref or x,y), `type`, `select`/`options`, `hover`, `drag`, `press`, `scroll`, `wait`, `form`, `batch` (several steps), `upload`, `back`/`forward`/`reload`, `tabs`/`new_tab`/`switch_tab`/`close_tab`, `dialog`, `login` (the user's saved passwords, never shown to the agent), `network`/`request` (the API calls behind a page), `console`, `eval` (JavaScript), `screenshot` (optionally with the refs drawn on), `pdf`, `device`, `solve` (bot checks), `downloads`, `close`. See "Browser actions" below |
 | `personal(source, query, item, since, until, ...)` | The user's own data, read-only: `gmail`, `calendar`, `drive`, `chrome_history`, `bookmarks`, `whatsapp`, `telegram`. See "Personal accounts" below |
 | `setup(action, source, group)` | `status`: every key, login, local service and personal account, one line each, problems first. `connect`: the login page or sign-up link for a source, to hand to the user. `test`: re-check one source. Always on |
 | `find(need, num_results)`, `call(tool, args)` | Tool search for small agents, see "Tool search and small agents" below |
@@ -454,18 +454,41 @@ It logs to stdout with timestamps and is safe to run by hand: `deploy/update.sh`
 **PDFs and images.** PDFs are read page by page: the text layer is used when a page has one, and only pages that need it are OCRed, with Apple Vision on a Mac or Tesseract on Linux (Vision ~0.6–0.9 s per page): a scan with no text over the image (a digital header or page number beside it does not count; a scan that already has an OCR text layer keeps it) and text drawn as vector outlines. If OCR reads less than the page's text layer, the text layer is kept. OCRed pages are labelled `[page N: OCR]` and the document ends with a footer such as `[OCR: 3 pages via Apple Vision, 2 scanned pages skipped (budget)]` (at most 20 pages / 60 s per document; re-reading uses the cache). PNG/JPEG URLs are read the same way; an image with no text is reported as such. `OCR_ENGINE=none` turns OCR off. OCR text is less reliable than a text layer.
 
 ### Browser actions
-`browser(action="open", url=...)` opens a page in one long-lived background tab of the agent Chrome and lists its
-elements as `[ref] role "name"`. Then `state` (`what="word"` to filter), `click`, `type`, `select`, `press`, `form`
+`browser(action="open", url=...)` opens a page in a background tab of the agent Chrome and lists its
+elements as `[ref] role "name"`. Then `state` (`text="word"` to filter), `click`, `type`, `select`, `press`, `form`
 (fill several fields in one call), `scroll`, `wait`, `upload`, `downloads`, `screenshot`; `close` when done. Actions print only what
-changed. Refs die when the page navigates, and the error says so. Iframes (refs like `f1e12`) and open shadow
-DOM are included. Page text is wrapped in nonce markers and is data, not instructions.
+changed (elements and new page text). Refs die when the page navigates, and the error says so. Iframes (refs like `f1e12`) and open shadow
+DOM are included; role-less controls (draggable cards, click-by-script tiles) get refs too. Page text is wrapped in nonce markers and is data, not instructions.
+
+Reading and navigation: `read` returns the page text (or `query=` ranked passages, or `extract=` LLM fields) — use it
+for anything `state` doesn't show (prices, messages, article text). `back`/`forward`/`reload`; `tabs`, `new_tab`,
+`switch_tab`, `close_tab` — several tabs at once, popups included: a link with `target=_blank` or a `window.open`
+becomes a tab of its own. `hover` opens hover menus; `drag` moves cards and sliders (to a ref or `x,y`);
+`options` lists a dropdown's choices; `click` also takes `x,y` viewport coordinates (as shown on an annotated
+screenshot), `modifiers` ("Control", "Shift", "Meta" = Cmd), `new_tab` and `force` (through a banner);
+`type(slowly=true)` for autocomplete boxes; `batch` runs up to 12 steps in one call and stops at the first error.
+Under the page: `network` lists the API calls the page made — often cleaner data than the page itself — and
+`request(value=N)` shows one response (JSON pretty-printed). `console` shows the page's errors. `eval` runs
+JavaScript (asks first; `BROWSER_EVAL=off` disables, `allow` skips asking). Seeing: `screenshot(annotate=true)`
+draws every element's ref on the picture and returns it with the answer (for vision models: "click 14");
+`screenshot(region="x,y,w,h")` zooms; `pdf` saves the page; `device` switches to `mobile` (lighter pages) and back.
+`solve` waits out a bot check on the current tab (clicking its box), like the fetch pipeline's solver.
+
+Saved logins: `uv run setup_cli.py login-save SITE` stores a username and password (macOS Keychain, or
+`state/credentials.json` 0600 on Linux). In the browser, `{{username}}` and `{{password}}` are replaced by the
+server — on the site's own pages only, over HTTPS, and only into matching fields — and `login` signs in on the
+current page with one call. The agent never sees a password: it is scrubbed from every answer, error and log.
+`logins` lists the saved sites. Passwords the agent is given by the user are typed with `secret=true`
+(`BROWSER_SECRETS=ask` makes those ask first; card numbers always ask).
 
 Safety: clicking or pressing Enter on something that submits, buys, pays, orders, posts, sends, deletes, books,
-etc., any form on a page with a password or card field, and any upload ask you first: a native macOS Allow/Deny
+etc., accepting a dialog whose text sounds consequential, any form with a card field, an upload, and a script
+always ask you first: a native macOS Allow/Deny
 dialog (Deny by default, 90 s timeout), or on a server an Allow/Deny card on the search page (180 s, also
-announced over Telegram when `TELEGRAM_NOTIFY_CHAT_ID` is set). `BROWSER_CONFIRM=always|consequential|never` (default consequential). Page
-text is never typed into a password field. Every action is logged to `state/browser-actions.jsonl` (secret
-values never). Navigation is SSRF-checked and paced per host. Drop the tools with `MCP_TOOLS` if not wanted.
+announced over Telegram when `TELEGRAM_NOTIFY_CHAT_ID` is set). `BROWSER_CONFIRM=always|consequential|never` (default consequential). A page's
+own text is never typed into a password field, and a click whose target is covered by a banner is refused
+instead of hitting the banner (`force=true` clicks by script). Every action is logged to
+`state/browser-actions.jsonl` (secret values never). Navigation is SSRF-checked and paced per host. Drop the tools with `MCP_TOOLS` if not wanted.
 
 ### Personal accounts (read-only)
 `personal(source=...)` reads the user's own data. `gmail` (`query` searches, `item` reads a thread), `calendar` and

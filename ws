@@ -158,16 +158,32 @@ TOOL_OF = {"search": "web_search", "fetch": "fetch_page", "news": "news_search",
            "browse": "browser_open"}  # `ws help search` shows web_search's card
 WINDOWED = {"web_search", "fetch_page", "paper_fetch"}  # tools with a max_chars argument
 # ws browse SUBCOMMAND ...: the browser tools; the words after the subcommand fill these arguments in order
-BROWSE = {"open": ("browser_open", ["url"]), "state": ("browser_state", ["find"]), "click": ("browser_click", ["ref"]),
-          "type": ("browser_type", ["ref", "text"]), "select": ("browser_select", ["ref", "value"]),
-          "press": ("browser_press", ["key"]), "scroll": ("browser_scroll", ["amount"]),
-          "wait": ("browser_wait", ["what", "value"]), "close": ("browser_close", []),
-          "shot": ("browser_screenshot", []), "downloads": ("browser_downloads", [])}
+# `ws browse SUBCOMMAND ...`: every action of the merged browser tool; words fill arguments in order
+BROWSE = {"open": ("browser", ["url"], "open"), "state": ("browser", [], "state"),
+          "read": ("browser", [], "read"), "click": ("browser", ["ref"], "click"),
+          "type": ("browser", ["ref", "text"], "type"), "select": ("browser", ["ref", "value"], "select"),
+          "options": ("browser", ["ref"], "options"), "press": ("browser", ["key"], "press"),
+          "hover": ("browser", ["ref"], "hover"), "drag": ("browser", ["ref", "to"], "drag"),
+          "scroll": ("browser", ["amount"], "scroll"), "wait": ("browser", ["what", "value"], "wait"),
+          "back": ("browser", [], "back"), "forward": ("browser", [], "forward"), "reload": ("browser", [], "reload"),
+          "tabs": ("browser", [], "tabs"), "new-tab": ("browser", ["url"], "new_tab"),
+          "switch": ("browser", ["value"], "switch_tab"), "close-tab": ("browser", ["value"], "close_tab"),
+          "dialog": ("browser", ["value"], "dialog"), "network": ("browser", [], "network"),
+          "request": ("browser", ["value"], "request"), "console": ("browser", [], "console"),
+          "eval": ("browser", ["code"], "eval"), "shot": ("browser", [], "screenshot"),
+          "pdf": ("browser", [], "pdf"), "device": ("browser", ["value"], "device"),
+          "solve": ("browser", [], "solve"), "login": ("browser", ["value"], "login"),
+          "logins": ("browser", [], "logins"), "close": ("browser", [], "close"),
+          "downloads": ("browser", [], "downloads")}  # forms and batch: ws call browser '{"action": "batch", ...}'
 
 
-BROWSE_HELP = """ws browse open URL | state [--find WORD] | click REF | type REF TEXT [--enter] | select REF VALUE
-  | press KEY | scroll [PIXELS] | wait load|ms|text|selector [VALUE] | shot | downloads | close
-REF is the [number] shown by open/state. Several fields at once: ws call browser_form '{"fields": [...]}'. Close the tab when done."""
+BROWSE_HELP = """ws browse open URL | state [--find WORD] | read [-q QUERY] | click REF [--new-tab] [--force] | hover REF | X Y
+  | type REF TEXT [--enter] [--slowly] | select REF VALUE | options REF | drag REF TO | press KEY
+  | scroll [PIXELS|-q TEXT] | wait load|ms|text|selector [VALUE] | back | forward | reload
+  | tabs | new-tab URL | switch T | close-tab [T] | dialog accept|dismiss | network [--all] | request N
+  | console [LEVEL] | eval CODE | shot [--annotate|--full] | pdf | device mobile|desktop | solve
+  | login [SITE] | logins | downloads | close     REF = the [number] from open/state.
+Several fields at once, or several steps: ws call browser '{"action": "form"|"batch", ...}'. Close the tab when done."""
 
 
 TOOL_WORDS = {"download", "transcript", "prices", "watch", "setup", "personal", "browser", "find"}  # one-word tool names
@@ -243,17 +259,31 @@ def request_for(command: str, rest: list[str]) -> tuple[str, dict]:
     elif command == "browse":
         if not rest or rest[0] not in BROWSE:
             die(f"usage: ws browse {'|'.join(BROWSE)} [words]. Run: ws help browse")
-        words, o = parse(rest[1:], {"--find": "find", "--start": "start"})
-        tool, names = BROWSE[rest[0]]
-        args = {**dict(zip(names, words[:len(names)])), **o}
-        if "--enter" in words:
-            args["enter"] = True
-        if len(words) > len(names):  # unquoted text for browser_type: the rest belongs to the last argument
-            args[names[-1]] = " ".join(w for w in words[len(names) - 1:] if w != "--enter")
-        for key in ("ref", "amount", "start"):
-            if str(args.get(key, "")).lstrip("-").isdigit():
-                args[key] = int(args[key])
-        needed = all(n in args for n in names if n not in ("find", "amount", "value"))
+        words, o = parse(rest[1:], {"--find": "text", "--start": "start", "-q": "query"})
+        tool, names, action = BROWSE[rest[0]]
+        args = {"action": action, **{n: w for n, w in zip(names, words[:len(names)])}, **o}
+        for flag, arg in (("--enter", "enter"), ("--slowly", "slowly"), ("--annotate", "annotate"),
+                          ("--full", "full"), ("--force", "force"), ("--new-tab", "new_tab"), ("--all", "all")):
+            if flag in words:
+                args[arg] = True
+        if len(words) > len(names) and names:  # unquoted text: the rest belongs to the last argument
+            args[names[-1]] = " ".join(w for w in words[len(names) - 1:] if not w.startswith("--"))
+        if len(words) > len(names) and not names:  # e.g. `ws browse read some question`: it is the query
+            args["query"] = " ".join(words)
+        if action == "click" and len(words) >= 2 and all(w.replace(".", "", 1).lstrip("-").isdigit() for w in words[:2]):
+            args = {"action": "click", "x": float(words[0]), "y": float(words[1]), **o}
+        if action == "hover" and len(words) == 2 and all(w.replace(".", "", 1).lstrip("-").isdigit() for w in words):
+            args = {"action": "hover", "x": float(words[0]), "y": float(words[1])}
+        for key in ("amount", "start", "timeout", "max_chars"):
+            v = args.get(key)
+            if isinstance(v, str) and v.lstrip("-").isdigit():
+                args[key] = int(v)
+        if isinstance(args.get("x"), str) or isinstance(args.get("y"), str):
+            args["x"], args["y"] = float(args.get("x", 0)), float(args.get("y", 0))
+        optional = ({"amount"} if action == "scroll" else {"value"} if action == "login" else set())
+        if action == "scroll" and "query" in args:  # `ws browse scroll -q "phrase"` scrolls to the phrase
+            args["text"] = args.pop("query")
+        needed = all(n in args and args[n] != "" for n in names if n not in optional)
     elif re.fullmatch(r"[a-z][a-z0-9_]+", command) and "_" in command or command in TOOL_WORDS:
         # a tool's own name (ws server_status, ws crawl_site '{...}'): run it, as `ws call` would
         return request_for("call", [command, *rest])

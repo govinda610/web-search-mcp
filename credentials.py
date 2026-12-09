@@ -1,0 +1,82 @@
+"""Saved site logins for the browser tool. The agent never sees a password: it writes {{username}} and
+{{password}} (or calls browser(action='login')) and the server fills them in, only on the site the login belongs
+to. Stored in the macOS Keychain (service web-search-mcp-login) or, on Linux, in state/credentials.json (0600).
+Add one in a terminal: uv run setup_cli.py login-save github.com"""
+import json
+import os
+import subprocess
+import sys
+
+import store
+
+SERVICE = "web-search-mcp-login"
+SITES = store.STATE / "login-sites.json"      # site -> username (names only; the passwords are elsewhere)
+FILE = store.STATE / "credentials.json"        # the Linux store: site -> {"u", "p"}
+
+
+def _keychain() -> bool:
+    return os.environ.get("CREDENTIALS_STORE", "keychain" if sys.platform == "darwin" else "file") == "keychain"
+
+
+def _norm(site: str) -> str:
+    site = site.strip().lower().removeprefix("https://").removeprefix("http://").split("/")[0]
+    return site.removeprefix("www.")
+
+
+def sites() -> dict:
+    """Saved sites and their usernames."""
+    if not _keychain():
+        return {k: v["u"] for k, v in store.load_json(FILE).items()}
+    return store.load_json(SITES)
+
+
+def save(site: str, username: str, password: str) -> str:
+    site = _norm(site)
+    if not site or not password:
+        raise ValueError("a site and a password are needed")
+    if _keychain():
+        subprocess.run(["security", "add-generic-password", "-U", "-s", SERVICE, "-a", site,
+                        "-w", json.dumps({"u": username, "p": password})], check=True, capture_output=True)
+        names = store.load_json(SITES)
+        names[site] = username
+        store.save_json(SITES, names)
+    else:
+        data = store.load_json(FILE)
+        data[site] = {"u": username, "p": password}
+        store.save_json(FILE, data, private=True)
+    return site
+
+
+def remove(site: str) -> bool:
+    site = _norm(site)
+    if _keychain():
+        subprocess.run(["security", "delete-generic-password", "-s", SERVICE, "-a", site], capture_output=True, check=False)
+        names = store.load_json(SITES)
+        found = names.pop(site, None) is not None
+        store.save_json(SITES, names)
+        return found
+    data = store.load_json(FILE)
+    found = data.pop(site, None) is not None
+    store.save_json(FILE, data, private=True)
+    return found
+
+
+def get(site: str) -> tuple[str, str] | None:
+    """(username, password) of a saved site, or None."""
+    site = _norm(site)
+    if not _keychain():
+        entry = store.load_json(FILE).get(site)
+        return (entry["u"], entry["p"]) if entry else None
+    r = subprocess.run(["security", "find-generic-password", "-s", SERVICE, "-a", site, "-w"],
+                       capture_output=True, text=True, check=False)
+    if r.returncode != 0:
+        return None
+    entry = json.loads(r.stdout.strip())
+    return entry["u"], entry["p"]
+
+
+def match(host: str) -> str | None:
+    """The saved site a page's host belongs to (github.com covers gist.github.com), longest match first."""
+    host = (host or "").lower().removeprefix("www.")
+    hits = [s for s in sites() if host == s or host.endswith("." + s)]
+    return max(hits, key=len) if hits else None
