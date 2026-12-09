@@ -13,7 +13,8 @@ from urllib.parse import urlparse
 NETWORK_KEEP, CONSOLE_KEEP, EVAL_TIMEOUT = 300, 200, 10
 DATA_TYPES = {"Document", "XHR", "Fetch", "EventSource", "WebSocket"}  # what the page's code asked for; the rest is page furniture
 REDACTED = "[redacted]"
-SECRET_KEY = re.compile(r"password|passwd|secret|token|session|cookie|csrf|xsrf|auth|api_?key|credential|otp|cvv|card", re.IGNORECASE)
+SECRET_KEY = re.compile(r"password|passwd|pwd|^pass$|^pw$|passphrase|secret|token|session|cookie|csrf|xsrf|auth|"
+                        r"api_?key|credential|otp|cvv|card", re.IGNORECASE)
 SECRET_HEADER = re.compile(r"token|secret|session|auth|password|passwd|cookie|key", re.IGNORECASE)
 PLAIN_HEADERS = {"content-type", "accept", "user-agent", "referer", "origin", "cache-control"}
 AUTHOR = re.compile(r"(?:^|[_-])[Aa]uthors?(?![a-z])")
@@ -23,7 +24,7 @@ BEARER = re.compile(r"\b(Bearer\s+)[\w.\-~+/=]{20,}", re.IGNORECASE)
 # quoted or running up to the next separator. `?` and `#` end a bare value so a URL's query is read as pairs.
 PAIR = re.compile(r"""(?P<kq>["']?)(?P<key>[\w.\-\[\]]{1,64})(?P=kq)(?P<sep>\s*[=:]\s*)
                       (?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)'|(?P<bare>[^&\s,;}?#]*))""", re.VERBOSE)
-BODY = re.compile(r"\breturn\b|;")  # code containing this is a function body, not an expression
+RETURNS = re.compile(r"\breturn\b")  # a function body; anything else runs like the DevTools console
 LEVELS = {"verbose": "debug", "warn": "warning", "err": "error"}  # other spellings a caller may use
 KNOWN_LEVELS = {"error", "warning", "info", "debug", "log"}
 API_LEVELS = {"log": "log", "info": "info", "warning": "warning", "error": "error", "debug": "debug",  # console.xxx -> our level
@@ -277,7 +278,10 @@ async def attach(cdp) -> Recorder:
                            ("Network.loadingFailed", _failed), ("Runtime.consoleAPICalled", _console_api),
                            ("Runtime.exceptionThrown", _exception), ("Log.entryAdded", _log_entry)):
         cdp.on(event, lambda e, handler=handler: handler(rec, e))
-    for domain in ("Network", "Runtime", "Log"):
+    # Chrome keeps response bodies for getResponseBody; cap them (20 MB per tab, 5 MB per response) so a long
+    # session on a heavy site doesn't grow the agent Chrome without bound
+    await cdp.send("Network.enable", {"maxTotalBufferSize": 20_000_000, "maxResourceBufferSize": 5_000_000})
+    for domain in ("Runtime", "Log"):
         await cdp.send(f"{domain}.enable")
     return rec
 
@@ -320,7 +324,8 @@ def console(rec: Recorder, level: str = "", limit: int = 50) -> str:
     if len(rec.console) > len(matching):
         head += f" ({len(rec.console) - len(matching)} other levels not shown)"
     if len(matching) > len(shown):
-        head += f" ({len(matching) - len(shown)} earlier not shown: limit={CONSOLE_KEEP} shows all)"
+        head += (f" ({len(matching) - len(shown)} earlier not shown; "
+                 "browser(action='console', value='error') narrows it to errors)")
     return "\n".join([head] + [f'[{c["level"]}] {c["text"]}' for c in shown])
 
 
@@ -400,16 +405,16 @@ async def evaluate(cdp, code: str, object_id: str | None = None, max_chars: int 
     """Run code in the page and return its value compactly. `code` is an expression (document.title, may use
     `await`) or a function body with `return` / `;`. With object_id (from DOM.resolveNode) the element is `this`
     and `el`. A script error comes back as "the script threw: ..." instead of a Python exception."""
-    code, started = code.strip(), time.monotonic()
-    is_body = bool(BODY.search(code))  # `return` or `;` means statements; anything else is one expression
-    wrapped = code if is_body else f"return ({code});"
-    if object_id:
+    code, started = code.strip().rstrip(";").strip(), time.monotonic()
+    is_body = bool(RETURNS.search(code))
+    if object_id:  # no repl mode on an element: an expression is returned; statements without return give undefined
+        wrapped = code if is_body or ";" in code else f"return ({code});"
         call = cdp.send("Runtime.callFunctionOn", {
             "objectId": object_id, "functionDeclaration": f"async function(el) {{ {wrapped} }}",
             "arguments": [{"objectId": object_id}], "returnByValue": True, "awaitPromise": True})
-    else:  # repl mode lets a plain expression use `await`
+    else:  # repl mode, like the DevTools console: several statements, `await`, and the last value comes back
         call = cdp.send("Runtime.evaluate", {
-            "expression": f"(async () => {{ {wrapped} }})()" if is_body else code, "returnByValue": True,
+            "expression": f"(async () => {{ {code} }})()" if is_body else code, "returnByValue": True,
             "awaitPromise": True, "replMode": not is_body, "timeout": EVAL_TIMEOUT * 1000})
     try:
         r = await asyncio.wait_for(call, EVAL_TIMEOUT + 2)

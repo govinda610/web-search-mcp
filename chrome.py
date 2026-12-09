@@ -26,7 +26,6 @@ START_WAIT = 15 if sys.platform == "darwin" else 40  # seconds for a Chrome we s
 CONNECT_TIMEOUT = 30_000  # ms to attach over CDP: a Chrome with many tabs open takes up to ~25 s
 PACE = (2.5, 5.0)  # seconds between page loads on one host: human-like, never a burst
 _last_load: dict[str, float] = {}
-_pace_lock = asyncio.Lock()
 
 # Paths that are a site's login screen rather than its content.
 _LOGIN_PATH = re.compile(
@@ -267,12 +266,13 @@ async def open_tab(b, url: str = "about:blank", kind: str = "work"):
 
 
 async def pace(host: str) -> None:
-    """Wait so loads on one host are a few seconds apart, with jitter."""
-    async with _pace_lock:
-        wait = _last_load.get(host, 0) + random.uniform(*PACE) - time.monotonic()
-        if wait > 0:
-            await asyncio.sleep(wait)
-        _last_load[host] = time.monotonic()
+    """Wait so loads on one host are a few seconds apart, with jitter. Each call reserves its slot at once (no
+    lock held while sleeping), so waiting for one host never delays loads on another."""
+    now = time.monotonic()
+    slot = max(now, _last_load.get(host, 0) + random.uniform(*PACE)) if host in _last_load else now
+    _last_load[host] = slot
+    if slot > now:
+        await asyncio.sleep(slot - now)
 
 
 async def is_login_wall(page) -> bool:
