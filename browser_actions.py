@@ -94,6 +94,7 @@ CLIENT: contextvars.ContextVar[str] = contextvars.ContextVar("wsm_browser_client
 CONNECT_LOCK = asyncio.Lock()
 _SHARED_NAMES = frozenset(vars(SH))
 CLIENT_IDLE_FORGET = 3600  # a client with no tabs, unused this long, is forgotten
+EVICT_IDLE = int(os.environ.get("BROWSER_EVICT_IDLE", "300"))  # seconds quiet before another agent may take its tabs
 
 
 def _state() -> _State:
@@ -441,20 +442,32 @@ async def tab():
         if _carry_on():  # the page closed its own tab (window.close)
             return S.page
     await _connect()
-    _room_for_tab()
+    await _room_for_tab()
     page = await chrome.open_tab(SH.browser, kind="actions")
     _use(await _setup(page))
     return S.page
 
 
-def _room_for_tab() -> None:
-    """Tabs are capped per client and across all of them (every one is a Chrome renderer)."""
+async def _room_for_tab() -> None:
+    """Tabs are capped per client and across all of them (every one is a Chrome renderer). At the total cap, the tabs
+    of agents that went quiet for EVICT_IDLE seconds are closed to make room (a run that ended without closing)."""
     if len(_live_tabs()) >= MAX_ACTION_TABS:
         raise BrowserError(f"{MAX_ACTION_TABS} tabs are open already; close one with browser(action='close_tab', "
                            "value='t1') first, or open the page in this tab with action='open'.")
     if _total_tabs() >= MAX_TABS_TOTAL:
-        raise BrowserError(f"{MAX_TABS_TOTAL} browser tabs are open across all agents; close some "
-                           "(browser(action='close_tab')) or wait: tabs unused for 15 minutes close by themselves.")
+        now, me = time.time(), _state()
+        for other in sorted((s for s in STATES.values() if s is not me and _open_count(s) and now - s.used > EVICT_IDLE),
+                            key=lambda s: s.used):
+            for page in list(other.tabs.values()):
+                with contextlib.suppress(Exception):
+                    await page.close()
+            _reset_tabs(other)
+            other.notes.append("your browser tabs were closed to make room for another agent (you were idle for "
+                               f"{EVICT_IDLE // 60}+ minutes); browser(action='open') starts again")
+            if _total_tabs() < MAX_TABS_TOTAL:
+                return
+        raise BrowserError(f"{MAX_TABS_TOTAL} browser tabs are open across all agents, all in use in the last "
+                           f"{EVICT_IDLE // 60} minutes; close some (browser(action='close_tab')) or try again shortly.")
 
 
 # --- snapshot ---------------------------------------------------------------------------------
@@ -2064,7 +2077,7 @@ async def _open_tab(url: str, head: str, isolated: bool = False) -> str:
     target_url = _target(url)
     await _vet(target_url)
     await tab()
-    _room_for_tab()
+    await _room_for_tab()
     came_from = S.cur
     if isolated:
         page, S.context_id = await chrome.open_isolated(SH.browser, await _browser_cdp(), S.context_id)

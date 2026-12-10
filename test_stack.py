@@ -2727,7 +2727,16 @@ async def browser_full_tests():
         await E(action="open", url=f"{local}/hover")
         out = await E(action="new_tab", url=f"{local}/select")
         ok("multi: a cap on tabs across agents", "across all agents" in out, out)
+        real_idle, ba.EVICT_IDLE = ba.EVICT_IDLE, 0  # now agent-b counts as long idle: its tab makes room
+        out = await E(action="new_tab", url=f"{local}/select")
+        ok("multi: at the cap, an idle agent's tabs are closed to make room", "[ok]" in out and not ba.STATES["agent-b"].tabs,
+           out)
+        ba.CLIENT.set("agent-b")
+        out = await E(action="state")
+        ok("multi: the evicted agent is told, and can start again", "closed to make room" in out or "no page is open" in out, out)
+        ba.EVICT_IDLE = real_idle
         ba.MAX_TABS_TOTAL = real_total
+        ba.CLIENT.set("agent-c")
         await E(action="close")
         ba.CLIENT.set("agent-b")
         await E(action="close")
@@ -2748,6 +2757,28 @@ async def browser_full_tests():
         ok("multi: agent runs and their shells name themselves",
            agent_mod.MCPClient("http://x/mcp", "agent-xyz").client == "agent-xyz"
            and agent_mod.Shell(cfg, Path(tempfile.mkdtemp())).env["WS_SESSION"] == "agent-xyz")
+        sent = []
+
+        class _Rec:
+            def __init__(self, url, client=""):
+                self.client = client
+
+            async def connect(self):
+                return []
+
+            async def call(self, name, args):
+                sent.append((self.client, name, args))
+                return "closed", False
+
+            async def close(self):
+                pass
+        real_client_cls, agent_mod.MCPClient = agent_mod.MCPClient, _Rec
+        try:
+            await agent_mod._release_browser({"server_url": "http://x:1", "client": "agent-z"})
+        finally:
+            agent_mod.MCPClient = real_client_cls
+        ok("multi: a finished agent run closes its browser tabs",
+           sent == [("agent-z", "call", {"tool": "browser", "args": {"action": "close"}})], sent)
         ba.CLIENT.set("default")
 
         # isolated tab: no logins, none carried back
