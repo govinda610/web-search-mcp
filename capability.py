@@ -17,6 +17,7 @@ import argparse
 import asyncio
 import contextlib
 import json
+import os
 import re
 import sys
 import time
@@ -166,6 +167,9 @@ CASES = [
          name="jobs_search: ATS boards", query="machine learning engineer", sources=["ats"], num_results=10, timeout=150),
     case("jobs_search", "remote", [r"== remotive ==", r"== himalayas ==", ANY_URL], name="jobs_search: remote boards",
          query="python", sources=["hn", "remotive", "himalayas", "remoteok", "arbeitnow"], num_results=5),
+    # the job boards the logged-in agent Chrome reads: rows, freshness and one job opened in full
+    *[case("jobs_health", "chrome", [rf"^OK {b}: \d+ rows"], name=f"jobs: {b} fresh listings + details", board=b, timeout=240)
+      for b in os.environ.get("JOBS_HEALTH_BOARDS", "linkedin,naukri,indeed").replace(" ", "").split(",") if b],
     case("price_history", "pricehistory.app", [r"wh-1000xm5", r"lowest:", r"average:", r"verdict:", r"amazon\.in"],
          name="price_history", product="https://www.amazon.in/dp/B09Y2MYL5C"),  # the product's name too: one run answered with another product
     case("shop_compare", "chrome", [r"₹"], name="shop_compare", query="sony wh-1000xm5", country="IN", timeout=180),
@@ -235,10 +239,17 @@ def fail(c: dict, status: str, why: str, seconds: float, attempt: int) -> dict:
 
 # ---------------------------------------------------------------- running
 
+async def _jobs_health(board: str) -> str:
+    return await server.jobs.health(board)
+
+
+LOCAL = {"jobs_health": _jobs_health}  # checks that aren't a tool of their own, run by the same framework
+
+
 async def run_case(c: dict, timeout: int, attempt: int = 1) -> dict:
     """Call the tool with the case's arguments and judge the output. `after` names a cleanup call
     (browser_close after browser_open)."""
-    fn = getattr(server, c["tool"], None)
+    fn = LOCAL.get(c["tool"]) or getattr(server, c["tool"], None)
     if fn is None:
         return fail(c, "FAIL", f"server.{c['tool']} does not exist", 0, attempt)
     start = time.monotonic()

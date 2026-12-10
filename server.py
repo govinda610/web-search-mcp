@@ -560,22 +560,39 @@ async def reviews(
         raise ToolError(f"{kind} reviews failed for {query!r}: {e}") from e
 
 
-@mcp.tool(title="Job search (ATS boards, HN, remote, LinkedIn, Naukri)", annotations=READ_ONLY, structured_output=False)
+@mcp.tool(title="Job search (LinkedIn, Naukri, Indeed, ATS boards, remote boards)", annotations=READ_ONLY, structured_output=False)
 async def jobs_search(
-    query: Annotated[str, Field(description='Role keywords: "machine learning engineer", "LLM", "python".')],
+    query: Annotated[str, Field(description='Role keywords: "machine learning engineer", "LLM", "python". Not needed with url.')] = "",
     location: Annotated[str, Field(description='City/region filter: "Bangalore", "India". Empty = everywhere.')] = "",
-    sources: Annotated[list[Literal["ats", "hn", "remotive", "himalayas", "remoteok", "arbeitnow", "linkedin", "naukri"]] | None, Field(description=(
+    sources: Annotated[list[Literal["ats", "hn", "remotive", "himalayas", "remoteok", "arbeitnow", "linkedin", "naukri", "indeed"]] | None, Field(description=(
         "Default: ats, hn, remotive, himalayas, remoteok, arbeitnow (keyless). ats = 93 companies' public "
-        "Greenhouse/Lever/Ashby/SmartRecruiters/Workable/Workday boards. linkedin/naukri need the logged-in agent Chrome (opt-in)."))] = None,
+        "Greenhouse/Lever/Ashby/SmartRecruiters/Workable/Workday boards. linkedin, naukri and indeed are read in "
+        "the agent Chrome (opt-in): fresh listings with salary, experience and skills where the site shows them."))] = None,
     num_results: Annotated[int, Field(description="Max jobs per source.", ge=1, le=50)] = 20,
+    posted_within: Annotated[int, Field(description="Only jobs posted in the last N days (1 = the last 24 hours). 0 = any age.", ge=0, le=30)] = 0,
+    sort: Annotated[Literal["date", "relevance"], Field(description="linkedin/naukri/indeed: newest first, or the site's relevance order.")] = "date",
+    page: Annotated[int, Field(description="linkedin/naukri/indeed: result page (1 = first). Each page is 10-25 jobs.", ge=1, le=5)] = 1,
+    url: Annotated[str, Field(description=(
+        "A job's URL from earlier results: returns that one job in full (title, company, place, salary, experience, "
+        "posted, applicants, skills, the whole description) instead of searching."))] = "",
+    start: Annotated[int, Field(description="url: continue a long description from this character.", ge=0)] = 0,
 ) -> str:
-    """Jobs matching the query across public ATS boards, HN 'Who is hiring', remote boards, and (opt-in)
-    LinkedIn/Naukri via the agent Chrome. Lines: title · company · location · remote · posted · url.
-    A 'LOGIN NEEDED: ...' line means log in in the agent Chrome, then call again."""
+    """Jobs matching the query across LinkedIn, Naukri and Indeed (through the logged-in agent Chrome), public ATS
+    boards, HN 'Who is hiring' and remote boards. Lines: title · company · place · remote · salary · experience · type
+    · posted · skills · url. With url: one job's full details. A 'LOGIN NEEDED: ...' line means log in in the agent
+    Chrome, then call again."""
     try:
-        return await jobs.search(query, location, sources, num_results)
+        if url:
+            return await jobs.job_detail(url, 6000, start)
+        if not query:
+            raise ToolError("Give query (what to search) or url (one job to read in full).")
+        return await jobs.search(query, location, sources, num_results, posted_within, sort, page)
+    except ToolError:
+        raise
+    except chrome.LoginRequired as e:
+        raise ToolError(str(e)) from e
     except Exception as e:  # noqa: BLE001
-        raise ToolError(f"job search failed for {query!r}: {e}") from e
+        raise ToolError(f"job search failed for {query or url!r}: {e}") from e
 
 
 @mcp.tool(title="Price history (pricehistory.app)", annotations=READ_ONLY, structured_output=False)
