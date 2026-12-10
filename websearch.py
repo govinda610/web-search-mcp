@@ -260,6 +260,8 @@ async def _read_url(url: str, interactive: bool = True, max_age: int | None = No
     kind = sources.classify(url)
     if kind == "reddit":
         return "reddit", await sources.reddit_fetch(url)
+    if kind == "youtube" and social.is_social(url):  # a playlist, channel or library page: the whole list
+        return "youtube list", await social.read(url, 200)
     if kind == "youtube":
         return "youtube transcript", await sources.youtube_transcript(url)
     if social.is_social(url):

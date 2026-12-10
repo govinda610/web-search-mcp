@@ -127,6 +127,10 @@ CASES = [
          target="https://x.com/DarioAmodei/status/2127395811915145423", num_results=3),  # a post: profiles 404 at random on fxtwitter
     case("social_fetch", "public.api.bsky.app", [r"https://bsky\.app/"], name="social_fetch: bluesky",
          target="@jay.bsky.team", num_results=3),
+    # whole lists: the API sites' paging (one page alone could not return this many) and yt-dlp's playlist paging
+    case("social_pages", "public.api.bsky.app", [r"^OK bluesky"], name="social_fetch: bluesky pages (cursor)", kind="bluesky"),
+    case("social_pages", "t.me", [r"^OK telegram"], name="social_fetch: telegram pages (?before=)", kind="telegram"),
+    case("social_pages", "youtube.com", [r"^OK youtube"], name="social_fetch: youtube playlist (yt-dlp)", kind="youtube"),
     case("social_fetch", "mastodon.social", [r"--- @\w+", r"https://\S+/@"], name="social_fetch: mastodon",
          target="@Gargron@mastodon.social", num_results=3),
     case("youtube_transcript", "youtube.com", [r"\[\d+:\d\d\]", r"never gonna give you up"],
@@ -243,7 +247,27 @@ async def _jobs_health(board: str) -> str:
     return await server.jobs.health(board)
 
 
-LOCAL = {"jobs_health": _jobs_health}  # checks that aren't a tool of their own, run by the same framework
+_PAGED = {  # kind -> (target, items asked for, the count that proves paging worked, how an item starts)
+    "bluesky": ("@jay.bsky.team", 120, 110, "\n--- "),
+    "telegram": ("t.me/s/durov", 45, 40, "\n--- "),
+    "youtube": ("https://www.youtube.com/playlist?list=PLoRl3Ht4JOcdU872GhiYWf6jwrk_SNhz9", 100, 70, "\n- https://www.youtube.com/watch?v="),
+}
+
+
+async def _social_pages(kind: str) -> str:
+    """Reads a long list straight through social.read (the tool returns it in windows) and counts the items: more than one
+    page of the site's API holds, so a regression to a single page fails here."""
+    import social
+
+    target, asked, need, marker = _PAGED[kind]
+    text = await social.read(target, asked)
+    got = text.count(marker)
+    if got < need:
+        raise AssertionError(f"{kind}: asked {asked} items, got {got} (need {need}+): paging stopped early")
+    return f"OK {kind}: {got} items of {asked} asked"
+
+
+LOCAL = {"jobs_health": _jobs_health, "social_pages": _social_pages}  # checks that aren't a tool of their own, run by the same framework
 
 
 async def run_case(c: dict, timeout: int, attempt: int = 1) -> dict:

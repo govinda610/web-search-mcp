@@ -2093,6 +2093,164 @@ async def jobs_sources_tests():
             ok(f"jobs sources: {label}", False, f"{type(e).__name__}: {e}"[:200])
 
 
+async def social_lists_tests():
+    """Offline: scroll-and-merge reads every item of a long page (a virtualized list that unloads what scrolled away, a slow
+    lazy loader), the line merger, list routing, and the cursor/page paging of the API sites."""
+    import harvest
+    import social
+    import social_instagram as si
+    import social_lists as sl
+
+    class Mouse:
+        def __init__(self, page):
+            self.page = page
+
+        async def move(self, x, y):
+            return None
+
+        async def wheel(self, dx, dy):
+            self.page.y = min(self.page.y + dy, self.page.height - self.page.vh)
+            self.page.on_scroll()
+
+    class FakePage:
+        """A page of `total` 100px-tall items showing a 15-item window (so what scrolled away is gone, like Instagram)."""
+
+        def __init__(self, total, window=15, loaded=None, lag=0.0):
+            self.total, self.window, self.vh, self.y = total, window, 1000, 0.0
+            self.loaded, self.lag, self.reached = loaded or total, lag, None
+            self.mouse = Mouse(self)
+
+        @property
+        def height(self):
+            return self.loaded * 100
+
+        def on_scroll(self):
+            if self.lag and self.y + self.vh >= self.height - 8 and self.loaded < self.total:
+                self.reached = self.reached or time.monotonic()
+
+        def _grow(self):
+            if self.reached and time.monotonic() - self.reached >= self.lag:  # the next batch of 20 arrives `lag` s after the bottom
+                self.loaded, self.reached = min(self.total, self.loaded + 20), None
+
+        async def evaluate(self, js):
+            self._grow()
+            if "scrollingElement" in js:
+                return [self.y, self.vh, self.height]
+            first = int(self.y // 100)
+            return [{"id": f"i{n}"} for n in range(first, min(first + self.window, self.loaded))]
+
+    t = time.monotonic()
+    page = FakePage(200)
+    found = await harvest.scroll_collect(page, "read", "id", 1000, seconds=30, patience=0.3, pause=(0.01, 0.01))
+    ids = [i["id"] for i in found.items]
+    ok("social lists: a list that unloads what scrolled away is read whole, once each, in order",
+       ids == [f"i{n}" for n in range(200)] and found.complete, f"{len(ids)} items, {found.why}")
+    page = FakePage(200)
+    found = await harvest.scroll_collect(page, "read", "id", 40, seconds=30, patience=0.3, pause=(0, 0))
+    ok("social lists: stops at the number asked and says more exist", len(found.items) >= 40 and found.why == "enough"
+       and "as requested" in found.note(40) and "40 items" in found.note(40), found.note(40))
+    page = FakePage(60, loaded=20, lag=0.4)  # a lazy loader that takes 0.4 s per batch, patience 1 s
+    found = await harvest.scroll_collect(page, "read", "id", 1000, seconds=30, patience=1.0, pause=(0.05, 0.05))
+    ok("social lists: a slow lazy loader isn't mistaken for the end of the list", len(found.items) == 60 and found.complete,
+       f"{len(found.items)} items, {found.why}")
+    page = FakePage(100000)
+    found = await harvest.scroll_collect(page, "read", "id", 10**6, seconds=30, patience=1, pause=(0, 0), max_rounds=12)
+    ok("social lists: a huge list ends at the scroll limit and the note says how to go on",
+       found.why == "the scroll limit was reached" and "larger num_results" in found.note(10**6), found.note(10**6))
+    ok("social lists: a read of N items gets a time budget that grows with N, within the cap",
+       harvest.budget(10) < harvest.budget(300) <= harvest.budget(10**5) == harvest.MAX_SECONDS, (harvest.budget(10), harvest.budget(300)))
+
+    m = harvest.merge_lines
+    post = lambda n: [f"Post {n}", "text", "1,234 likes", "Like", "Comment", "Repost", "Send"]  # noqa: E731
+    full = [x for n in range(1, 11) for x in post(n)]
+    grown = m(m(full[:21], full[:42]), full)
+    ok("social lists: merge_lines: a page that only grows (lines like 'Like' repeat on every post)", grown == full, len(grown))
+    window = []
+    for k in range(0, 7, 2):
+        window = m(window, [x for n in range(k + 1, k + 5) for x in post(n)])
+    ok("social lists: merge_lines: a window that moves down the page", window == full, len(window))
+    changed = [ln.replace("1,234", "1,235") for ln in full[:42]]
+    ok("social lists: merge_lines: a counter that changed between reads doesn't duplicate lines", len(m(full[:21], changed)) == 42)
+    ok("social lists: merge_lines: no overlap = everything new after a break marker", m(["a", "b", "c"], ["x", "y"]) == ["a", "b", "c", "…", "x", "y"])
+
+    ok("social lists: Instagram list pages vs a single post",
+       si.is_list_path(["natgeo", "saved"]) and si.is_list_path(["explore", "tags", "x"]) and not si.is_list_path(["p", "abc"])
+       and not si.is_list_path(["natgeo"]) and not si.is_list_path(["reel", "abc"]))
+    ok("social lists: Instagram headings name the collection",
+       si._label(["u", "saved", "books-to-read", "123"], "") == "saved: books to read" and si._label(["u", "saved"], "") == "all saved posts"
+       and si._label(["natgeo", "reels"], "Instagram") == "natgeo reels" and si._label(["natgeo"], "(9+) National Geographic • Instagram") == "National Geographic")
+    line = si._line({"code": "Abc", "kind": "reel", "alt": "A long caption " * 60, "badge": "Clip,view count icon", "count": "1.2M"})
+    ok("social lists: Instagram reel line: url, kind, views, a shortened caption",
+       line.startswith("- https://www.instagram.com/reel/Abc/ · reel · 1.2M views · A long caption") and line.endswith("…") and "icon" not in line, line[:90])
+    ok("social lists: Instagram carousel and pinned badges are kept, icon names are not",
+       "carousel" in si._line({"code": "A", "kind": "p", "alt": "", "badge": "Carousel", "count": ""})
+       and "pinned" in si._line({"code": "A", "kind": "p", "alt": "", "badge": "Pinned post icon", "count": ""}))
+
+    ok("social lists: YouTube playlists, channels and library pages are lists; a single video is not",
+       social.parse("https://www.youtube.com/playlist?list=WL")[0] == "youtube" and social.parse("youtube.com/@3blue1brown")[0] == "youtube"
+       and social.parse("https://www.youtube.com/feed/playlists")[0] == "youtube"
+       and social.parse("https://www.youtube.com/watch?v=abc&list=PLx")[0] == "youtube" and not social.is_social("https://www.youtube.com/watch?v=abc")
+       and not social.is_social("https://youtu.be/abc") and not social.is_social("https://www.youtube.com/shorts/abc"))
+    yl = sl._yt_line({"id": "abc12345678", "kind": "video", "title": "A talk", "lines": ["12:03", "A talk", "Some Channel", "1.2M views", "3 years ago"]})
+    ok("social lists: YouTube line: watch url, title, then channel, views and age", yl.startswith("- https://www.youtube.com/watch?v=abc12345678 · A talk · 12:03")
+       and "Some Channel" in yl, yl)
+    ok("social lists: X bookmarks, likes and lists are Chrome pages; a profile is not", sl.is_x_list(["i", "bookmarks"]) and sl.is_x_list(["u", "likes"])
+       and not sl.is_x_list(["karpathy"]) and not sl.is_x_list(["karpathy", "status", "1"]))
+    ok("social lists: page titles lose the unread count and the site name", sl._clean_title("(9+) Watch later - YouTube", " - YouTube") == "Watch later")
+
+    # API sites: the cursor / page parameter is followed until the limit
+    calls = []
+
+    class R:
+        def __init__(self, body):
+            self.body = body
+            self.text = body if isinstance(body, str) else ""
+
+        def json(self):
+            return self.body
+    real_http, real_sleep = social.http, social.asyncio.sleep
+
+    async def no_sleep(_):
+        return None
+
+    async def fake(url, **kw):
+        calls.append(url)
+        if "getAuthorFeed" in url:
+            cur = int(url.split("cursor=")[1]) if "cursor=" in url else 0
+            feed = [{"post": {"author": {"handle": "a.b"}, "record": {"text": f"p{cur + k}", "createdAt": "2026-12-01T00:00:00Z"}, "uri": f"at://x/y/{cur + k}"}}
+                    for k in range(100)]
+            return R({"feed": feed, "cursor": str(cur + 100)})
+        if "getProfile" in url:
+            return R({"handle": "a.b", "displayName": "A", "followersCount": 1, "postsCount": 9, "createdAt": "2022-01-01", "description": ""})
+        if "/accounts/lookup" in url:
+            return R({"id": "7"})
+        if "/statuses?" in url:
+            mx = int(url.split("max_id=")[1]) if "max_id=" in url else 1000
+            n = int(re.search(r"limit=(\d+)", url).group(1))
+            return R([{"id": str(mx - 1 - k), "account": {"acct": "u"}, "created_at": "2026-12-01T00:00", "content": f"t{mx - 1 - k}", "url": "u"} for k in range(n)])
+        if "t.me/s/chan" in url:
+            before = int(url.split("before=")[1]) if "before=" in url else 101
+            return R("".join(f'<div data-post="chan/{i}"><div class="tgme_widget_message_text">m{i}</div> <time datetime="2026-12-01T10:00:00+00:00"></time></div>'
+                             for i in range(before - 20, before)))
+        raise AssertionError(url)
+    social.http, social.asyncio.sleep = fake, no_sleep
+    try:
+        bs = await social.bluesky("a.b", "", 250)
+        ok("social lists: Bluesky follows the cursor, 100 a request, to the limit", bs.count("\n--- ") + (1 if "--- " in bs.split("\n")[3:4] else 0) >= 249
+           and sum(1 for c in calls if "getAuthorFeed" in c) == 3 and "limit=50" in [c for c in calls if "getAuthorFeed" in c][-1], len(calls))
+        calls.clear()
+        ms = await social.mastodon("example.social", ["@u"], 100)
+        ok("social lists: Mastodon continues with max_id, 40 a request", ms.count("--- @u") == 100 and any("max_id=" in c for c in calls)
+           and sum(1 for c in calls if "/statuses?" in c) == 3, len(calls))
+        calls.clear()
+        tg = await social.telegram("chan", 45)
+        ok("social lists: Telegram reads older pages with ?before= until the limit, newest first",
+           tg.count("--- ") == 45 and "t.me/chan/100" in tg.split("\n")[1] and any("before=81" in c for c in calls), (tg.count("--- "), calls))
+    finally:
+        social.http, social.asyncio.sleep = real_http, real_sleep
+    ok("social lists: every offline test ran in a few seconds", time.monotonic() - t < 30, f"{time.monotonic() - t:.1f}s")
+
+
 async def shopping_tests():
     import shopping
 
@@ -3203,7 +3361,7 @@ async def main():
     _reset()
     groups = (unit_tests, telegram_files_tests, agent_tests, search_tests, paper_tests, fetch_tests, reddit_tests, social_tests, download_tests, discover_tests,
               llm_tests, research_tests, degradation_tests, media_tests, media_quality_tests, data_tests, usage_test,
-              browser_tests, browser_full_tests, jobs_boards_tests, jobs_company_tests, jobs_sources_tests, transport_stdio, transport_http, accounts_tests, personal_tests, chat_tests, toolsearch_tests, jobs_tests, shopping_tests,
+              browser_tests, browser_full_tests, jobs_boards_tests, jobs_company_tests, jobs_sources_tests, social_lists_tests, transport_stdio, transport_http, accounts_tests, personal_tests, chat_tests, toolsearch_tests, jobs_tests, shopping_tests,
               ocr_tests, alerts_tests, genuine_tests, searchquality_tests)
     only = [a for a in sys.argv[1:] if not a.startswith("--")]  # e.g. `uv run test_stack.py media_tests`
     for group in [g for g in groups if not only or g.__name__ in only]:
