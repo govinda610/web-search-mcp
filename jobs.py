@@ -11,18 +11,35 @@ import asyncio
 import calendar
 import html as htmllib
 import json
+import os
 import re
 import time
+from datetime import date
 from pathlib import Path
 from urllib.parse import quote
 
 import chrome
 import fetch
+import store
 from net import http
 
 _UA = "web-search-mcp/1.0 (+https://github.com/govinda610/web-search-mcp)"
 _COMPANIES: dict = json.loads((Path(__file__).parent / "jobs_companies.json").read_text())
 _chrome_lock = asyncio.Lock()  # simultaneous CDP targets can abort one another's navigation
+
+
+def _spend_page(site: str, env: str, default: int) -> None:
+    """Count one page view of a site that restricts accounts for heavy automated use (LinkedIn), against a daily budget
+    (`env` overrides it; 0 = no limit). Raises when the day's budget is used, saying what to do instead."""
+    limit = int(os.environ.get(env, default))
+    if not limit:
+        return
+    path, today = store.STATE / f"{site}-pages.json", date.today().isoformat()
+    used = store.load_json(path).get(today, 0)
+    if used >= limit:
+        raise RuntimeError(f"today's {site} page budget is used up ({used} of {limit} pages, so the account isn't flagged "
+                           f"for automated use). Use naukri and indeed for the rest of today, or raise {env}.")
+    store.save_json(path, {today: used + 1})
 
 
 # ---------------------------------------------------------------- helpers
@@ -52,20 +69,66 @@ def _remote(location: str, text: str = "") -> bool:
     return bool(re.search(r"\bremote\b|\bwork from home\b|\bwfh\b", _norm(location + " " + text)))
 
 
-def _job(source, title, company, location, url, date="", remote=False) -> dict:
-    return {"source": source, "title": _clean(title, 160), "company": _clean(company, 80),
-            "location": _clean(location, 120), "remote": bool(remote) or _remote(location),
-            "date": date or "", "url": url}
+def _job(source, title, company, location, url, date="", remote=False, **extra) -> dict:
+    """One job. extra (salary, exp, skills, jtype) comes from the boards that show them on the result card."""
+    job = {"source": source, "title": _clean(title, 160), "company": _clean(company, 80),
+           "location": _clean(location, 120), "remote": bool(remote) or _remote(location),
+           "date": date or "", "url": url}
+    for key, limit in (("salary", 60), ("exp", 30), ("jtype", 40)):
+        job[key] = _clean(extra.get(key) or "", limit)
+    job["skills"] = [_clean(s, 30) for s in (extra.get("skills") or [])][:8]
+    return job
 
 
 def _line(j: dict) -> str:
     parts = [j["title"], j["company"], j["location"] or ("Remote" if j["remote"] else "")]
     if j["remote"]:
         parts.append("remote")
+    parts += [j.get("salary", ""), j.get("exp", ""), j.get("jtype", "")]
     if j["date"]:
         parts.append(j["date"])
+    if j.get("skills"):
+        parts.append("skills: " + ", ".join(j["skills"][:6]))
     parts.append(j["url"])
     return " · ".join(p for p in parts if p)
+
+
+_UNITS = {"second": 1 / 3600, "sec": 1 / 3600, "minute": 1 / 60, "min": 1 / 60, "hour": 1, "hr": 1, "day": 24,
+          "week": 168, "month": 720, "year": 8760}
+
+
+def age_hours(text: str, now: float | None = None) -> float | None:
+    """How old a posting is, in hours, from the words a board shows ("8 minutes ago", "Just now", "Few hours ago",
+    "Posted 3 days ago", "30+ days ago", "Today") or an ISO date; None when it says nothing about age."""
+    t = (text or "").strip().lower()
+    if not t:
+        return None
+    if re.search(r"\bjust (now|posted)\b|\bmoments? ago\b|\bnow\b$", t):
+        return 0.0
+    if re.search(r"\bfew (hours?|minutes?)\b", t):
+        return 3.0
+    if re.search(r"\btoday\b|\bposted today\b", t):
+        return 12.0
+    if re.search(r"\byesterday\b", t):
+        return 36.0
+    m = re.search(r"(\d+)\+?\s*(second|sec|minute|min|hour|hr|day|week|month|year)s?\b", t)
+    if m:
+        return float(m[1]) * _UNITS[m[2]]
+    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})(?:[t ].*)?", t)
+    if m:
+        try:
+            posted = calendar.timegm((int(m[1]), int(m[2]), int(m[3]), 0, 0, 0))
+        except (ValueError, OverflowError):
+            return None
+        return max(0.0, ((now or time.time()) - posted) / 3600)
+    return None
+
+
+def _fresh(jobs: list, days: int) -> list:
+    """Jobs no older than `days` days; a job whose age is unknown is kept (the board filtered it already)."""
+    if not days:
+        return jobs
+    return [j for j in jobs if (a := age_hours(j["date"])) is None or a <= days * 24 + 12]
 
 
 def _score(j: dict, words: set) -> int:
@@ -307,35 +370,223 @@ _NAUKRI_JS = """() => {
   return JSON.stringify(cards.map(c=>{
     const g=s=>{const e=c.querySelector(s);return e?e.innerText.trim():''};
     const t=c.querySelector('a.title');
-    return {title:g('a.title'), company:g('a.comp-name'), location:g('.locWdth'),
-            posted:g('.job-post-day'), url:t?t.href:''};
+    return {title:g('a.title'), company:g('a.comp-name'), location:g('.locWdth'), exp:g('.expwdth'),
+            salary:g('.sal-wrap, .sal'), posted:g('.job-post-day'), url:t?t.href:'',
+            skills:[...c.querySelectorAll('.tags-gt li, ul.tags li')].map(e=>e.innerText.trim()).filter(Boolean)};
   }));
 }"""
 
+# Indeed: the title is in h3 a span[title] (not h2), the id in the link's jk=, salary and type in the attribute list.
+_INDEED_JS = """() => {
+  const seen = new Set(), out = [];
+  for (const c of document.querySelectorAll('div.job_seen_beacon, [data-jk]')) {
+    const a = c.querySelector('a[href*="jk="], a[data-jk]');
+    const jk = c.getAttribute('data-jk') || a?.getAttribute('data-jk') || ((a?.href || '').match(/[?&]jk=([0-9a-f]+)/) || [])[1];
+    if (!jk || seen.has(jk)) continue; seen.add(jk);
+    const q = s => c.querySelector(s)?.innerText?.trim() || '';
+    const title = c.querySelector('h3 a span[title], h2 a span[title], a[aria-label^="full details of"] span')?.innerText?.trim()
+      || (c.querySelector('a[aria-label^="full details of"]')?.getAttribute('aria-label') || '').replace(/^full details of\\s*/i, '') || q('h3, h2');
+    const attrs = [...c.querySelectorAll('[data-testid="attribute_snippet_testid"], .metadataContainer li')].map(e => e.innerText.trim()).filter(Boolean);
+    const posted = (c.innerText.match(/(Just posted|Posted (?:today|\\d+\\+? days? ago|yesterday)|Active \\d+ days? ago|Today|\\d+ days? ago)/i) || [])[0] || '';
+    out.push({jk, title, company: q('[data-testid="company-name"]'), location: q('[data-testid="text-location"]'), attrs, posted});
+  }
+  return JSON.stringify(out);
+}"""
 
-async def linkedin_jobs(query: str, location: str = "", limit: int = 25) -> list:
-    """LinkedIn Jobs search through the logged-in agent Chrome (read-only, paced)."""
+_SALARY = re.compile(r"[₹$€£]\s?[\d,.]+(?:\s?[-–to]+\s?[₹$€£]?\s?[\d,.]+)?\s*(?:[KkLl]|lakhs?|lacs?|crores?)?[^|]{0,22}"
+                     r"(?:a|an|per)\s+(?:year|month|week|day|hour)|[\d.]+\s?-\s?[\d.]+\s?(?:lacs?|lakhs?)\s?p\.?a", re.IGNORECASE)
+_JOB_TYPES = ("full-time", "part-time", "permanent", "contract", "internship", "temporary", "freelance", "fresher")
+
+
+def _days_to_fromage(days: int) -> int:
+    """Indeed only offers 1, 3, 7 and 14 days (and 30 via no filter): the smallest allowed window that covers days."""
+    return next((d for d in (1, 3, 7, 14) if days <= d), 14)
+
+
+async def linkedin_jobs(query: str, location: str = "", limit: int = 25, posted_within: int = 0, sort: str = "date",
+                        page: int = 1) -> list:
+    """LinkedIn Jobs search through the logged-in agent Chrome (read-only, paced). posted_within days uses
+    LinkedIn's own time filter; sort "date" lists the newest first; 25 jobs a page."""
     url = f"https://www.linkedin.com/jobs/search/?keywords={quote(query)}"
     if location:
         url += f"&location={quote(location)}"
+    if posted_within:
+        url += f"&f_TPR=r{int(posted_within) * 86400}"
+    if sort == "date":
+        url += "&sortBy=DD"
+    if page > 1:
+        url += f"&start={(page - 1) * 25}"
+    _spend_page("linkedin", "LINKEDIN_DAILY_PAGES", 120)
     async with _chrome_lock:
         _, _, text = await chrome.render(url, timeout=45, retry_hint="call jobs_search again",
                                          settle=6, scrolls=2, js=_LINKEDIN_JS)
+    window = f"within {posted_within} day{'s' if posted_within > 1 else ''}" if posted_within else ""
     return [_job("linkedin", r.get("title"), r.get("company"), r.get("location", ""),
-                 r.get("url", ""), r.get("posted", ""), r.get("remote")) for r in json.loads(text)][:limit]
+                 r.get("url", ""), r.get("posted") or window, r.get("remote")) for r in json.loads(text)][:limit]
 
 
-async def naukri_jobs(query: str, location: str = "", limit: int = 25) -> list:
-    """Naukri search through the agent Chrome (read-only, paced)."""
+async def naukri_jobs(query: str, location: str = "", limit: int = 25, posted_within: int = 0, sort: str = "date",
+                      page: int = 1) -> list:
+    """Naukri search through the agent Chrome (read-only, paced): experience, salary and skills on every row.
+    posted_within days is Naukri's jobAge filter; sort "date" is its freshness order (sort=f); 20 jobs a page."""
     slug = re.sub(r"[^a-z0-9]+", "-", query.lower()).strip("-")
     url = f"https://www.naukri.com/{slug}-jobs"
     if location:
         url += "-in-" + re.sub(r"[^a-z0-9]+", "-", location.lower()).strip("-")
+    if page > 1:
+        url += f"-{page}"
+    params = [p for p in (f"jobAge={int(posted_within)}" if posted_within else "", "sort=f" if sort == "date" else "") if p]
+    if params:
+        url += "?" + "&".join(params)
     async with _chrome_lock:
         _, _, text = await chrome.render(url, timeout=45, retry_hint="call jobs_search again",
                                          settle=5, scrolls=1, js=_NAUKRI_JS)
-    return [_job("naukri", r.get("title"), r.get("company"), r.get("location", ""),
-                 r.get("url", ""), r.get("posted", "")) for r in json.loads(text)][:limit]
+    return [_job("naukri", r.get("title"), r.get("company"), r.get("location", ""), r.get("url", ""),
+                 r.get("posted", "") or (f"within {posted_within} day{'s' if posted_within > 1 else ''}" if posted_within else ""),
+                 salary=r.get("salary"), exp=r.get("exp"), skills=r.get("skills"))
+            for r in json.loads(text)][:limit]
+
+
+async def indeed_jobs(query: str, location: str = "", limit: int = 25, posted_within: int = 0, sort: str = "date",
+                      page: int = 1) -> list:
+    """Indeed search through the agent Chrome (read-only, paced). INDEED_DOMAIN picks the country site (default
+    in.indeed.com). posted_within days is Indeed's fromage filter (1, 3, 7 or 14); a result card has no date of its
+    own, so the rows say which window they were filtered to. 10-15 jobs a page."""
+    host = os.environ.get("INDEED_DOMAIN", "in.indeed.com")
+    url = f"https://{host}/jobs?q={quote(query)}"
+    if location:
+        url += f"&l={quote(location)}"
+    window = _days_to_fromage(int(posted_within)) if posted_within else 0
+    if window:
+        url += f"&fromage={window}"
+    if sort == "date":
+        url += "&sort=date"
+    if page > 1:
+        url += f"&start={(page - 1) * 10}"
+    async with _chrome_lock:
+        _, _, text = await chrome.render(url, timeout=45, retry_hint="call jobs_search again", settle=4, scrolls=1,
+                                         js=_INDEED_JS)
+    out = []
+    for r in json.loads(text):
+        attrs = r.get("attrs") or []
+        salary = next((a for a in attrs if _SALARY.search(a)), "")
+        jtype = ", ".join(a for a in attrs if a != salary and a.lower() in _JOB_TYPES or "work" in a.lower() and len(a) < 40)
+        posted = r.get("posted") or (f"within {window} day{'s' if window > 1 else ''}" if window else "")
+        out.append(_job("indeed", r.get("title"), r.get("company"), r.get("location", ""),
+                        f"https://{host}/viewjob?jk={r['jk']}", posted, salary=salary, jtype=jtype))
+    return out[:limit]
+
+
+# ---------------------------------------------------------------- one job in full
+
+_NAUKRI_DETAIL_JS = """() => {
+  const q = s => document.querySelector(s)?.innerText?.trim().replace(/[ \\t]+/g, ' ') || '';
+  return JSON.stringify({
+    title: q('h1'), company: q('[class*="jd-header-comp-name"]').replace(/\\s*[\\d.]+K?\\s*Reviews?$/i, ''),
+    facts: q('[class*="exp-salary-container"]'), location: q('[class*="jhc__location"]'), stats: q('[class*="jhc__stat"]'),
+    skills: [...new Set([...document.querySelectorAll('[class*="key-skill"] a, [class*="key-skill"] span')].map(e => e.innerText.trim()).filter(Boolean))],
+    details: [...document.querySelectorAll('[class*="other-details"] > div')].map(e => e.innerText.trim().replace(/\\n+/g, ': ')).filter(Boolean),
+    desc: q('[class*="dang-inner-html"], [class*="JDC__dang"]')});
+}"""
+_PAGE_TEXT_JS = "() => JSON.stringify({text: document.body ? document.body.innerText : ''})"
+_INDEED_DETAIL_JS = """() => {
+  const q = s => document.querySelector(s)?.innerText?.trim() || '';
+  return JSON.stringify({title: q('[data-testid="vj-job-title"]'), company: q('[data-testid="vj-company-name"]'),
+    header: q('[data-testid="desktop-job-header"]').split('\\n').map(s => s.trim()).filter(Boolean),
+    summary: q('[data-testid="structured-job-summary"]'),
+    desc: q('[data-testid="viewjob-job-content"]') || q('#jobDescriptionText') || q('main')});
+}"""
+_INDEED_NOISE = re.compile(r"^(apply( now| on company site)?|easily apply|save|share|report job|·|\(part of .*\)|"
+                           r"posted.*|\+?\d+ (days?|hours?) ago|new|urgently hiring|\d(\.\d)?|[\d.,]+k? reviews?|"
+                           r"pay information not provided)$", re.I)
+
+
+def _detail_text(d: dict, max_chars: int, start: int = 0) -> str:
+    """A job as a few fact lines, then its description (window `start`..`start`+max_chars)."""
+    head = " · ".join(p for p in (d.get("title"), d.get("company"), d.get("location")) if p)
+    facts = " · ".join(p for p in d.get("facts", []) if p)
+    desc = d.get("desc", "")
+    chunk = desc[start:start + max_chars]
+    out = [head or d.get("url", ""), facts] if facts else [head or d.get("url", "")]
+    if d.get("skills"):
+        out.append("skills: " + ", ".join(d["skills"][:25]))
+    out.append(f"url: {d.get('url', '')}\n")
+    out.append(chunk or "(no description found on the page)")
+    if start + max_chars < len(desc):
+        out.append(f"\n[showing {start}-{start + len(chunk)} of {len(desc)}; call again with start={start + len(chunk)}]")
+    return "\n".join(out)
+
+
+def parse_linkedin_detail(text: str) -> dict:
+    """A LinkedIn job page's innerText: its class names are hashed, but its text layout is stable: company, title,
+    "place · posted · N people clicked apply", workplace and job type, "About the job", the description."""
+    lines = [ln.strip() for ln in text.splitlines()]
+    nonblank = [i for i, ln in enumerate(lines) if ln]
+    meta = next((i for i in nonblank if "·" in lines[i] and re.search(r"\bago\b|clicked apply|applicants?|reposted|posted", lines[i], re.I)), None)
+    out: dict = {"facts": [], "skills": []}
+    if meta is not None:
+        above = [i for i in nonblank if i < meta]
+        out["title"] = lines[above[-1]] if above else ""
+        out["company"] = lines[above[-2]] if len(above) > 1 else ""
+        place, *rest = [p.strip() for p in lines[meta].split("·")]
+        out["location"] = place
+        out["facts"] += rest
+        for i in [i for i in nonblank if i > meta][:8]:
+            if lines[i] in ("On-site", "Remote", "Hybrid", "Full-time", "Part-time", "Contract", "Internship", "Temporary"):
+                out["facts"].append(lines[i])
+            if lines[i] == "Apply":
+                break
+    start = next((i for i in nonblank if lines[i].lower() == "about the job"), None)
+    if start is not None:
+        # LinkedIn's own dividers end the description; "About the company" is not one (employers write that heading
+        # inside the description too). A cut that leaves almost nothing means a divider was misread: keep the rest.
+        stop = next((i for i in nonblank if i > start and re.match(
+            r"(show less|set alert for similar jobs|meet the hiring team|similar jobs|people also viewed|more jobs|"
+            r"job search faster with premium)\b", lines[i], re.I)), len(lines))
+        desc = "\n".join(lines[start + 1:stop]).strip()
+        out["desc"] = desc if len(desc) >= 150 else "\n".join(lines[start + 1:]).strip()[:15000]
+    else:
+        out["desc"] = ""
+    return out
+
+
+async def job_detail(url: str, max_chars: int = 6000, start: int = 0) -> str:
+    """One job in full from its URL: title, company, place, salary, experience, posted, applicants, skills and the
+    whole description. LinkedIn, Naukri and Indeed pages are read in the logged-in agent Chrome with a reader built for
+    each; any other URL (an ATS board, a company page) goes through the normal page reader."""
+    host = (re.match(r"https?://([^/]+)", url) or [None, ""])[1].lower().removeprefix("www.")
+    if host.endswith("linkedin.com") and "/jobs/view/" in url:
+        _spend_page("linkedin", "LINKEDIN_DAILY_PAGES", 120)
+        async with _chrome_lock:
+            _, _, raw = await chrome.render(url, timeout=45, retry_hint="call jobs_search again", settle=6,
+                                            js=_PAGE_TEXT_JS)
+        d = parse_linkedin_detail(json.loads(raw)["text"])
+    elif host.endswith("naukri.com") and "job-listings" in url:
+        async with _chrome_lock:
+            _, _, raw = await chrome.render(url, timeout=45, retry_hint="call jobs_search again", settle=5,
+                                            js=_NAUKRI_DETAIL_JS)
+        r = json.loads(raw)
+        stats = r.get("stats", "")
+        d = {"title": r["title"], "company": r["company"], "location": r["location"], "skills": r["skills"],
+             "facts": [r["facts"].replace("\n", " · "), *r["details"], stats.replace("\n", " ")], "desc": r["desc"]}
+    elif host.endswith("indeed.com") and ("viewjob" in url or "jk=" in url):
+        async with _chrome_lock:
+            _, _, raw = await chrome.render(url, timeout=45, retry_hint="call jobs_search again", settle=5,
+                                            js=_INDEED_DETAIL_JS)
+        r = json.loads(raw)
+        head = [ln for ln in r["header"] if ln != r["title"] and not _INDEED_NOISE.match(ln)]
+        salary = next((ln for ln in head if _SALARY.search(ln)), "")
+        types = [ln for ln in head if ln.lower() in _JOB_TYPES]
+        plain = [ln for ln in head if ln not in (salary, *types)]
+        company = r["company"] or (plain[0] if plain else "")
+        place = next((ln for ln in plain if ln != company), "")
+        desc = re.sub(r"^\s*Job details.*?\n\s*Full job description\s*\n", "", r["desc"], count=1, flags=re.S | re.I)
+        d = {"title": r["title"], "company": company, "location": place, "facts": [salary, *types], "desc": desc.strip()}
+    else:
+        _, text = await fetch.fetch_text(url, 25, max_age=0)
+        return text if start else fetch.window(text, 0, max_chars)
+    d["url"] = url
+    return _detail_text(d, max_chars, start)
 
 
 # ---------------------------------------------------------------- company resolution
@@ -397,18 +648,25 @@ async def resolve_company(name: str) -> dict:
 # ---------------------------------------------------------------- search
 
 SOURCES = {"ats": ats_search, "hn": hn_hiring, "remotive": remotive, "himalayas": himalayas,
-           "remoteok": remoteok, "arbeitnow": arbeitnow, "linkedin": linkedin_jobs, "naukri": naukri_jobs}
+           "remoteok": remoteok, "arbeitnow": arbeitnow, "linkedin": linkedin_jobs, "naukri": naukri_jobs,
+           "indeed": indeed_jobs}
+BOARDS = {"linkedin", "naukri", "indeed"}  # the logged-in agent Chrome: take posted_within, sort and page
 DEFAULT = ["ats", "hn", "remotive", "himalayas", "remoteok", "arbeitnow"]  # keyless; Chrome is opt-in
 _ATTRIBUTION = {"remoteok": "Remote OK (remoteok.com) — please link back to remoteok.com",
                 "remotive": "Remotive (remotive.com)"}
 
 
-async def search(query: str, location: str = "", sources: list | None = None, limit: int = 20) -> str:
+async def search(query: str, location: str = "", sources: list | None = None, limit: int = 20,
+                 posted_within: int = 0, sort: str = "date", page: int = 1) -> str:
+    """Jobs from the chosen sources. posted_within (days) and sort ("date" | "relevance") narrow the Chrome boards at
+    the site and then every source's rows by their dates; page is 1-based and applies to the Chrome boards."""
     names = sources or DEFAULT
     unknown = [n for n in names if n not in SOURCES]
     if unknown:
         raise ValueError(f"unknown sources {unknown}; choose from {', '.join(SOURCES)}")
-    runs = await asyncio.gather(*(SOURCES[n](query, location, limit) for n in names), return_exceptions=True)
+    opts = {"posted_within": posted_within, "sort": sort, "page": max(1, page)}
+    runs = await asyncio.gather(*(SOURCES[n](query, location, limit, **opts) if n in BOARDS
+                                  else SOURCES[n](query, location, limit) for n in names), return_exceptions=True)
     parts, notes = [], []
     for name, payload in zip(names, runs):
         if isinstance(payload, chrome.LoginRequired):
@@ -418,10 +676,45 @@ async def search(query: str, location: str = "", sources: list | None = None, li
         if isinstance(payload, Exception):
             notes.append(f"{name}: failed ({type(payload).__name__}: {payload})"[:160])
             continue
-        notes.append(f"{name}: {len(payload)}")
-        if payload:
-            block = "\n".join(_line(j) for j in payload)
+        kept = _fresh(payload, posted_within)
+        dropped = len(payload) - len(kept)
+        if sort == "date" and name in BOARDS:  # the boards' own "newest" order isn't strict: order by the posted age
+            kept.sort(key=lambda j: age_hours(j["date"]) if age_hours(j["date"]) is not None else 1e6)
+        notes.append(f"{name}: {len(kept)}" + (f" ({dropped} older than {posted_within}d dropped)" if dropped else ""))
+        if kept:
+            block = "\n".join(_line(j) for j in kept)
             if name in _ATTRIBUTION:
                 block += f"\n(source: {_ATTRIBUTION[name]})"
             parts.append(f"== {name} ==\n{block}")
     return f"sources: {', '.join(notes)}\n\n" + "\n\n".join(parts)
+
+
+async def health(board: str) -> str:
+    """Whether a Chrome board still works end to end: a search returns rows with a title, company and link, some of them
+    posted in the last 3 days, and the first job opens in full. Raises with every problem found (a site changed its
+    markup, the login expired, a bot wall); returns a one-line summary when healthy."""
+    if board not in BOARDS:
+        raise ValueError(f"board must be one of {', '.join(sorted(BOARDS))}")
+    problems: list[str] = []
+    rows = await SOURCES[board]("data scientist", "Bangalore", 15, posted_within=3, sort="date", page=1)
+    if len(rows) < 3:
+        problems.append(f"search gave {len(rows)} rows (want 3+)")
+    for field in ("title", "company", "url"):
+        empty = sum(1 for r in rows if not r[field])
+        if empty > len(rows) // 3:
+            problems.append(f"{empty} of {len(rows)} rows have no {field}")
+    fresh = [r for r in rows if (a := age_hours(r["date"])) is not None and a <= 72]
+    if rows and not fresh:
+        problems.append("no row says it was posted in the last 3 days")
+    detail_chars = 0
+    if rows and rows[0]["url"]:
+        text = await job_detail(rows[0]["url"], 3000)
+        detail_chars = len(text)
+        if detail_chars < 300:
+            problems.append(f"the first job opened with only {detail_chars} characters")
+        company = (rows[0]["company"].split() or [""])[0].lower()
+        if company and company not in text[:400].lower():
+            problems.append(f"the first job's page doesn't name {rows[0]['company']!r} (wrong page?)")
+    if problems:
+        raise AssertionError(f"{board}: " + "; ".join(problems))
+    return f"OK {board}: {len(rows)} rows, {len(fresh)} posted in 3 days, job opens in {detail_chars} characters"

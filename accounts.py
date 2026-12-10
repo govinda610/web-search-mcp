@@ -222,6 +222,10 @@ _J = {  # site -> (login url, page to test, JS that is true when signed in); sam
     "instagram": ("https://www.instagram.com/accounts/login/", "https://www.instagram.com/",
                   "!document.querySelector('input[name=username]') && !location.pathname.includes('login')"),
     "linkedin": ("https://www.linkedin.com/login", "https://www.linkedin.com/feed/", "location.pathname.startsWith('/feed')"),
+    "naukri": ("https://www.naukri.com/nlogin/login", "https://www.naukri.com/mnjuser/homepage",
+               "location.pathname.startsWith('/mnjuser')"),  # logged out, Naukri redirects this page to its login
+    "indeed": ("https://secure.indeed.com/auth", "https://in.indeed.com/",
+               "![...document.querySelectorAll('a')].some(a => /^sign in$/i.test(a.innerText.trim()))"),
     "x": ("https://x.com/i/flow/login", "https://x.com/home", "location.pathname === '/home'"),
     "reddit": ("https://www.reddit.com/login", "https://www.reddit.com/",
                "!!document.querySelector('#expand-user-drawer-button, faceplate-tracker[noun=user_menu]')"),
@@ -240,14 +244,14 @@ _J = {  # site -> (login url, page to test, JS that is true when signed in); sam
     "facebook": ("https://www.facebook.com/login", "https://www.facebook.com/",
                  "!document.querySelector('input[name=email]') && !location.pathname.includes('login')"),
 }
-_JS_VALUE = {"github": 6, "reddit": 7, "linkedin": 5, "x": 5, "instagram": 4, "google": 6, "youtube": 4,
+_JS_VALUE = {"github": 6, "reddit": 7, "linkedin": 5, "naukri": 5, "indeed": 4, "x": 5, "instagram": 4, "google": 6, "youtube": 4,
              "amazon": 4, "flipkart": 4, "huggingface": 3, "discord": 3, "facebook": 2}
 
 
 def _logins() -> None:
     for site, (login_url, _, _) in _J.items():
         reg(f"chrome:{site}", "logins", f"{site} login (agent Chrome)",
-            f"Logged-in {site} pages for fetch_page / social_fetch / reviews through the agent Chrome",
+            f"Logged-in {site} pages for fetch_page / social_fetch / reviews / jobs_search through the agent Chrome",
             f"Connect opens {login_url} in the agent Chrome; you sign in there (the agent never types passwords)",
             login_url, auth="user_session", site=site, check="site", value=_JS_VALUE[site],
             risk=["session_cookies_in_agent_profile"])

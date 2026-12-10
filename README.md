@@ -21,7 +21,7 @@ but are not listed, so a small model sees one tool per job. Parameters shown are
 | `knowledge_search(query, sites, num_results)` | Sites that web search indexes poorly, asked through their own APIs in parallel. 36 sources, listed below. Default: wikipedia, hackernews, stackoverflow, github, openreview, huggingface_papers |
 | `live_data(kind, query)` | Current numbers: stocks, currency, crypto, weather, economy, places, SEC filings, flights, sports, weather alerts, Spotify, Twitch. Kinds listed below |
 | `reviews(kind, query, num_results)` | Ratings, counts and 1-4 review excerpts per source, labelled positive or negative, from several review sites at once. Kinds listed below. A source that found a different thing says "no matching result" and the others still count. If the first line is `LOGIN NEEDED: ...`, log in in the agent Chrome and call again |
-| `jobs_search(query, location, sources, num_results)` | Jobs from 93 companies' public ATS boards (Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Workday), HN "Who is hiring" and remote boards (Remotive, Himalayas, RemoteOK, Arbeitnow); add `linkedin` / `naukri` to `sources` to search those through the agent Chrome. Lines: title · company · location · remote · posted · url |
+| `jobs_search(query, location, sources, num_results, posted_within, sort, page, url)` | Jobs from LinkedIn, Naukri and Indeed (read in the logged-in agent Chrome: opt-in through `sources`), 93 companies' public ATS boards, HN "Who is hiring" and remote boards. `posted_within` (days; 1 = last 24 h) narrows at the site, `sort` is newest-first by default, `page` goes deeper. Lines: title · company · place · remote · salary · experience · type · posted · skills · url. `url` = one job from earlier results, in full (description, salary, experience, applicants, skills) |
 | `paper_search(query, num_results, year_from, year_to)` | Papers from arXiv, Semantic Scholar, Google Scholar, PubMed, EuropePMC, OpenAIRE (via SearXNG), plus direct arXiv, Semantic Scholar (`SEMANTIC_SCHOLAR_API_KEY` optional) and OpenAlex (`OPENALEX_API_KEY` optional) APIs, Crossref, bioRxiv/medRxiv and CORE (with `CORE_API_KEY`) in parallel, merged by title: authors, venue, citations, DOI, PDF link |
 | `paper_fetch(ref, save_dir, max_chars, start)` | arXiv id / DOI / URL → full text. DOIs resolve to open-access copies via OpenAlex, then Unpaywall, then Anna's Archive SciDB and LibGen. Optionally saves the PDF |
 | `fetch_page(url, max_chars, start, query, extract, method, as_of, urls)` | Page or PDF → markdown. Reddit, YouTube and social URLs auto-route. `query`: only the most relevant passages, ranked by a small local cross-encoder. `extract`: LLM pulls structured JSON. `method`: force one stage (`plain`, `browser`, `chrome`, `tor`, `archive`). `as_of` (`2019`, `2019-06`, `2019-06-01`): the Wayback Machine copy closest to that date. `urls`: up to 20 pages at once instead of `url`, one section each, a failed page shows why without sinking the batch. Long documents are paged with `start`. Also accepted, not advertised: `max_age` (oldest cached copy to accept in seconds, `0` = live) |
@@ -507,6 +507,21 @@ announced over Telegram when `TELEGRAM_NOTIFY_CHAT_ID` is set). `BROWSER_CONFIRM
 own text is never typed into a password field, and a click whose target is covered by a banner is refused
 instead of hitting the banner (`force=true` clicks by script). Every action is logged to
 `state/browser-actions.jsonl` (secret values never). Navigation is SSRF-checked and paced per host. Drop the tools with `MCP_TOOLS` if not wanted.
+
+### Job boards (LinkedIn, Naukri, Indeed)
+`jobs_search(sources=["linkedin", "naukri", "indeed"], posted_within=1)` reads each site in the agent Chrome, read-only and
+paced, and returns the freshest jobs first (ordered by their posted age, which is "8 minutes ago" on LinkedIn and "Just now"
+on Naukri; Indeed's cards carry no age, so its rows say "within 1 day", the window the site filtered to). Naukri rows
+carry experience and skills, Indeed rows salary and job type. `jobs_search(url=...)` reads one job in full. Sign-ins:
+LinkedIn needs one (a login wall says `LOGIN NEEDED`); Naukri and Indeed work signed out, and signing in
+(`uv run setup_cli.py connect chrome:naukri`, `chrome:indeed`) is what shows personalised results. `setup status` shows
+which are signed in. Other boards (Glassdoor, foundit, Wellfound, Instahyre, Shine, Hirist, Cutshort, iimjobs, Apna) open in the agent
+Chrome and are readable with `browser(action='open')` + `read`/`state(query=...)`; they have no dedicated source yet.
+
+Is it still working? A site changes its markup now and then, and a board then returns nothing or half a job. `capability.py`
+runs `jobs.health(board)` for each board: a search must return 3+ rows with title, company and link, some posted in the last 3 days,
+and the first job must open in full. The daily update (`deploy/update.sh`) runs it and raises a health alert on a failure. `JOBS_HEALTH_BOARDS=naukri,indeed` limits which boards are checked (set it on a server that has no LinkedIn login).
+Run one by hand: `uv run python -c "import asyncio, jobs; print(asyncio.run(jobs.health('naukri')))"`.
 
 ### Personal accounts (read-only)
 `personal(source=...)` reads the user's own data. `gmail` (`query` searches, `item` reads a thread), `calendar` and

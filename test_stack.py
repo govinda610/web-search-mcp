@@ -1806,6 +1806,120 @@ async def jobs_tests():
     ok("jobs: Naukri ML engineer Bangalore (Chrome)",
        (isinstance(nk, list) and len(nk) > 0 and nk[0]["url"].startswith("https://www.naukri.com")) or "LoginRequired" in nk,
        f"{len(nk) if isinstance(nk, list) else nk}"[:90])
+    for board in ("linkedin", "naukri", "indeed"):  # live: fresh rows with the fields we need, and one job opened in full
+        health = await outcome(jobs.health(board))
+        ok(f"jobs: {board} is healthy (fresh rows + a job in full)", isinstance(health, str) and health.startswith(f"OK {board}"),
+           str(health)[:100])
+        await asyncio.sleep(4)
+
+
+async def jobs_boards_tests():
+    """Offline: the Chrome job boards' URLs, row parsing, freshness and detail parsing, on fixtures (the live check is
+    jobs.health, run by jobs_tests and capability.py)."""
+    import jobs
+
+    # how old a posting is, in the words each board uses
+    ages = {"8 minutes ago": 0.13, "Just now": 0, "Few hours ago": 3, "1 day ago": 24, "3+ weeks ago": 504,
+            "Posted 3 days ago": 72, "Active 2 days ago": 48, "30+ days ago": 720, "Today": 12}
+    bad = {t: jobs.age_hours(t) for t, want in ages.items() if jobs.age_hours(t) is None or abs(jobs.age_hours(t) - want) > 0.2}
+    ok("jobs boards: posted-age words -> hours", not bad and jobs.age_hours("") is None
+       and jobs.age_hours("Promoted by hirer") is None, bad)
+    ok("jobs boards: _fresh drops older rows, keeps unknown ages",
+       [j["date"] for j in jobs._fresh([{"date": "2 hours ago"}, {"date": "3+ weeks ago"}, {"date": ""}], 3)] == ["2 hours ago", ""])
+
+    seen = []
+    real_render = jobs.chrome.render
+
+    def fake(rows):
+        async def render(url, **kw):
+            seen.append(url)
+            return url, "", json.dumps(rows)
+        return render
+    try:
+        jobs.chrome.render = fake([{"title": "Senior Data Scientist", "company": "Myntra", "location": "Bengaluru",
+                                    "posted": "", "url": "https://www.linkedin.com/jobs/view/1/"}])
+        rows = await jobs.linkedin_jobs("data scientist", "Bangalore", 5, posted_within=2, sort="date", page=2)
+        ok("jobs boards: LinkedIn URL = keywords, place, time filter, newest first, page offset",
+           all(x in seen[-1] for x in ("keywords=data%20scientist", "location=Bangalore", "f_TPR=r172800", "sortBy=DD", "start=25")), seen[-1])
+        ok("jobs boards: a card without an age is labelled with the window it passed", rows[0]["date"] == "within 2 days", rows[0])
+
+        jobs.chrome.render = fake([{"title": "Data Scientist", "company": "Capgemini", "location": "Bengaluru", "exp": "3-7 Yrs",
+                                    "salary": "", "posted": "Just now", "url": "https://www.naukri.com/job-listings-x-1",
+                                    "skills": ["python", "sql"]}])
+        rows = await jobs.naukri_jobs("data scientist", "Bangalore", 5, posted_within=1, sort="date", page=3)
+        ok("jobs boards: Naukri URL = slug, place, page, jobAge and freshness sort",
+           seen[-1] == "https://www.naukri.com/data-scientist-jobs-in-bangalore-3?jobAge=1&sort=f", seen[-1])
+        ok("jobs boards: Naukri rows carry experience and skills", rows[0]["exp"] == "3-7 Yrs" and rows[0]["skills"] == ["python", "sql"]
+           and "3-7 Yrs" in jobs._line(rows[0]) and "skills: python, sql" in jobs._line(rows[0]), jobs._line(rows[0]))
+
+        jobs.chrome.render = fake([
+            {"jk": "94ec486a76a27341", "title": "Senior Data Scientist", "company": "PinnacleU", "location": "Bengaluru, Karnataka",
+             "attrs": ["₹30,00,000 - ₹32,00,000 a year", "Full-time", "Monday to Friday"], "posted": ""},
+            {"jk": "c707ca1cefc7d042", "title": "Data Engineer", "company": "Capgemini", "location": "Bengaluru", "attrs": ["Permanent"], "posted": ""}])
+        rows = await jobs.indeed_jobs("data scientist", "Bangalore", 5, posted_within=2, sort="date", page=2)
+        ok("jobs boards: Indeed URL = query, place, the next allowed window, date sort, page offset",
+           all(x in seen[-1] for x in ("in.indeed.com/jobs?q=data%20scientist", "l=Bangalore", "fromage=3", "sort=date", "start=10")), seen[-1])
+        ok("jobs boards: Indeed rows have a stable link, salary and type, and the window as their date",
+           rows[0]["url"] == "https://in.indeed.com/viewjob?jk=94ec486a76a27341" and rows[0]["salary"].startswith("₹30,00,000")
+           and rows[0]["jtype"] == "Full-time" and rows[0]["date"] == "within 3 days" and rows[1]["jtype"] == "Permanent", rows[0])
+        ok("jobs boards: Indeed offers only 1, 3, 7 and 14 days", [jobs._days_to_fromage(d) for d in (1, 2, 5, 9, 30)] == [1, 3, 7, 14, 14])
+
+        # search(): the freshness window, newest first by posted age, paging passed on
+        jobs.chrome.render = fake([{"title": "Old", "company": "A", "location": "X", "posted": "3+ weeks ago", "url": "https://www.naukri.com/job-listings-old"},
+                                   {"title": "Hours", "company": "B", "location": "X", "posted": "5 hours ago", "url": "https://www.naukri.com/job-listings-h"},
+                                   {"title": "New", "company": "C", "location": "X", "posted": "Just now", "url": "https://www.naukri.com/job-listings-n"}])
+        out = await jobs.search("data scientist", "Bangalore", ["naukri"], 10, posted_within=2, sort="date", page=2)
+        titles = [ln.split(" · ")[0] for ln in out.splitlines() if " · " in ln]
+        ok("jobs boards: search keeps only fresh rows, newest first, and says what it dropped",
+           titles == ["New", "Hours"] and "1 older than 2d dropped" in out.splitlines()[0], out[:200])
+        ok("jobs boards: search passes the page to the board", "-2?" in seen[-1], seen[-1])
+        ok("jobs boards: every source is known", {"linkedin", "naukri", "indeed"} <= set(jobs.SOURCES) and jobs.BOARDS == {"linkedin", "naukri", "indeed"})
+    finally:
+        jobs.chrome.render = real_render
+
+    # a LinkedIn job page: company, title, "place · posted · N people clicked apply", the description after "About the job"
+    page = "\n".join(["Skip to search", "", "Myntra", "", "Senior Data Scientist", "",
+                      "Bengaluru, Karnataka, India · 30 minutes ago · 24 people clicked apply", "", "On-site", "Full-time", "Apply", "Save",
+                      "Show all", "About the job", "", "About The Company", "", "Myntra is India's leading fashion platform. " * 8, "",
+                      "Roles and Responsibilities", "Design and deploy ML models. " * 6, "Show less", "Meet the hiring team", "Someone"])
+    d = jobs.parse_linkedin_detail(page)
+    ok("jobs boards: LinkedIn detail: company, title, place, posted, applicants, type",
+       (d["company"], d["title"], d["location"]) == ("Myntra", "Senior Data Scientist", "Bengaluru, Karnataka, India")
+       and "30 minutes ago" in d["facts"] and "24 people clicked apply" in d["facts"] and "On-site" in d["facts"] and "Full-time" in d["facts"], d)
+    ok("jobs boards: LinkedIn detail keeps a description that has its own 'About The Company' heading, and stops at Show less",
+       "Roles and Responsibilities" in d["desc"] and "Meet the hiring team" not in d["desc"] and "Someone" not in d["desc"], d["desc"][:80])
+    text = jobs._detail_text({**d, "url": "https://www.linkedin.com/jobs/view/1/", "skills": ["python"]}, 120)
+    ok("jobs boards: a long description is windowed with how to continue",
+       "Senior Data Scientist" in text and "skills: python" in text and "call again with start=" in text, text[-90:])
+    real_state, real_env = jobs.store.STATE, os.environ.get("LINKEDIN_DAILY_PAGES")
+    jobs.store.STATE = Path(tempfile.mkdtemp())
+    os.environ["LINKEDIN_DAILY_PAGES"] = "2"
+    try:
+        jobs._spend_page("linkedin", "LINKEDIN_DAILY_PAGES", 120)
+        jobs._spend_page("linkedin", "LINKEDIN_DAILY_PAGES", 120)
+        try:
+            jobs._spend_page("linkedin", "LINKEDIN_DAILY_PAGES", 120)
+            over = ""
+        except RuntimeError as e:
+            over = str(e)
+        os.environ["LINKEDIN_DAILY_PAGES"] = "0"
+        jobs._spend_page("linkedin", "LINKEDIN_DAILY_PAGES", 120)  # 0 = no limit
+    finally:
+        jobs.store.STATE = real_state
+        if real_env is None:
+            os.environ.pop("LINKEDIN_DAILY_PAGES", None)
+        else:
+            os.environ["LINKEDIN_DAILY_PAGES"] = real_env
+    ok("jobs boards: LinkedIn has a daily page budget, with a way out", "budget is used up" in over and "2 of 2" in over
+       and "naukri and indeed" in over, over)
+    jobs_tool = await err(server.jobs_search(query="", url=""))
+    ok("jobs boards: jobs_search needs a query or a url", "query" in jobs_tool and "url" in jobs_tool, jobs_tool)
+    try:
+        await jobs.health("glassdoor")
+        unknown = ""
+    except ValueError as e:
+        unknown = str(e)
+    ok("jobs boards: health names the boards it knows", "indeed" in unknown and "linkedin" in unknown, unknown)
 
 
 async def shopping_tests():
@@ -2918,7 +3032,7 @@ async def main():
     _reset()
     groups = (unit_tests, telegram_files_tests, agent_tests, search_tests, paper_tests, fetch_tests, reddit_tests, social_tests, download_tests, discover_tests,
               llm_tests, research_tests, degradation_tests, media_tests, media_quality_tests, data_tests, usage_test,
-              browser_tests, browser_full_tests, transport_stdio, transport_http, accounts_tests, personal_tests, chat_tests, toolsearch_tests, jobs_tests, shopping_tests,
+              browser_tests, browser_full_tests, jobs_boards_tests, transport_stdio, transport_http, accounts_tests, personal_tests, chat_tests, toolsearch_tests, jobs_tests, shopping_tests,
               ocr_tests, alerts_tests, genuine_tests, searchquality_tests)
     only = [a for a in sys.argv[1:] if not a.startswith("--")]  # e.g. `uv run test_stack.py media_tests`
     for group in [g for g in groups if not only or g.__name__ in only]:
