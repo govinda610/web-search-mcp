@@ -1,7 +1,19 @@
 {
+ "Accenture": {
+  "ats": "workday",
+  "slug": "accenture/wd103/AccentureCareers"
+ },
+ "Adobe": {
+  "ats": "workday",
+  "slug": "adobe/wd5/external_experienced"
+ },
  "Affirm": {
   "ats": "greenhouse",
   "slug": "affirm"
+ },
+ "Airbnb": {
+  "ats": "greenhouse",
+  "slug": "airbnb"
  },
  "Airbyte": {
   "ats": "ashby",
@@ -27,9 +39,21 @@
   "ats": "greenhouse",
   "slug": "asana"
  },
+ "Astronomer": {
+  "ats": "ashby",
+  "slug": "astronomer"
+ },
+ "Autodesk": {
+  "ats": "workday",
+  "slug": "autodesk/wd1/Ext"
+ },
  "Brex": {
   "ats": "greenhouse",
   "slug": "brex"
+ },
+ "Broadcom": {
+  "ats": "workday",
+  "slug": "broadcom/wd1/External_Career"
  },
  "BrowserStack": {
   "ats": "workday",
@@ -39,6 +63,14 @@
   "ats": "ashby",
   "slug": "cerebras"
  },
+ "Cisco": {
+  "ats": "workday",
+  "slug": "cisco/wd5/Cisco_Careers"
+ },
+ "Citi": {
+  "ats": "workday",
+  "slug": "citi/wd5/2"
+ },
  "Cloudflare": {
   "ats": "greenhouse",
   "slug": "cloudflare"
@@ -46,6 +78,10 @@
  "CockroachDB": {
   "ats": "greenhouse",
   "slug": "cockroachlabs"
+ },
+ "Cognition": {
+  "ats": "ashby",
+  "slug": "cognition"
  },
  "Cohere": {
   "ats": "ashby",
@@ -79,6 +115,10 @@
   "ats": "greenhouse",
   "slug": "dataiku"
  },
+ "Decagon": {
+  "ats": "ashby",
+  "slug": "decagon"
+ },
  "Descript": {
   "ats": "greenhouse",
   "slug": "descript"
@@ -90,6 +130,10 @@
  "Dremio": {
   "ats": "greenhouse",
   "slug": "dremio"
+ },
+ "Dropbox": {
+  "ats": "greenhouse",
+  "slug": "dropbox"
  },
  "Druva": {
   "ats": "greenhouse",
@@ -119,9 +163,17 @@
   "ats": "greenhouse",
   "slug": "figma"
  },
+ "Fireworks AI": {
+  "ats": "ashby",
+  "slug": "fireworks"
+ },
  "Fivetran": {
   "ats": "greenhouse",
   "slug": "fivetran"
+ },
+ "Flexport": {
+  "ats": "greenhouse",
+  "slug": "flexport"
  },
  "Freshworks": {
   "ats": "smartrecruiters",
@@ -135,6 +187,10 @@
   "ats": "greenhouse",
   "slug": "groww"
  },
+ "Gusto": {
+  "ats": "greenhouse",
+  "slug": "gusto"
+ },
  "Harvey": {
   "ats": "ashby",
   "slug": "harvey"
@@ -143,6 +199,10 @@
   "ats": "ashby",
   "slug": "hightouch"
  },
+ "HP": {
+  "ats": "workday",
+  "slug": "hp/wd5/ExternalCareerSite"
+ },
  "Hugging Face": {
   "ats": "workable",
   "slug": "huggingface"
@@ -150,6 +210,14 @@
  "Ideogram": {
   "ats": "ashby",
   "slug": "ideogram"
+ },
+ "Instacart": {
+  "ats": "greenhouse",
+  "slug": "instacart"
+ },
+ "Intel": {
+  "ats": "workday",
+  "slug": "intel/wd1/External"
  },
  "Labelbox": {
   "ats": "greenhouse",
@@ -171,9 +239,25 @@
   "ats": "ashby",
   "slug": "linear"
  },
+ "Lyft": {
+  "ats": "greenhouse",
+  "slug": "lyft"
+ },
+ "Mastercard": {
+  "ats": "workday",
+  "slug": "mastercard/wd1/CorporateCareers"
+ },
  "Meesho": {
   "ats": "lever",
   "slug": "meesho"
+ },
+ "Mercor": {
+  "ats": "ashby",
+  "slug": "mercor"
+ },
+ "Micron": {
+  "ats": "workday",
+  "slug": "micron/wd1/External"
  },
  "Mindtickle": {
   "ats": "lever",
@@ -211,9 +295,17 @@
   "ats": "greenhouse",
   "slug": "netlify"
  },
+ "New Relic": {
+  "ats": "greenhouse",
+  "slug": "newrelic"
+ },
  "Notion": {
   "ats": "ashby",
   "slug": "notion"
+ },
+ "Novartis": {
+  "ats": "workday",
+  "slug": "novartis/wd3/Novartis_Careers"
  },
  "Nuro": {
   "ats": "greenhouse",
@@ -227,13 +319,33 @@
   "ats": "greenhouse",
   "slug": "observeai"
  },
+ "Okta": {
+  "ats": "greenhouse",
+  "slug": "okta"
+ },
  "OpenAI": {
   "ats": "ashby",
   "slug": "openai"
  },
+ "PagerDuty": {
+  "ats": "greenhouse",
+  "slug": "pagerduty"
+ },
+ "PayPal": {
+  "ats": "workday",
+  "slug": "paypal/wd1/jobs"
+ },
+ "Paytm": {
+  "ats": "lever",
+  "slug": "paytm"
+ },
  "Perplexity": {
   "ats": "ashby",
   "slug": "perplexity"
+ },
+ "Pfizer": {
+  "ats": "workday",
+  "slug": "pfizer/wd1/PfizerCareers"
  },
  "Photoroom": {
   "ats": "ashby",
@@ -242,6 +354,10 @@
  "Pinecone": {
   "ats": "ashby",
   "slug": "pinecone"
+ },
+ "Pinterest": {
+  "ats": "greenhouse",
+  "slug": "pinterest"
  },
  "Plaid": {
   "ats": "ashby",
@@ -259,6 +375,10 @@
   "ats": "ashby",
   "slug": "prefect"
  },
+ "PwC": {
+  "ats": "workday",
+  "slug": "pwc/wd3/Global_Experienced_Careers"
+ },
  "Quantiphi": {
   "ats": "workday",
   "slug": "quantiphi/wd1/Careers_at_Quantiphi"
@@ -270,6 +390,10 @@
  "Razorpay": {
   "ats": "greenhouse",
   "slug": "razorpaysoftwareprivatelimited"
+ },
+ "Reddit": {
+  "ats": "greenhouse",
+  "slug": "reddit"
  },
  "Robinhood": {
   "ats": "greenhouse",
@@ -283,9 +407,17 @@
   "ats": "ashby",
   "slug": "runway-ml"
  },
+ "Salesforce": {
+  "ats": "workday",
+  "slug": "salesforce/wd12/External_Career_Site"
+ },
  "SambaNova": {
   "ats": "greenhouse",
   "slug": "sambanovasystems"
+ },
+ "Samsara": {
+  "ats": "greenhouse",
+  "slug": "samsara"
  },
  "Sarvam AI": {
   "ats": "ashby",
@@ -294,6 +426,10 @@
  "Scale AI": {
   "ats": "greenhouse",
   "slug": "scaleai"
+ },
+ "Sierra": {
+  "ats": "ashby",
+  "slug": "sierra"
  },
  "Sigmoid": {
   "ats": "greenhouse",
@@ -306,6 +442,10 @@
  "Slice": {
   "ats": "greenhouse",
   "slug": "slice"
+ },
+ "Snowflake": {
+  "ats": "ashby",
+  "slug": "snowflake"
  },
  "Speak": {
   "ats": "ashby",
@@ -330,6 +470,18 @@
  "Synthesia": {
   "ats": "ashby",
   "slug": "synthesia"
+ },
+ "Target": {
+  "ats": "workday",
+  "slug": "target/wd5/targetcareers"
+ },
+ "Thomson Reuters": {
+  "ats": "workday",
+  "slug": "thomsonreuters/wd5/External_Career_Site"
+ },
+ "Toast": {
+  "ats": "greenhouse",
+  "slug": "toast"
  },
  "Twilio": {
   "ats": "greenhouse",
@@ -359,6 +511,14 @@
   "ats": "ashby",
   "slug": "weaviate"
  },
+ "Wells Fargo": {
+  "ats": "workday",
+  "slug": "wf/wd1/WellsFargoJobs"
+ },
+ "Workday": {
+  "ats": "workday",
+  "slug": "workday/wd5/Workday"
+ },
  "Writer": {
   "ats": "ashby",
   "slug": "writer"
@@ -370,5 +530,9 @@
  "Zeta": {
   "ats": "lever",
   "slug": "zeta"
+ },
+ "Zoom": {
+  "ats": "workday",
+  "slug": "zoom/wd5/Zoom"
  }
 }
