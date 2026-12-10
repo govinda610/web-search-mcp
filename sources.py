@@ -8,6 +8,7 @@ from urllib.parse import quote, urlparse
 import httpx
 
 import chrome
+import harvest
 import transcribe
 from providers import ProviderError
 from store import trim
@@ -207,8 +208,9 @@ _JS_POST = """() => { const p = document.querySelector('shreddit-post');
   return {post: p && {title: p.getAttribute('post-title'), author: p.getAttribute('author'),
     score: p.getAttribute('score'), sub: p.getAttribute('subreddit-prefixed-name'),
     text: (p.querySelector('[slot=text-body]') || {}).innerText || ''},
-   comments: [...document.querySelectorAll('shreddit-comment')].map(c => ({author: c.getAttribute('author'),
+   comments: [...document.querySelectorAll('shreddit-comment')].map(c => ({id: c.getAttribute('thingid') || c.getAttribute('permalink'), author: c.getAttribute('author'),
     score: c.getAttribute('score'), depth: +c.getAttribute('depth') || 0, body: (own(c) || {}).innerText || ''}))} }"""
+_JS_COMMENTS = "() => (" + _JS_POST + ")().comments"  # just the comments, with the id that lets a scroll-and-merge dedupe them
 _JS_SEARCH = """() => [...document.querySelectorAll('[data-testid^=search-post]')].filter(u => u.querySelector('a[data-testid=post-title]')).map(u => {
   const a = u.querySelector('a[data-testid=post-title]'), t = u.querySelector('search-telemetry-tracker');
   let ctx = {}; try { ctx = JSON.parse(t.getAttribute('data-faceplate-tracking-context')); } catch (e) {}
@@ -219,8 +221,9 @@ _JS_SEARCH = """() => [...document.querySelectorAll('[data-testid^=search-post]'
     score: m && m[1], comments: m && m[2], created: age, snippet: ctx.search && ctx.search.snippet}})"""
 
 
-async def _chrome_page(url: str, js: str, count, limit: int, wait_for: str = ""):
-    """Evaluate js on url in a background tab, scrolling a little (up to 4 times) until count(data) >= limit."""
+async def _chrome_read(url: str, read_js: str, key: str, limit: int, wait_for: str = ""):
+    """The items `read_js` finds on `url` in a background tab, scrolled to the end or to `limit` and read after every scroll
+    (harvest.scroll_collect), so a long feed or a thread with hundreds of comments isn't cut at the first screens."""
     if not chrome.endpoint():
         raise RuntimeError("CHROME_CDP_URL not set")
     async with chrome.session(url, settle=5) as page:
@@ -229,18 +232,9 @@ async def _chrome_page(url: str, js: str, count, limit: int, wait_for: str = "")
                 await page.wait_for_selector(wait_for, timeout=8000)
             except Exception:  # noqa: BLE001, S110 - e.g. a post with no comments
                 pass
-        data = await page.evaluate(js)
-        for _ in range(4):
-            if count(data) >= limit:
-                break
-            await page.mouse.wheel(0, random.randint(1400, 2200))
-            await asyncio.sleep(random.uniform(1.2, 2.6))
-            more = await page.evaluate(js)
-            grew = count(more) > count(data)
-            data = more
-            if not grew:
-                break
-        return data
+        first = await page.evaluate(_JS_POST) if read_js == _JS_COMMENTS else None
+        found = await harvest.scroll_collect(page, read_js, key, limit)
+    return first, found.items
 
 
 def _chrome_rows(items: list, limit: int) -> list[dict]:
@@ -256,14 +250,15 @@ def _chrome_rows(items: list, limit: int) -> list[dict]:
 
 
 async def _chrome_posts(url: str, limit: int, js: str = _JS_FEED) -> list[dict]:
-    rows = _chrome_rows(await _chrome_page(url, js, len, limit), limit)
+    _, items = await _chrome_read(url, js, "permalink", limit)
+    rows = _chrome_rows(items, limit)
     if not rows:
         raise RuntimeError("the page rendered no posts")
     return rows
 
 
 async def _chrome_post(url: str, limit: int) -> str:
-    data = await _chrome_page(url, _JS_POST, lambda d: len(d["comments"]), limit, "shreddit-comment")
+    data, comments = await _chrome_read(url, _JS_COMMENTS, "id", limit, "shreddit-comment")
     post = data.get("post")
     if not post:
         raise RuntimeError("the page rendered no post")
@@ -271,7 +266,7 @@ async def _chrome_post(url: str, limit: int) -> str:
     if post["text"].strip():
         lines.append(post["text"].strip()[:3000])
     lines.append("COMMENTS:")
-    for c in data["comments"][:limit]:
+    for c in comments[:limit]:
         body = c["body"].replace("\n", " ").strip()[:350] or "(media or deleted)"
         lines.append("  " * (c["depth"] + 1) + f"> [u/{c['author']}, {c['score']}] {body}")
     return "\n".join(lines)

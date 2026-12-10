@@ -6,10 +6,15 @@ import html as htmllib
 import json
 import random
 import re
+import time
 from urllib.parse import parse_qs, quote, urlparse
 
 import chrome
+import harvest
+import social_instagram
+import social_lists
 from net import http
+from store import trim
 
 
 def _clean(text: str) -> str:
@@ -103,16 +108,35 @@ async def x_profile(user: str, limit: int) -> str:
         raise RuntimeError(f"{note}; {e}") from e
 
 
+def _bsky_replies(node: dict) -> list:
+    """Every reply under a post, depth first, in reading order."""
+    out = []
+    for r in node.get("replies") or []:
+        if "post" in r:
+            out.append(r["post"])
+            out += _bsky_replies(r)
+    return out
+
+
 async def bluesky(handle: str, post_id: str, limit: int) -> str:
     api = "https://public.api.bsky.app/xrpc"
     if post_id:
         uri = quote(f"at://{handle}/app.bsky.feed.post/{post_id}", safe="")
-        thread = (await http(f"{api}/app.bsky.feed.getPostThread?uri={uri}&depth=1")).json()["thread"]
-        posts = [thread["post"]] + [r["post"] for r in thread.get("replies", [])[:limit] if "post" in r]
+        thread = (await http(f"{api}/app.bsky.feed.getPostThread?uri={uri}&depth=20&parentHeight=0")).json()["thread"]
+        posts = [thread["post"]] + _bsky_replies(thread)[:limit]
         out = []
     else:
         profile = (await http(f"{api}/app.bsky.actor.getProfile?actor={quote(handle)}")).json()
-        feed = (await http(f"{api}/app.bsky.feed.getAuthorFeed?actor={quote(handle)}&limit={limit}")).json()["feed"]
+        feed, cursor = [], ""
+        while len(feed) < limit:  # 100 a request is the API's maximum; the cursor continues where the last page ended
+            page = (await http(f"{api}/app.bsky.feed.getAuthorFeed?actor={quote(handle)}&limit={min(100, limit - len(feed))}"
+                               + (f"&cursor={quote(cursor)}" if cursor else ""))).json()
+            feed += page["feed"]
+            cursor = page.get("cursor") or ""
+            if not cursor or not page["feed"]:
+                break
+            await asyncio.sleep(0.3)
+        feed = feed[:limit]
         out = [(f"@{profile.get('handle', handle)} ({profile.get('displayName', '')}) · "
                 f"{profile.get('followersCount', 0):,} followers · {profile.get('postsCount', 0):,} posts · "
                 f"joined {profile.get('createdAt', '')[:10]}"), profile.get("description", ""), ""]
@@ -137,13 +161,24 @@ async def bluesky(handle: str, post_id: str, limit: int) -> str:
 
 
 async def telegram(channel: str, limit: int, query: str = "") -> str:
-    """Latest posts of a public channel, or only those matching query (t.me/s/<channel>?q=)."""
-    page = (await http(f"https://t.me/s/{channel}" + (f"?q={quote(query)}" if query else ""))).text
-    title = re.search(r'<meta property="og:title" content="([^"]*)"', page)
-    posts = re.findall(r'data-post="([^"]+)".*?(?:tgme_widget_message_text[^>]*>(.*?)</div>.*?)?'
-                       r'<time[^>]*datetime="([^"]+)"', page, re.DOTALL)
+    """Latest posts of a public channel, or only those matching query (t.me/s/<channel>?q=). The preview shows ~20 posts
+    a page; older pages are read with ?before=<lowest post id> until `limit` posts or the channel's first post."""
+    rows, title, before = [], None, 0
+    for _ in range(min(60, limit // 15 + 2)):
+        params = [f"q={quote(query)}" if query else "", f"before={before}" if before else ""]
+        page = (await http(f"https://t.me/s/{channel}" + ("?" + "&".join(p for p in params if p) if any(params) else ""))).text
+        title = title or re.search(r'<meta property="og:title" content="([^"]*)"', page)
+        posts = re.findall(r'data-post="([^"]+)".*?(?:tgme_widget_message_text[^>]*>(.*?)</div>.*?)?'
+                           r'<time[^>]*datetime="([^"]+)"', page, re.DOTALL)
+        if not posts:
+            break
+        rows += posts[::-1]  # each page is oldest first; the answer is newest first
+        before = min(int(p[0].rsplit("/", 1)[-1]) for p in posts)
+        if len(rows) >= limit or before <= 1:
+            break
+        await asyncio.sleep(0.6)
     out = [f"Telegram channel {htmllib.unescape(title.group(1)) if title else channel} (t.me/{channel})"]
-    for post, text, when in posts[-limit:][::-1]:
+    for post, text, when in rows[:limit]:
         out.append(f"--- {when[:16]} https://t.me/{post}\n{_clean(text) or '(media only)'}")
     return "\n".join(out) if len(out) > 1 else out[0] + "\n(no public posts; the channel may be private)"
 
@@ -168,10 +203,23 @@ _MAIN_JS = ("(() => { const m = document.querySelector('main, [role=main]') || d
 _HINT = "call social_fetch again"
 
 
-async def _dom(url: str, limit: int, js: str = _MAIN_JS, scrolls: int = 0, timeout: int = 40) -> tuple[str, str]:
-    """(final_url, text) of a page rendered in the agent Chrome; scrolls more as limit grows."""
-    final, _, text = await chrome.render(url, timeout, _HINT, js=js, scrolls=scrolls or min(limit // 5, 6))
-    return final, re.sub(r"\n{3,}", "\n\n", text).strip()
+async def _dom(url: str, limit: int, js: str = _MAIN_JS, scrolls: int = -1, timeout: int = 40) -> tuple[str, str]:
+    """(final_url, text) of a page rendered in the agent Chrome. scrolls=0 reads what is rendered; otherwise the page is
+    scrolled and read after every scroll, the lines merged (harvest.scroll_text), until about `limit` items' worth of text
+    (900 characters each) was read or the page ended. Pages unload what scrolled away, so one read at the end isn't enough."""
+    if scrolls == 0:
+        final, _, text = await chrome.render(url, timeout, _HINT, js=js)
+        return final, re.sub(r"\n{3,}", "\n\n", text).strip()
+    async with chrome.session(url, _HINT, settle=1.5, timeout=timeout) as page:
+        final = page.url
+        lines, why = await harvest.scroll_text(page, js, max(6000, limit * 900))
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    return final, text + ("" if why in ("enough", "end of the page") else f"\n({why}: the page may hold more; ask again with a larger num_results)")
+
+
+def _cap(limit: int, base: int = 9000) -> int:
+    """How much page text to return: the old fixed cap for a small ask, growing with the number of items requested."""
+    return max(base, limit * 700)
 
 
 async def linkedin(parts: list[str], url: str, limit: int) -> str:
@@ -182,23 +230,27 @@ async def linkedin(parts: list[str], url: str, limit: int) -> str:
         _, about = await _dom(base + "about/", limit, scrolls=0)
         out.append(about[:3000])
         _, posts = await _dom(base + "posts/", limit)
-        out.append("--- recent posts\n" + posts[:9000])
+        out.append("--- recent posts\n" + posts[:_cap(limit)])
     elif parts[0] == "in":
-        _, profile = await _dom(f"https://www.linkedin.com/in/{parts[1]}/", limit, scrolls=2)
-        out.append(profile[:9000])
+        if len(parts) >= 3 and parts[2] in ("recent-activity", "details"):  # the posts / activity feed: read to the end
+            _, feed = await _dom(url, limit)
+            out.append(feed[:_cap(limit)])
+        else:
+            _, profile = await _dom(f"https://www.linkedin.com/in/{parts[1]}/", min(limit, 12))
+            out.append(profile[:9000])
     else:
         _, post = await _dom(url, limit)
-        out.append(post[:9000])
+        out.append(post[:_cap(limit)])
     return "\n".join(out)
 
 
 async def facebook(url: str, limit: int) -> str:
-    return (await _dom(url, limit))[1][:12000]
+    return (await _dom(url, limit))[1][:_cap(limit, 12000)]
 
 
 async def quora(url: str, limit: int) -> str:
     """A question with its answers (text as shown to the signed-in user)."""
-    return (await _dom(url, limit, scrolls=min(max(limit // 3, 1), 8)))[1][:15000]
+    return (await _dom(url, limit))[1][:_cap(limit, 15000)]
 
 
 async def instagram_chrome(path: str, limit: int) -> str:
@@ -208,9 +260,12 @@ async def instagram_chrome(path: str, limit: int) -> str:
         const posts = [...m.querySelectorAll('a[href*="/p/"], a[href*="/reel/"]')].map(a =>
             a.href + ' ' + ((a.querySelector('img') || {}).alt || '')).filter((v, i, l) => l.indexOf(v) === i);
         return head + '\\n\\nposts:\\n' + posts.join('\\n'); })()"""
-    if path.split("/")[0] in ("p", "reel", "tv"):
-        js = _MAIN_JS
-    _, text = await _dom(f"https://www.instagram.com/{path}", limit, js=js, scrolls=min(limit // 8, 4))
+    if path.split("/")[0] in ("p", "reel", "tv"):  # a post: the caption, then its comments, scrolled to the end or to `limit`
+        _, text = await _dom(f"https://www.instagram.com/{path}", limit, js=_MAIN_JS)
+        note = "\n(replies under a comment are collapsed as 'View all N replies': open them with the browser tool)" \
+            if "View all" in text else ""
+        return "(via logged-in Chrome)\n" + text[:_cap(limit)] + note
+    _, text = await _dom(f"https://www.instagram.com/{path}", limit, js=js, scrolls=0)
     return "(via logged-in Chrome)\n" + text[:9000]
 
 
@@ -228,7 +283,7 @@ async def threads(parts: list[str], url: str, limit: int) -> str:
                 return f"{_meta(page, 'og:title')}\n{_meta(page, 'og:description')}\n{url}"
         except Exception:  # noqa: BLE001, S110 - public tags are best-effort; the signed-in Chrome follows
             pass
-    return "(via logged-in Chrome)\n" + (await _dom(f"https://www.threads.com/{parts[0]}", limit))[1][:9000]
+    return "(via logged-in Chrome)\n" + (await _dom(f"https://www.threads.com/{parts[0]}", limit))[1][:_cap(limit)]
 
 
 async def tiktok(parts: list[str], url: str, limit: int) -> str:
@@ -263,11 +318,18 @@ async def tiktok(parts: list[str], url: str, limit: int) -> str:
     if is_video:  # oEmbed still gives the caption and author when yt-dlp is blocked
         r = (await http(f"https://www.tiktok.com/oembed?url={quote(url, safe='')}")).json()
         return f"@{r.get('author_name')} · {r.get('title', '')}\n{r.get('author_url', '')}"
-    return "(via logged-in Chrome)\n" + (await _dom(f"https://www.tiktok.com/{parts[0]}", limit))[1][:9000]
+    return await social_lists.tiktok_chrome(f"https://www.tiktok.com/{parts[0]}", limit)
 
 
 async def pinterest(parts: list[str], url: str, limit: int) -> str:
     """A pin via oEmbed, a board or user feed via RSS; Chrome when neither answers."""
+    if parts[0] != "pin" and limit > 25:  # a board's RSS feed holds the latest ~25 pins; the page holds them all
+        try:
+            return await social_lists.pinterest_chrome(url, limit)
+        except chrome.LoginRequired:
+            raise
+        except Exception:  # noqa: BLE001, S110 - fall through to the feed
+            pass
     try:
         if parts[0] == "pin":
             r = (await http(f"https://www.pinterest.com/oembed.json?url={quote(url.split('?')[0], safe='')}")).json()
@@ -276,16 +338,23 @@ async def pinterest(parts: list[str], url: str, limit: int) -> str:
                           .replace("//.rss", ".rss"))).text
         items = re.findall(r"<item>.*?<title>(.*?)</title>.*?<link>(.*?)</link>", rss, re.DOTALL)
         if items:
-            return "\n".join(f"- {_clean(t)}\n  {link.strip()}" for t, link in items[:limit])
+            note = (f"\n(the feed holds the latest {len(items)} pins; sign in to Pinterest in the agent Chrome to read the whole board)"
+                    if len(items) < limit else "")
+            return "\n".join(f"- {_clean(t)}\n  {link.strip()}" for t, link in items[:limit]) + note
     except Exception:  # noqa: BLE001, S110 - fall through to the signed-in Chrome
         pass
-    return "(via logged-in Chrome)\n" + (await _dom(url, limit))[1][:9000]
+    return await social_lists.pinterest_chrome(url, limit)
 
 
 async def tumblr(blog: str, post_id: str, limit: int) -> str:
     """A blog's public RSS feed; with a post id, that entry."""
-    rss = (await http(f"https://{blog}.tumblr.com/rss")).text
-    items = re.findall(r"<item>(.*?)</item>", rss, re.DOTALL)
+    items = []
+    for n in range(1, min(30, limit // 20 + 2) if not post_id else 2):  # the feed holds 20 entries a page
+        rss = (await http(f"https://{blog}.tumblr.com/" + ("" if n == 1 else f"page/{n}/") + "rss")).text
+        page = re.findall(r"<item>(.*?)</item>", rss, re.DOTALL)
+        items += page
+        if len(page) < 20 or len(items) >= limit:
+            break
     if post_id:
         items = [i for i in items if f"/post/{post_id}" in i] or items
     out = [f"Tumblr {blog}.tumblr.com"]
@@ -317,7 +386,7 @@ async def discord(url: str, limit: int, query: str = "") -> str:
     only, no token, no API calls), scrolling up slowly for older ones. Never posts or joins."""
     seen: dict[str, dict] = {}
     async with chrome.session(url, _HINT, settle=10) as page:
-        for _ in range(8):  # each pass loads ~50 older messages; bounded so a huge limit can't hammer
+        for _ in range(min(80, limit // 40 + 4)):  # each pass loads ~50 older messages
             before = len(seen)
             for m in await page.evaluate(_DISCORD_JS):
                 seen.setdefault(m["id"], m)
@@ -335,17 +404,32 @@ async def discord(url: str, limit: int, query: str = "") -> str:
     return "\n".join(out) if len(out) > 1 else out[0] + "\n(no messages rendered; open the channel in the agent Chrome first)"
 
 
+async def _mastodon_pages(url: str, limit: int) -> list:
+    """A Mastodon timeline, 40 statuses a request, continued with max_id (the lowest id seen) until `limit`."""
+    out, max_id = [], ""
+    while len(out) < limit:
+        sep = "&" if "?" in url else "?"
+        page = (await http(f"{url}{sep}limit={min(40, limit - len(out))}" + (f"&max_id={max_id}" if max_id else ""))).json()
+        if not page:
+            break
+        out += page
+        max_id = page[-1]["id"]
+        await asyncio.sleep(0.3)
+    return out[:limit]
+
+
 async def mastodon(host: str, parts: list[str], limit: int) -> str:
-    """Public instance API: a status, an account's statuses, or a hashtag timeline."""
+    """Public instance API: a status with its replies, an account's statuses, or a hashtag timeline."""
     api = f"https://{host}/api"
     if parts[0].startswith("@") and len(parts) >= 2 and parts[1].isdigit():
         s = (await http(f"{api}/v1/statuses/{parts[1]}")).json()
-        return _toot(s)
+        ctx = (await http(f"{api}/v1/statuses/{parts[1]}/context")).json()
+        return "\n".join([_toot(s)] + [_toot(r) for r in ctx.get("descendants", [])[:limit]])
     if parts[0] == "tags":
-        posts = (await http(f"{api}/v1/timelines/tag/{parts[1]}?limit={limit}")).json()
+        posts = await _mastodon_pages(f"{api}/v1/timelines/tag/{parts[1]}", limit)
     else:
         acct = (await http(f"{api}/v1/accounts/lookup?acct={parts[0].lstrip('@')}")).json()
-        posts = (await http(f"{api}/v1/accounts/{acct['id']}/statuses?limit={limit}&exclude_replies=true")).json()
+        posts = await _mastodon_pages(f"{api}/v1/accounts/{acct['id']}/statuses?exclude_replies=true", limit)
     return "\n".join(_toot(p) for p in posts[:limit])
 
 
@@ -361,7 +445,7 @@ _HOSTS = {"x.com": "x", "twitter.com": "x", "fxtwitter.com": "x", "vxtwitter.com
           "telegram.me": "telegram", "bsky.app": "bluesky", "instagram.com": "instagram",
           "linkedin.com": "linkedin", "facebook.com": "facebook", "fb.com": "facebook", "m.facebook.com": "facebook",
           "threads.com": "threads", "threads.net": "threads", "tiktok.com": "tiktok", "quora.com": "quora",
-          "pinterest.com": "pinterest", "discord.com": "discord"}
+          "pinterest.com": "pinterest", "discord.com": "discord", "youtube.com": "youtube", "m.youtube.com": "youtube"}
 _NOT_FEDIVERSE = ("medium.com", "youtube.com", "github.com", "substack.com", "gitlab.com")
 
 
@@ -383,6 +467,8 @@ def parse(target: str) -> tuple[str, list[str]]:
     if not network and parts and (parts[0].startswith("@") or parts[0] == "tags") and "." in host \
             and not any(host.endswith(d) for d in _NOT_FEDIVERSE):
         return "mastodon", [host, *parts]
+    if network == "youtube" and not social_lists.is_youtube_list(parts, parse_qs(parsed.query)):
+        network = None  # a single video: transcripts and comments are youtube_transcript's, not a list
     if not network or not parts:
         raise ValueError(f"not a supported social profile/post (X, Bluesky, Telegram, Instagram, LinkedIn, "
                          f"Facebook, Threads, TikTok, Quora, Pinterest, Tumblr, Mastodon, Discord): {target!r}")
@@ -409,13 +495,24 @@ _HINTS = {"x": "For X, try a post URL (x.com/<user>/status/<id>) or fetch_page o
           "pinterest": "For Pinterest, try a pin URL or fetch_page on the URL.",
           "tumblr": "For Tumblr, fetch_page on the blog's RSS feed.",
           "mastodon": "For Mastodon, fetch_page on the post URL.",
-          "discord": "For Discord, open the channel in the agent Chrome first."}
+          "discord": "For Discord, open the channel in the agent Chrome first.",
+          "youtube": "For YouTube, a private playlist needs the agent Chrome signed in to YouTube; a single video is youtube_transcript."}
 
 
 async def _read(network: str, parts: list[str], url: str, limit: int) -> str:
+    if network == "youtube":
+        return await social_lists.youtube_list(url, limit)
     if network == "x":
         if len(parts) >= 3 and parts[1] == "status":
             return await x_post(parts[0], parts[2])
+        if social_lists.is_x_list(parts) or limit > 20:  # the public APIs hold ~20 posts and no bookmarks, likes or lists
+            try:
+                return await social_lists.x_chrome("/".join(parts), limit)
+            except chrome.LoginRequired:
+                raise
+            except Exception:  # noqa: BLE001 - Chrome is down or X changed: the public route still has the recent posts
+                if social_lists.is_x_list(parts):
+                    raise
         return await x_profile(parts[0], limit)
     if network == "bluesky":
         if parts[0] == "profile":
@@ -426,6 +523,8 @@ async def _read(network: str, parts: list[str], url: str, limit: int) -> str:
         q = parse_qs(urlparse(url).query).get("q", [""])[0]
         return await telegram(parts[1] if parts[0] == "s" and len(parts) > 1 else parts[0], limit, q)
     if network == "instagram":
+        if social_instagram.is_list_path(parts) or (parts[0] not in ("p", "reel", "tv") and limit > 12):
+            return await social_instagram.instagram_list("/".join(parts), limit)  # a tab, a collection, or more than the API's 12
         if parts[0] not in ("p", "reel", "tv"):
             try:
                 return await instagram(parts[0], limit)
@@ -449,6 +548,23 @@ async def _read(network: str, parts: list[str], url: str, limit: int) -> str:
     if network == "mastodon":
         return await mastodon(parts[0], parts[1:], limit)
     return await discord(url, limit)
+
+
+_READ_CACHE: dict[tuple, tuple[float, str]] = {}
+READ_CACHE_SECONDS = 900  # long enough to page through an answer with `start` without re-reading the site
+
+
+async def read_cached(target: str, limit: int = 10) -> str:
+    """read(), but the same (target, limit) asked again within 15 minutes returns the earlier answer: a 400-item list takes
+    minutes to read, and the caller pages through it in windows (social_fetch start=...)."""
+    key = (target.strip(), limit)
+    hit = _READ_CACHE.get(key)
+    if hit and time.monotonic() - hit[0] < READ_CACHE_SECONDS:
+        return hit[1]
+    text = await read(target, limit)
+    _READ_CACHE[key] = (time.monotonic(), text)
+    trim(_READ_CACHE)
+    return text
 
 
 async def read(target: str, limit: int = 10) -> str:

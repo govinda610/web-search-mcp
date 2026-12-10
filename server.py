@@ -1047,22 +1047,33 @@ async def social_fetch(
         'A post, profile or channel URL: reddit.com, x.com, bsky.app, t.me (t.me/s/<channel>?q=word searches a '
         'channel), instagram.com, linkedin.com, facebook.com, threads.com, tiktok.com, quora.com, pinterest.com, '
         '<blog>.tumblr.com, any Mastodon instance (host/@user, host/tags/x, @user@host), '
-        'discord.com/channels/<server>[/<channel>]. Or a subreddit ("r/valheim"), a Reddit user ("u/spez"), a Reddit '
+        'discord.com/channels/<server>[/<channel>]. Lists: instagram.com/<user>/saved (collections, then every saved post), '
+        'instagram.com/<user>/saved/<name>/<id> (one collection), instagram.com/<user>/reels, youtube.com/playlist?list=WL '
+        '(Watch later), youtube.com/feed/playlists (saved playlists), youtube.com/@channel, x.com/i/bookmarks. Or a subreddit ("r/valheim"), a Reddit user ("u/spez"), a Reddit '
         'search ("search: tokio runtime", "r/rust search: async runtime"), or a handle: "@karpathy" is X, '
         '"@jay.bsky.team" is Bluesky.'))],
     num_results: Annotated[int, Field(description=(
-        "Recent posts for a profile or subreddit, or top comments/replies on a post."), ge=1, le=100)] = 10,
+        "How many items to read: posts of a profile or subreddit, comments/replies on a post, videos of a playlist, posts "
+        "of an Instagram saved collection. Long lists are scrolled to the end and merged, so 500 reads 500 (about 2.5 a "
+        "second; a time budget ends it early and says so). Default 10."), ge=1, le=2000)] = 10,
+    start: Annotated[int, Field(description=(
+        "Continue a long answer from this character: an answer is returned in windows of 16000 characters and its last "
+        "line says the start to use for the next. Repeating the same target and num_results re-uses the read."), ge=0)] = 0,
     sort: Annotated[Literal["hot", "new", "top", "best"], Field(description=(
         "Order of a subreddit feed or Reddit search (search: top/new, else relevance)."))] = "hot",
     window: Annotated[Literal["hour", "day", "week", "month", "year", "all"], Field(description=(
         "Time span for sort=top on Reddit."))] = "week",
 ) -> str:
-    """Read a post with its comments, a profile/subreddit with its recent posts, or a Discord channel's
-    messages. Reddit: feeds and search through the logged-in agent Chrome (real hot/top ranking), posts via
+    """Read social posts and WHOLE lists: Instagram saved collections/grids, YouTube playlists (Watch later), X bookmarks,
+    threads with comments, profiles, Discord. Pass num_results = how many items; lists are scrolled to the end. Reddit: feeds and search through the logged-in agent Chrome (real hot/top ranking), posts via
     the Arctic Shift archive, with Chrome, RSS and Arctic as fallbacks; the first line names the route.
     Other public routes: X via fxtwitter, Bluesky and Mastodon APIs,
     Telegram's channel preview, Tumblr RSS, TikTok videos via yt-dlp. LinkedIn, Facebook, Quora, Discord,
     and Instagram/Threads/TikTok profiles when public routes fail, are read in the logged-in agent Chrome.
+    Long lists are read to the end (scrolled and merged), not just the first screen: Instagram saved collections
+    (instagram.com/<user>/saved), profile grids, reels; YouTube playlists, Watch later and the playlist library
+    (youtube.com/feed/playlists); X bookmarks and timelines; thread comments. num_results sets how many; the last
+    line says whether the whole list was read.
     If a site isn't logged in there, the error says a login tab is open: ask the user to log in, then call again."""
     search = re.match(r"^\s*(?:r/(\w+)\s+)?search:\s*(.+)$", target, re.IGNORECASE)
     if search:
@@ -1081,11 +1092,14 @@ async def social_fetch(
         except Exception as e:  # noqa: BLE001
             raise ToolError(f"Reddit fetch failed: {e}") from e
     try:
-        return await social.read(target, min(num_results, 50))
+        return fetch.window(await social.read_cached(target, num_results), start, SOCIAL_WINDOW)
     except (ValueError, chrome.LoginRequired) as e:
         raise ToolError(str(e)) from e
     except Exception as e:  # noqa: BLE001
         raise ToolError(f"Could not read {target}: {e}. fetch_page on the URL may still work.") from e
+
+
+SOCIAL_WINDOW = 16000  # characters of a social_fetch answer returned at once; the rest is a call with start=
 
 
 @mcp.tool(title="Deep research report", annotations=READ_ONLY, structured_output=False)
