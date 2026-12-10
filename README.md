@@ -21,7 +21,7 @@ but are not listed, so a small model sees one tool per job. Parameters shown are
 | `knowledge_search(query, sites, num_results)` | Sites that web search indexes poorly, asked through their own APIs in parallel. 36 sources, listed below. Default: wikipedia, hackernews, stackoverflow, github, openreview, huggingface_papers |
 | `live_data(kind, query)` | Current numbers: stocks, currency, crypto, weather, economy, places, SEC filings, flights, sports, weather alerts, Spotify, Twitch. Kinds listed below |
 | `reviews(kind, query, num_results)` | Ratings, counts and 1-4 review excerpts per source, labelled positive or negative, from several review sites at once. Kinds listed below. A source that found a different thing says "no matching result" and the others still count. If the first line is `LOGIN NEEDED: ...`, log in in the agent Chrome and call again |
-| `jobs_search(query, location, sources, num_results, posted_within, sort, page, url)` | Jobs from LinkedIn, Naukri and Indeed (read in the logged-in agent Chrome: opt-in through `sources`), 93 companies' public ATS boards, HN "Who is hiring" and remote boards. `posted_within` (days; 1 = last 24 h) narrows at the site, `sort` is newest-first by default, `page` goes deeper. Lines: title · company · place · remote · salary · experience · type · posted · skills · url. `url` = one job from earlier results, in full (description, salary, experience, applicants, skills) |
+| `jobs_search(query, location, sources, num_results, posted_within, sort, page, url, follow, company)` | Fresh jobs from LinkedIn, Naukri, Indeed, foundit, Shine, Hirist, iimjobs, Apna, remote boards and 130+ companies' own boards (Workday, Greenhouse, Lever, Ashby...). `url` = one job in full, `follow=true` = and the company's own posting with its apply link, `company` = one company's board. See "Job boards, company career sites and applying" |
 | `paper_search(query, num_results, year_from, year_to)` | Papers from arXiv, Semantic Scholar, Google Scholar, PubMed, EuropePMC, OpenAIRE (via SearXNG), plus direct arXiv, Semantic Scholar (`SEMANTIC_SCHOLAR_API_KEY` optional) and OpenAlex (`OPENALEX_API_KEY` optional) APIs, Crossref, bioRxiv/medRxiv and CORE (with `CORE_API_KEY`) in parallel, merged by title: authors, venue, citations, DOI, PDF link |
 | `paper_fetch(ref, save_dir, max_chars, start)` | arXiv id / DOI / URL → full text. DOIs resolve to open-access copies via OpenAlex, then Unpaywall, then Anna's Archive SciDB and LibGen. Optionally saves the PDF |
 | `fetch_page(url, max_chars, start, query, extract, method, as_of, urls)` | Page or PDF → markdown. Reddit, YouTube and social URLs auto-route. `query`: only the most relevant passages, ranked by a small local cross-encoder. `extract`: LLM pulls structured JSON. `method`: force one stage (`plain`, `browser`, `chrome`, `tor`, `archive`). `as_of` (`2019`, `2019-06`, `2019-06-01`): the Wayback Machine copy closest to that date. `urls`: up to 20 pages at once instead of `url`, one section each, a failed page shows why without sinking the batch. Long documents are paged with `start`. Also accepted, not advertised: `max_age` (oldest cached copy to accept in seconds, `0` = live) |
@@ -508,19 +508,43 @@ own text is never typed into a password field, and a click whose target is cover
 instead of hitting the banner (`force=true` clicks by script). Every action is logged to
 `state/browser-actions.jsonl` (secret values never). Navigation is SSRF-checked and paced per host. Drop the tools with `MCP_TOOLS` if not wanted.
 
-### Job boards (LinkedIn, Naukri, Indeed)
-`jobs_search(sources=["linkedin", "naukri", "indeed"], posted_within=1)` reads each site in the agent Chrome, read-only and
-paced, and returns the freshest jobs first (ordered by their posted age, which is "8 minutes ago" on LinkedIn and "Just now"
-on Naukri; Indeed's cards carry no age, so its rows say "within 1 day", the window the site filtered to). Naukri rows
-carry experience and skills, Indeed rows salary and job type. `jobs_search(url=...)` reads one job in full. Sign-ins:
-LinkedIn needs one (a login wall says `LOGIN NEEDED`); Naukri and Indeed work signed out, and signing in
+### Job boards, company career sites and applying
+`jobs_search` covers three kinds of source (`sources=[...]`; the default set is the keyless public ones):
+
+| Kind | Sources | How it is read |
+|---|---|---|
+| Logged-in boards | `linkedin`, `naukri`, `indeed` | the agent Chrome, read-only and paced. Rows carry salary, experience, skills, type and posted age |
+| Indian boards | `foundit`, `shine`, `hirist`, `iimjobs`, `apna` | public JSON/HTML over plain HTTP, no login |
+| Remote boards | `weworkremotely`, `workingnomads`, `jobicy`, `remotive`, `himalayas`, `remoteok`, `arbeitnow` | public feeds |
+| Companies' own boards | `ats` (130+ companies on Workday, Greenhouse, Lever, Ashby, SmartRecruiters, Workable), `hn` | the applicant systems' public APIs |
+
+`posted_within=1` means the last 24 hours, `sort="date"` newest first (re-sorted by posted age, which is "8 minutes ago" on
+LinkedIn and "Just now" on Naukri; a board that shows no age says "within 1 day" or nothing: nothing is invented), `page` goes
+deeper. Instahyre and Cutshort are not sources: logged out, Instahyre ignores the query and Cutshort lists nothing.
+
+**One job in full:** `jobs_search(url=...)`: description, salary, experience, applicants, skills, requisition number. For
+a posting on Workday, Greenhouse, Lever, Ashby, SmartRecruiters, Workable or Recruitee it comes from the system's own API,
+complete. **To the company's own posting:** `jobs_search(url=<LinkedIn/Naukri/Indeed/... job>, follow=true)` also looks for the
+company's original: a link inside the description, the same title on the company's public board, then a web search (only
+results on an applicant system or the company's own domain, with a matching title). When it finds one on a known system it reads it
+too, with the `apply:` link. **One company's board:** `jobs_search(company="Nvidia" | "https://x.wd5.myworkdayjobs.com/Site",
+query=..., posted_within=...)`; any Workday, Greenhouse, Lever or Ashby careers URL works, and the registry names 130+ companies.
+
+**Applying** is the browser tool: `browser(action="open", url=<the posting>)`, `form` / `fill` / `browser_upload` for the
+resume, `login` with a saved login for the sites that need an account (Workday asks for one per employer). The
+aggregators' own "Apply" and "Apply on company website" buttons are never pressed by `jobs_search`: on LinkedIn that records an
+application click (and can share the profile) on the user's account. Pressing them, and submitting any application, goes through the
+browser tool's approval gate: the user sees an Allow/Deny each time.
+
+Sign-ins: LinkedIn needs one (a login wall says `LOGIN NEEDED`); Naukri and Indeed work signed out, and signing in
 (`uv run setup_cli.py connect chrome:naukri`, `chrome:indeed`) is what shows personalised results. `setup status` shows
-which are signed in. Other boards (Glassdoor, foundit, Wellfound, Instahyre, Shine, Hirist, Cutshort, iimjobs, Apna) open in the agent
-Chrome and are readable with `browser(action='open')` + `read`/`state(query=...)`; they have no dedicated source yet.
+which are signed in. LinkedIn is capped at `LINKEDIN_DAILY_PAGES` (120) page views a day so the account isn't flagged.
+Wellfound, Instahyre (signed in), Cutshort and any other site open in the agent Chrome with the browser tool; they have no dedicated source.
 
 Is it still working? A site changes its markup now and then, and a board then returns nothing or half a job. `capability.py`
-runs `jobs.health(board)` for each board: a search must return 3+ rows with title, company and link, some posted in the last 3 days,
-and the first job must open in full. The daily update (`deploy/update.sh`) runs it and raises a health alert on a failure. `JOBS_HEALTH_BOARDS=naukri,indeed` limits which boards are checked (set it on a server that has no LinkedIn login).
+runs `jobs.health(board)` for every board: a search must return 3+ rows with title, company and link, those that carry a date must include
+recent ones, and the first job must open in full. The daily update (`deploy/update.sh`) runs it and raises a health alert on a failure.
+`JOBS_HEALTH_BOARDS=naukri,indeed,foundit` limits which boards are checked (set it on a server that has no LinkedIn login).
 Run one by hand: `uv run python -c "import asyncio, jobs; print(asyncio.run(jobs.health('naukri')))"`.
 
 ### Personal accounts (read-only)

@@ -20,6 +20,9 @@ from urllib.parse import quote
 
 import chrome
 import fetch
+import jobs_company
+import jobs_india
+import jobs_remote
 import store
 from net import http
 
@@ -203,7 +206,8 @@ async def workable(slug: str, company: str = "") -> list:
     for j in d.get("jobs", []):
         locstr = ", ".join(x for x in (j.get("city"), j.get("state"), j.get("country")) if x)
         out.append(_job("workable", j.get("title"), company or d.get("name") or slug, locstr,
-                        j.get("url") or j.get("shortlink", ""), (j.get("published_on") or "")[:10],
+                        f"https://apply.workable.com/{slug}/j/{j['shortcode']}/" if j.get("shortcode")
+                        else j.get("url") or j.get("shortlink", ""), (j.get("published_on") or "")[:10],
                         j.get("telecommuting")))
     return out
 
@@ -214,12 +218,25 @@ async def recruitee(slug: str, company: str = "") -> list:
                  j.get("careers_url", ""), (j.get("created_at") or "")[:10]) for j in d.get("offers", [])]
 
 
-async def workday(tenant: str, wd: str, site: str, company: str = "", query: str = "") -> list:
+async def workday(tenant: str, wd: str, site: str, company: str = "", query: str = "", limit: int = 20) -> list:
+    """A Workday career site's postings matching query (searched by Workday), 20 per request."""
     base = f"https://{tenant}.{wd}.myworkdayjobs.com"
-    d = (await http(f"{base}/wday/cxs/{tenant}/{site}/jobs",
-                    json_body={"appliedFacets": {}, "limit": 20, "offset": 0, "searchText": query})).json()
-    return [_job("workday", j.get("title"), company or tenant, j.get("locationsText", ""),
-                 base + j.get("externalPath", ""), j.get("postedOn", "")) for j in d.get("jobPostings", [])]
+    out: list = []
+    for offset in range(0, max(limit, 1), 20):
+        try:
+            d = (await http(f"{base}/wday/cxs/{tenant}/{site}/jobs",
+                            json_body={"appliedFacets": {}, "limit": 20, "offset": offset, "searchText": query})).json()
+        except RuntimeError as e:
+            if re.search(r"HTTP (4\d\d)", str(e)):
+                raise ValueError(f"{base}/{site} isn't a Workday career site (the site name is the first part of a job's URL "
+                                 f"after the host: open the company's careers page, click a job, and copy that URL)") from e
+            raise
+        out += [_job("workday", j.get("title"), company or tenant, j.get("locationsText", ""),
+                     f"{base}/{site}{j.get('externalPath', '')}", j.get("postedOn", "")) for j in d.get("jobPostings", [])]
+        if len(d.get("jobPostings", [])) < 20 or len(out) >= limit:
+            break
+        await asyncio.sleep(1)
+    return out[:limit]
 
 
 async def _company_jobs(name: str, entry: dict, query: str) -> list:
@@ -510,7 +527,7 @@ def _detail_text(d: dict, max_chars: int, start: int = 0) -> str:
     out = [head or d.get("url", ""), facts] if facts else [head or d.get("url", "")]
     if d.get("skills"):
         out.append("skills: " + ", ".join(d["skills"][:25]))
-    out.append(f"url: {d.get('url', '')}\n")
+    out.append(f"url: {d.get('url', '')}" + (f"\napply: {d['apply_url']}" if d.get("apply_url") else "") + "\n")
     out.append(chunk or "(no description found on the page)")
     if start + max_chars < len(desc):
         out.append(f"\n[showing {start}-{start + len(chunk)} of {len(desc)}; call again with start={start + len(chunk)}]")
@@ -550,11 +567,22 @@ def parse_linkedin_detail(text: str) -> dict:
     return out
 
 
-async def job_detail(url: str, max_chars: int = 6000, start: int = 0) -> str:
+async def job_detail(url: str, max_chars: int = 6000, start: int = 0, follow: bool = False) -> str:
     """One job in full from its URL: title, company, place, salary, experience, posted, applicants, skills and the
     whole description. LinkedIn, Naukri and Indeed pages are read in the logged-in agent Chrome with a reader built for
-    each; any other URL (an ATS board, a company page) goes through the normal page reader."""
+    each; a posting on a company's applicant system (Workday, Greenhouse, Lever, Ashby, SmartRecruiters, Workable,
+    Recruitee) comes from that system's own API, complete; any other URL goes through the normal page reader. follow=True
+    on an aggregator job also finds the company's own posting and reads that too."""
     host = (re.match(r"https?://([^/]+)", url) or [None, ""])[1].lower().removeprefix("www.")
+    if (d := await jobs_company.ats_detail(url)) is not None:
+        d["url"] = url
+        return _detail_text(d, max_chars, start)
+    if any(host.endswith(h) for h in _DETAIL_HOSTS):
+        d = await _DETAIL_HOSTS[next(h for h in _DETAIL_HOSTS if host.endswith(h))](url)
+        if d:
+            d["url"] = url
+            text = _detail_text(d, max_chars, start)
+            return text + await _follow_note(url, d, max_chars) if follow else text
     if host.endswith("linkedin.com") and "/jobs/view/" in url:
         _spend_page("linkedin", "LINKEDIN_DAILY_PAGES", 120)
         async with _chrome_lock:
@@ -586,7 +614,33 @@ async def job_detail(url: str, max_chars: int = 6000, start: int = 0) -> str:
         _, text = await fetch.fetch_text(url, 25, max_age=0)
         return text if start else fetch.window(text, 0, max_chars)
     d["url"] = url
-    return _detail_text(d, max_chars, start)
+    text = _detail_text(d, max_chars, start)
+    return text + await _follow_note(url, d, max_chars) if follow and not start else text
+
+
+_DETAIL_HOSTS: dict = {**jobs_india.DETAIL, "weworkremotely.com": jobs_remote.weworkremotely_detail}  # host suffix -> reader(url) -> dict|None
+
+
+async def _follow_note(url: str, d: dict, max_chars: int) -> str:
+    """The company's own posting for an aggregator job: where it is, how it was found, and the posting itself when it
+    is on an applicant system we can read. Appended to the aggregator's text."""
+    target, how = d.get("apply_url") or "", "the page's apply link"
+    if not target or not jobs_company.is_company_host(target):
+        target, how = await jobs_company.company_posting(d.get("title", ""), d.get("company", ""), d.get("location", ""),
+                                                         d.get("desc", ""))
+        if not target:
+            return (f"\n\n== company's own posting ==\nnot found: {how}. Open the aggregator page with the browser tool and press "
+                    f"its 'Apply on company website' (the user is asked first), or open the company's careers page.")
+    try:
+        own = await jobs_company.ats_detail(target)
+    except LookupError as e:
+        return f"\n\n== company's own posting ==\n{target} (found via {how}) — {e}"
+    if own is None:
+        return (f"\n\n== company's own posting ==\n{target} (found via {how}). Not a system with an open API: read it with "
+                f"fetch_page, or open it with the browser tool (browser action='open') to see the form and apply.")
+    own["url"] = target
+    own["company"] = d.get("company") or own["company"]  # the aggregator's name for it beats a Workday tenant code
+    return f"\n\n== company's own posting (found via {how}) ==\n" + _detail_text(own, max_chars)
 
 
 # ---------------------------------------------------------------- company resolution
@@ -649,11 +703,14 @@ async def resolve_company(name: str) -> dict:
 
 SOURCES = {"ats": ats_search, "hn": hn_hiring, "remotive": remotive, "himalayas": himalayas,
            "remoteok": remoteok, "arbeitnow": arbeitnow, "linkedin": linkedin_jobs, "naukri": naukri_jobs,
-           "indeed": indeed_jobs}
+           "indeed": indeed_jobs, **jobs_india.SOURCES, **jobs_remote.SOURCES}
 BOARDS = {"linkedin", "naukri", "indeed"}  # the logged-in agent Chrome: take posted_within, sort and page
+INDIA = set(jobs_india.SOURCES)  # foundit, shine, hirist, iimjobs, apna: plain HTTP, same options
+REMOTE = set(jobs_remote.SOURCES)  # weworkremotely, workingnomads, jobicy: ignore page and posted_within (filtered here)
+OPTIONED = BOARDS | INDIA | REMOTE  # the sources that get posted_within, sort and page, and are re-sorted by age
 DEFAULT = ["ats", "hn", "remotive", "himalayas", "remoteok", "arbeitnow"]  # keyless; Chrome is opt-in
 _ATTRIBUTION = {"remoteok": "Remote OK (remoteok.com) — please link back to remoteok.com",
-                "remotive": "Remotive (remotive.com)"}
+                "remotive": "Remotive (remotive.com)", **jobs_remote.ATTRIBUTION}
 
 
 async def search(query: str, location: str = "", sources: list | None = None, limit: int = 20,
@@ -665,7 +722,7 @@ async def search(query: str, location: str = "", sources: list | None = None, li
     if unknown:
         raise ValueError(f"unknown sources {unknown}; choose from {', '.join(SOURCES)}")
     opts = {"posted_within": posted_within, "sort": sort, "page": max(1, page)}
-    runs = await asyncio.gather(*(SOURCES[n](query, location, limit, **opts) if n in BOARDS
+    runs = await asyncio.gather(*(SOURCES[n](query, location, limit, **opts) if n in OPTIONED
                                   else SOURCES[n](query, location, limit) for n in names), return_exceptions=True)
     parts, notes = [], []
     for name, payload in zip(names, runs):
@@ -678,7 +735,7 @@ async def search(query: str, location: str = "", sources: list | None = None, li
             continue
         kept = _fresh(payload, posted_within)
         dropped = len(payload) - len(kept)
-        if sort == "date" and name in BOARDS:  # the boards' own "newest" order isn't strict: order by the posted age
+        if sort == "date" and name in OPTIONED:  # the boards' own "newest" order isn't strict: order by the posted age
             kept.sort(key=lambda j: age_hours(j["date"]) if age_hours(j["date"]) is not None else 1e6)
         notes.append(f"{name}: {len(kept)}" + (f" ({dropped} older than {posted_within}d dropped)" if dropped else ""))
         if kept:
@@ -689,23 +746,43 @@ async def search(query: str, location: str = "", sources: list | None = None, li
     return f"sources: {', '.join(notes)}\n\n" + "\n\n".join(parts)
 
 
+async def company_search(company: str, query: str = "", location: str = "", limit: int = 20, posted_within: int = 0) -> str:
+    """One company's own board (a name or a careers/board URL), newest first when the board gives dates."""
+    try:
+        rows = await jobs_company.board_jobs(company, query, location, max(limit, 20) if posted_within else limit)
+    except ValueError as e:
+        raise ValueError(f"{e}. Search for '{company} careers' with web_search, then open the page with the browser tool "
+                         f"(a company's own site can be read and applied to there).") from e
+    kept = _fresh(rows, posted_within)
+    kept.sort(key=lambda j: age_hours(j["date"]) if age_hours(j["date"]) is not None else 1e6)
+    if not kept:
+        return (f"no jobs{f' matching {query!r}' if query else ''}{f' within {posted_within} days' if posted_within else ''} "
+                f"on {company}'s own board ({len(rows)} found before filtering)")
+    return f"{company}: {len(kept[:limit])} jobs on its own board\n\n" + "\n".join(_line(j) for j in kept[:limit])
+
+
 async def health(board: str) -> str:
-    """Whether a Chrome board still works end to end: a search returns rows with a title, company and link, some of them
-    posted in the last 3 days, and the first job opens in full. Raises with every problem found (a site changed its
-    markup, the login expired, a bot wall); returns a one-line summary when healthy."""
-    if board not in BOARDS:
-        raise ValueError(f"board must be one of {', '.join(sorted(BOARDS))}")
+    """Whether a job board still works end to end: a search returns rows with a title, company and link, those that carry
+    a date include recent ones, and the first job opens in full. Raises with every problem found (a site changed its
+    markup, the login expired, a bot wall); returns a one-line summary when healthy. Works for every source that takes
+    posted_within (the Chrome boards, the Indian boards, the remote boards)."""
+    if board not in OPTIONED:
+        raise ValueError(f"board must be one of {', '.join(sorted(OPTIONED))}")
     problems: list[str] = []
-    rows = await SOURCES[board]("data scientist", "Bangalore", 15, posted_within=3, sort="date", page=1)
+    remote = board in REMOTE
+    days = 14 if remote else 3  # remote boards list far fewer jobs a day
+    rows = await SOURCES[board]("engineer" if remote else "data scientist", "" if remote else "Bangalore", 15,
+                                posted_within=days, sort="date", page=1)
     if len(rows) < 3:
         problems.append(f"search gave {len(rows)} rows (want 3+)")
     for field in ("title", "company", "url"):
         empty = sum(1 for r in rows if not r[field])
         if empty > len(rows) // 3:
             problems.append(f"{empty} of {len(rows)} rows have no {field}")
-    fresh = [r for r in rows if (a := age_hours(r["date"])) is not None and a <= 72]
-    if rows and not fresh:
-        problems.append("no row says it was posted in the last 3 days")
+    dated = [r for r in rows if age_hours(r["date"]) is not None]
+    fresh = [r for r in dated if age_hours(r["date"]) <= days * 24]
+    if dated and not fresh:
+        problems.append(f"no row says it was posted in the last {days} days")
     detail_chars = 0
     if rows and rows[0]["url"]:
         text = await job_detail(rows[0]["url"], 3000)
@@ -713,8 +790,8 @@ async def health(board: str) -> str:
         if detail_chars < 300:
             problems.append(f"the first job opened with only {detail_chars} characters")
         company = (rows[0]["company"].split() or [""])[0].lower()
-        if company and company not in text[:400].lower():
+        if company and board in BOARDS and company not in text[:400].lower():
             problems.append(f"the first job's page doesn't name {rows[0]['company']!r} (wrong page?)")
     if problems:
         raise AssertionError(f"{board}: " + "; ".join(problems))
-    return f"OK {board}: {len(rows)} rows, {len(fresh)} posted in 3 days, job opens in {detail_chars} characters"
+    return f"OK {board}: {len(rows)} rows, {len(fresh)} posted in {days} days, job opens in {detail_chars} characters"

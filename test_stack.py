@@ -1922,6 +1922,177 @@ async def jobs_boards_tests():
     ok("jobs boards: health names the boards it knows", "indeed" in unknown and "linkedin" in unknown, unknown)
 
 
+async def jobs_company_tests():
+    """Offline: ATS job-URL parsing, each ATS reader on fixture JSON, a company's board, and the aggregator -> company
+    posting lookup. (The live check is jobs_tests / capability.py.)"""
+    import jobs
+    import jobs_company as jc
+
+    cases = {
+        "https://job-boards.greenhouse.io/anthropic/jobs/5445760008": ("greenhouse", "anthropic", "5445760008"),
+        "https://boards.greenhouse.io/acme/jobs/12?gh_src=x": ("greenhouse", "acme", "12"),
+        "https://jobs.lever.co/cred/913a6616-78c9-4ca3-8c92-67ddea8a80df": ("lever", "cred", "913a6616-78c9-4ca3-8c92-67ddea8a80df"),
+        "https://jobs.ashbyhq.com/cohere/6feace09-9785-4f66-92e7-a310dd513cb0": ("ashby", "cohere", "6feace09-9785-4f66-92e7-a310dd513cb0"),
+        "https://jobs.smartrecruiters.com/Freshworks/744000164377358-lead-engineer": ("smartrecruiters", "Freshworks", "744000164377358"),
+        "https://apply.workable.com/huggingface/j/2F83B48969/": ("workable", "huggingface", "2F83B48969"),
+        "https://acme.recruitee.com/o/data-scientist": ("recruitee", "acme", "data-scientist"),
+        "https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite/job/US-CA/Sr-Eng_JR1?x=1":
+            ("workday", "nvidia/wd5/NVIDIAExternalCareerSite", "/job/US-CA/Sr-Eng_JR1"),
+        "https://quantiphi.wd1.myworkdayjobs.com/Careers_at_Quantiphi/job/IN-KA-Bengaluru/Research-Engineer_JR9674":
+            ("workday", "quantiphi/wd1/Careers_at_Quantiphi", "/job/IN-KA-Bengaluru/Research-Engineer_JR9674"),
+    }
+    wrong = {u: jc.parse_job_url(u) for u, want in cases.items()
+             if (lambda p: (p["ats"], p["slug"], p["id"]) if p else None)(jc.parse_job_url(u)) != want}
+    ok("jobs company: ATS posting URLs -> (ats, board, id)", not wrong, wrong)
+    ok("jobs company: a non-ATS URL is not claimed", jc.parse_job_url("https://www.linkedin.com/jobs/view/123/") is None
+       and jc.parse_job_url("https://www.capgemini.com/in-en/jobs/498026") is None)
+    ok("jobs company: description HTML -> readable text (lists, entities)",
+       jc.html_text("&lt;p&gt;Build &amp;amp; ship&lt;/p&gt;&lt;ul&gt;&lt;li&gt;Python&lt;/li&gt;&lt;li&gt;SQL&lt;/li&gt;&lt;/ul&gt;") == "Build & ship\n\n- Python\n\n- SQL"
+       or jc.html_text("<p>Build &amp; ship</p><ul><li>Python</li><li>SQL</li></ul>").splitlines()[0] == "Build & ship",
+       jc.html_text("<p>Build &amp; ship</p><ul><li>Python</li><li>SQL</li></ul>"))
+
+    seen = []
+    real_json = jc._json
+
+    async def fake_json(url):
+        seen.append(url)
+        if "boards-api.greenhouse.io" in url:
+            return {"title": "ML Engineer", "company_name": "Acme", "location": {"name": "Bengaluru"}, "updated_at": "2026-12-09T10:00:00Z",
+                    "content": "&lt;p&gt;Train models&lt;/p&gt;", "absolute_url": "https://job-boards.greenhouse.io/acme/jobs/12",
+                    "departments": [{"name": "AI"}], "requisition_id": "R-9",
+                    "pay_input_ranges": [{"title": "Base", "min_cents": 10000000, "max_cents": 20000000, "currency_type": "USD"}]}
+        if "api.ashbyhq.com" in url:
+            return {"jobs": [{"id": "6feace09-9785-4f66-92e7-a310dd513cb0", "title": "AI Engineer", "location": "Prague", "isRemote": True,
+                              "descriptionPlain": "Build agents", "applyUrl": "https://jobs.ashbyhq.com/x/y/application",
+                              "compensation": {"compensationTierSummary": "$150K - $200K"}, "publishedAt": "2026-11-27T00:00:00Z"}]}
+        if "/wday/cxs/" in url:
+            return {"jobPostingInfo": {"title": "Research Engineer", "location": "Bengaluru", "additionalLocations": ["Mumbai"],
+                                       "jobDescription": "<div><p>Do research</p></div>", "timeType": "Full time", "jobReqId": "JR9674",
+                                       "postedOn": "Posted 3 Days Ago", "externalUrl": "https://q.wd1.myworkdayjobs.com/s/job/x"}}
+        raise RuntimeError("HTTP 404")
+    jc._json = fake_json
+    try:
+        gh = await jc.ats_detail("https://job-boards.greenhouse.io/acme/jobs/12")
+        ok("jobs company: Greenhouse posting: description, pay, requisition, team",
+           gh["title"] == "ML Engineer" and gh["desc"] == "Train models" and any("100,000-200,000 USD" in f for f in gh["facts"])
+           and "requisition R-9" in gh["facts"] and "team: AI" in gh["facts"], gh)
+        ash = await jc.ats_detail("https://jobs.ashbyhq.com/x/6feace09-9785-4f66-92e7-a310dd513cb0")
+        ok("jobs company: Ashby posting found by id, with pay and apply link", ash["desc"] == "Build agents" and "$150K - $200K" in ash["facts"]
+           and ash["apply_url"].endswith("/application"), ash)
+        wd = await jc.ats_detail("https://q.wd1.myworkdayjobs.com/en-US/Site/job/IN-KA/Research-Engineer_JR9674")
+        ok("jobs company: Workday posting via its CXS API, with every location and the requisition",
+           seen[-1] == "https://q.wd1.myworkdayjobs.com/wday/cxs/q/Site/job/IN-KA/Research-Engineer_JR9674"
+           and "Mumbai" in wd["location"] and "requisition JR9674" in wd["facts"] and wd["desc"] == "Do research", (seen[-1], wd))
+        try:
+            await jc.ats_detail("https://jobs.lever.co/acme/913a6616-78c9-4ca3-8c92-67ddea8a80df")
+            gone = ""
+        except LookupError as e:
+            gone = str(e)
+        ok("jobs company: a closed posting says so", "no longer" in gone, gone)
+        ok("jobs company: a URL on no known system returns None", await jc.ats_detail("https://example.com/careers/1") is None)
+        text = await jobs.job_detail("https://job-boards.greenhouse.io/acme/jobs/12", 500)
+        ok("jobs company: job_detail uses the ATS reader and prints the apply link",
+           "ML Engineer · Acme · Bengaluru" in text and "apply: https://job-boards.greenhouse.io/acme/jobs/12" in text, text[:200])
+
+        # an aggregator job -> the company's own posting
+        async def fake_board(company, query="", location="", limit=20):
+            return [jobs._job("greenhouse", "Machine Learning Engineer", company, "Bengaluru", "https://job-boards.greenhouse.io/acme/jobs/12"),
+                    jobs._job("greenhouse", "Sales Manager", company, "Bengaluru", "https://job-boards.greenhouse.io/acme/jobs/99")]
+        real_board = jc.board_jobs
+        jc.board_jobs = fake_board
+        try:
+            url, how = await jc.company_posting("Senior Machine Learning Engineer", "Acme", "Bengaluru")
+            ok("jobs company: same title on the company's board -> its URL", url.endswith("/jobs/12") and "board" in how, (url, how))
+            import websearch
+
+            real_search = websearch._search
+            hits = [{"title": "Data Scientist - Acme", "url": "https://careers.acme.com/jobs/ds-1"},
+                    {"title": "Data Scientist at Acme", "url": "https://www.linkedin.com/jobs/view/5/"}]
+
+            async def fake_search(*a, **k):
+                return hits, []
+            websearch._search = fake_search
+            try:
+                url, how = await jc.company_posting("Data Scientist", "Acme", "Pune")
+                ok("jobs company: no title match on the board -> a web search result on the company's own domain",
+                   url == "https://careers.acme.com/jobs/ds-1" and "web search" in how, (url, how))
+                hits[:] = [{"title": "Data Scientist - Acme", "url": "https://www.instahyre.com/job-1/"}]
+                url, how = await jc.company_posting("Data Scientist", "Acme", "Pune")
+                ok("jobs company: only aggregator results -> no guess, and says why", url == "" and "no matching job" in how, (url, how))
+            finally:
+                websearch._search = real_search
+            url, how = await jc.company_posting("X", "Acme", "", "Apply at https://job-boards.greenhouse.io/acme/jobs/77 today.")
+            ok("jobs company: an applicant-system link inside the description wins", url.endswith("/jobs/77") and "description" in how, (url, how))
+        finally:
+            jc.board_jobs = real_board
+        ok("jobs company: aggregator hosts are not company hosts", not jc.is_company_host("https://in.indeed.com/viewjob?jk=1")
+           and not jc.is_company_host("https://www.linkedin.com/jobs/view/1/") and jc.is_company_host("https://careers.acme.com/j/1"))
+    finally:
+        jc._json = real_json
+
+    # a company's whole board: a Workday URL pages 20 at a time, builds public URLs with the site name, and explains a wrong site
+    posts = []
+
+    async def fake_http(url, json_body=None, **kw):
+        posts.append(json_body["offset"])
+
+        class R:
+            def json(self):
+                n = 20 if json_body["offset"] < 40 else 5
+                return {"jobPostings": [{"title": f"Eng {json_body['offset'] + i}", "locationsText": "Bengaluru", "postedOn": "Posted Today",
+                                         "externalPath": f"/job/Bengaluru/Eng-{json_body['offset'] + i}_JR{i}"} for i in range(n)]}
+        return R()
+    real_http, real_sleep = jobs.http, jobs.asyncio.sleep
+    jobs.http = fake_http
+
+    async def no_sleep(_):
+        return None
+    jobs.asyncio.sleep = no_sleep
+    try:
+        rows = await jobs.workday("acme", "wd5", "Careers", "Acme", "engineer", 50)
+        ok("jobs company: Workday pages 20 at a time up to the limit", len(rows) == 45 and posts == [0, 20, 40], (len(rows), posts))
+        ok("jobs company: Workday job URL = host / site / path (it 404s without the site)",
+           rows[0]["url"] == "https://acme.wd5.myworkdayjobs.com/Careers/job/Bengaluru/Eng-0_JR0", rows[0]["url"])
+        out = await jobs.company_search("https://acme.wd5.myworkdayjobs.com/Careers", "engineer", "", 3, 0)
+        ok("jobs company: company_search on a Workday URL lists its jobs", out.startswith("https://acme.wd5.myworkdayjobs.com/Careers: 3 jobs")
+           and out.count("myworkdayjobs.com/Careers/job/") == 3, out[:160])
+
+        async def bad_http(url, json_body=None, **kw):
+            raise RuntimeError("HTTP 422 for url")
+        jobs.http = bad_http
+        try:
+            await jobs.company_search("https://acme.wd5.myworkdayjobs.com/Nope", "x", "", 3, 0)
+            msg = ""
+        except ValueError as e:
+            msg = str(e)
+        ok("jobs company: a wrong Workday site name is explained, with what to do", "isn't a Workday career site" in msg and "browser tool" in msg, msg)
+    finally:
+        jobs.http, jobs.asyncio.sleep = real_http, real_sleep
+    try:
+        await jobs.company_search("https://example.com/careers", "", "", 3, 0)
+        msg = ""
+    except ValueError as e:
+        msg = str(e)
+    ok("jobs company: a careers URL on no known system says how to read it instead", "browser tool" in msg, msg)
+
+
+async def jobs_sources_tests():
+    """Offline: the Indian and remote job boards' parsers on saved pages and JSON (tests_data/), network patched out."""
+    sys.path.insert(0, str(Path(__file__).parent / "tests_data"))
+    try:
+        import jobs_india_check
+        import jobs_remote_check
+    finally:
+        sys.path.pop(0)
+    for label, check in (("foundit, Shine, Hirist, iimjobs, Apna: URLs, rows, details", jobs_india_check.jobs_india_tests),
+                         ("We Work Remotely, Working Nomads, Jobicy: rows, location rule, details", jobs_remote_check.jobs_remote_tests)):
+        try:
+            await check()
+            ok(f"jobs sources: {label}", True)
+        except Exception as e:  # noqa: BLE001 - the assertion message is the finding
+            ok(f"jobs sources: {label}", False, f"{type(e).__name__}: {e}"[:200])
+
+
 async def shopping_tests():
     import shopping
 
@@ -3032,7 +3203,7 @@ async def main():
     _reset()
     groups = (unit_tests, telegram_files_tests, agent_tests, search_tests, paper_tests, fetch_tests, reddit_tests, social_tests, download_tests, discover_tests,
               llm_tests, research_tests, degradation_tests, media_tests, media_quality_tests, data_tests, usage_test,
-              browser_tests, browser_full_tests, jobs_boards_tests, transport_stdio, transport_http, accounts_tests, personal_tests, chat_tests, toolsearch_tests, jobs_tests, shopping_tests,
+              browser_tests, browser_full_tests, jobs_boards_tests, jobs_company_tests, jobs_sources_tests, transport_stdio, transport_http, accounts_tests, personal_tests, chat_tests, toolsearch_tests, jobs_tests, shopping_tests,
               ocr_tests, alerts_tests, genuine_tests, searchquality_tests)
     only = [a for a in sys.argv[1:] if not a.startswith("--")]  # e.g. `uv run test_stack.py media_tests`
     for group in [g for g in groups if not only or g.__name__ in only]:

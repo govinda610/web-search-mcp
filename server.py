@@ -560,14 +560,15 @@ async def reviews(
         raise ToolError(f"{kind} reviews failed for {query!r}: {e}") from e
 
 
-@mcp.tool(title="Job search (LinkedIn, Naukri, Indeed, ATS boards, remote boards)", annotations=READ_ONLY, structured_output=False)
+@mcp.tool(title="Job search (LinkedIn, Naukri, Indeed, India and remote boards, company career sites)", annotations=READ_ONLY, structured_output=False)
 async def jobs_search(
     query: Annotated[str, Field(description='Role keywords: "machine learning engineer", "LLM", "python". Not needed with url.')] = "",
     location: Annotated[str, Field(description='City/region filter: "Bangalore", "India". Empty = everywhere.')] = "",
-    sources: Annotated[list[Literal["ats", "hn", "remotive", "himalayas", "remoteok", "arbeitnow", "linkedin", "naukri", "indeed"]] | None, Field(description=(
-        "Default: ats, hn, remotive, himalayas, remoteok, arbeitnow (keyless). ats = 93 companies' public "
-        "Greenhouse/Lever/Ashby/SmartRecruiters/Workable/Workday boards. linkedin, naukri and indeed are read in "
-        "the agent Chrome (opt-in): fresh listings with salary, experience and skills where the site shows them."))] = None,
+    sources: Annotated[list[Literal[tuple(jobs.SOURCES)]] | None, Field(description=(  # type: ignore[valid-type]
+        "Default: ats, hn, remotive, himalayas, remoteok, arbeitnow (keyless). ats = 130+ companies' own Greenhouse/Lever/"
+        "Ashby/SmartRecruiters/Workable/Workday boards. Opt-in: linkedin, naukri, indeed (read in the agent Chrome; fresh "
+        "listings with salary, experience, skills); India: foundit, shine, hirist, iimjobs, apna; remote: weworkremotely, "
+        "workingnomads, jobicy."))] = None,
     num_results: Annotated[int, Field(description="Max jobs per source.", ge=1, le=50)] = 20,
     posted_within: Annotated[int, Field(description="Only jobs posted in the last N days (1 = the last 24 hours). 0 = any age.", ge=0, le=30)] = 0,
     sort: Annotated[Literal["date", "relevance"], Field(description="linkedin/naukri/indeed: newest first, or the site's relevance order.")] = "date",
@@ -576,23 +577,32 @@ async def jobs_search(
         "A job's URL from earlier results: returns that one job in full (title, company, place, salary, experience, "
         "posted, applicants, skills, the whole description) instead of searching."))] = "",
     start: Annotated[int, Field(description="url: continue a long description from this character.", ge=0)] = 0,
+    follow: Annotated[bool, Field(description=(
+        "url on a LinkedIn/Naukri/Indeed/other aggregator job: also find the company's OWN posting (its Workday/Greenhouse/Lever/"
+        "Ashby page, with the full description, requisition number and apply link) and read it."))] = False,
+    company: Annotated[str, Field(description=(
+        "One company's own board instead of a search: a name (\"Nvidia\", \"Capgemini\") or its careers URL (any Workday site "
+        "https://x.wd5.myworkdayjobs.com/Site, Greenhouse, Lever, Ashby...). query then filters its jobs; empty = newest."))] = "",
 ) -> str:
-    """Jobs matching the query across LinkedIn, Naukri and Indeed (through the logged-in agent Chrome), public ATS
-    boards, HN 'Who is hiring' and remote boards. Lines: title · company · place · remote · salary · experience · type
-    · posted · skills · url. With url: one job's full details. A 'LOGIN NEEDED: ...' line means log in in the agent
-    Chrome, then call again."""
+    """Jobs matching the query across LinkedIn, Naukri and Indeed (through the logged-in agent Chrome), foundit, Shine,
+    Hirist, iimjobs, Apna, remote boards, companies' own Workday/Greenhouse/Lever/Ashby boards and HN 'Who is hiring'. Lines: title · company · place · remote · salary · experience · type
+    · posted · skills · url. With url: one job's full details (follow=True: and the company's own posting, with the apply
+    link; to apply, open that link with the browser tool). company: one company's own board. A 'LOGIN NEEDED: ...' line
+    means log in in the agent Chrome, then call again."""
     try:
         if url:
-            return await jobs.job_detail(url, 6000, start)
+            return await jobs.job_detail(url, 6000, start, follow)
+        if company:
+            return await jobs.company_search(company, query, location, num_results, posted_within)
         if not query:
-            raise ToolError("Give query (what to search) or url (one job to read in full).")
+            raise ToolError("Give query (what to search), url (one job to read in full) or company (one company's board).")
         return await jobs.search(query, location, sources, num_results, posted_within, sort, page)
     except ToolError:
         raise
     except chrome.LoginRequired as e:
         raise ToolError(str(e)) from e
     except Exception as e:  # noqa: BLE001
-        raise ToolError(f"job search failed for {query or url!r}: {e}") from e
+        raise ToolError(f"job search failed for {query or url or company!r}: {e}") from e
 
 
 @mcp.tool(title="Price history (pricehistory.app)", annotations=READ_ONLY, structured_output=False)
