@@ -1590,7 +1590,8 @@ async def call(
         close = ", ".join(c["name"] for c in (await asyncio.to_thread(_card_index().rank, tool, 3)))
         raise ToolError(f"Unknown tool {tool!r}. Closest: {close}. find(need) searches the tools."
                         if tool not in ("call", "find") else f"{tool} is not run through call: use {tool}(...) itself (find(need) lists tools; call(tool, args) runs one).")
-    args = _normalize_args(tool, args)  # the same slips fixed as on a direct call, before judging the names
+    if tool == "browser":  # models send other toolkits' action names and numbers for refs: fixed before the names are judged
+        args = surface.normalize_browser(args)
     allowed = [*registered.parameters.get("properties", {}), *HIDDEN_PARAMS.get(tool, [])]
     unknown = sorted(set(args) - set(allowed))
     if unknown:
@@ -1745,7 +1746,21 @@ async def _call_tool_with_teaching_errors(name, arguments, context=None):
             del IN_FLIGHT[name]
 
 
+def _client_key(context) -> str:
+    """Which agent is calling: the X-WSM-Client header (ws, the Agent tab and any script can name themselves; every
+    `ws` command is its own MCP session, so they share the name "ws" unless WS_SESSION says otherwise), else the
+    MCP session (one per pi / Claude Code window), else "default" (stdio, the search page). The browser tool keeps
+    tabs, element numbers and dialogs per client, so agents working at once don't disturb each other."""
+    try:
+        request = context.request_context.request
+        return (request.headers.get("x-wsm-client") or request.headers.get("mcp-session-id") or "default")[:80]
+    except Exception:  # noqa: BLE001 - stdio, or a call made inside the server
+        return "default"
+
+
 async def _call_tool_counted(name, arguments, context=None):
+    if context is not None:  # a call made inside the server (no request) keeps the client of whoever made it
+        browser_actions.CLIENT.set(_client_key(context))
     arguments = _normalize_args(name, arguments or {})
     if MAX_OUTPUT_CHARS and name in WINDOWED_TOOLS:
         # Ask for a window that leaves room for the header, fences and "call again with start=" line,

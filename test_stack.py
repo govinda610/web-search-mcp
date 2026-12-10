@@ -3,6 +3,7 @@ Run: uv run test_stack.py         (local providers only: SearXNG + DuckDuckGo, n
      uv run test_stack.py --paid  (also exercises Exa/Tavily/Firecrawl/Jina)
 Live network. LLM checks use the coding-plan models."""
 import asyncio
+import base64
 import atexit
 import gzip
 import hashlib
@@ -1889,7 +1890,7 @@ async def agent_tests():
     async def fake_chat(prov, cfg, messages, tools):
         return next(scripted), {"in": 100, "out": 10}
     agent.chat = fake_chat
-    agent.MCPClient = lambda url: FakeTools([ev + " " + "z" * 300])
+    agent.MCPClient = lambda url, client="": FakeTools([ev + " " + "z" * 300])
     try:
         cfg = agent.load_config(None, provider="custom", base_url="http://x/v1", runs_dir=str(tmp / "runs"))
         events = [e async for e in agent.run("population of Canberra?", cfg)]
@@ -2276,7 +2277,6 @@ async def telegram_files_tests():
 async def browser_full_tests():
     """Live: every action of the merged browser tool against local fixture pages, through the MCP layer
     (schema checks included). Approval dialogs are faked; fixtures are served on 127.0.0.1 only."""
-    import base64
     import http.server
     import threading
 
@@ -2336,6 +2336,13 @@ async def browser_full_tests():
                    '<div contenteditable="true" role="textbox" aria-label="Message"></div>'
                    '<button onclick="if(confirm(\'Delete everything?\'))out.textContent=\'wiped\'">Wipe</button>'
                    '<button onclick="if(confirm(\'Continue?\'))out.textContent=\'went on\'">Go on</button><p id="out"></p>',
+        "/shop": '<title>shop</title><button>Add to wishlist</button><button>Pay now</button><button>Track my order</button>'
+                 '<a href="/child">Contact support</a><button>Apply discount code</button><input aria-label="Search the store">'
+                 '<img src="/pic.png" width="40" height="40">',
+        "/scrollbox": '<title>box</title><div id="box" style="height:200px;overflow:auto"><div style="height:2000px">tall</div></div>'
+                      '<script>box.onscroll=()=>{}</script>',
+        "/cssmenu": '<title>css</title><style>#m{display:none}#h:hover+#m{display:block}</style><div id="h" style="padding:20px;border:1px solid">Menu</div>'
+                    '<div id="m"><a href="/child">Hidden link</a></div>',
         "/spin": '<title>spin</title><p id="s">Loading results</p><script>setTimeout(() => s.remove(), 1500)</script>',
         "/late": '<title>late</title><button onclick="setTimeout(()=>window.open(\'/child2\'),2500)">Later</button>',
         "/evilform": '<title>evil</title><form action="https://evil.example/steal"><input aria-label="User">'
@@ -2350,16 +2357,34 @@ async def browser_full_tests():
 
         def do_GET(self):
             path = self.path.split("?")[0]
+            hits[path] = hits.get(path, 0) + 1
+            extra = {}
             if path == "/data.json":
                 data, ctype = json.dumps({"token": "s3cret-token", "items": [1, 2, 3]}).encode(), "application/json"
+            elif path == "/setc":
+                data, ctype, extra = b"cookie set", "text/html", {"Set-Cookie": "wsmtest=agentsecret; Path=/; Max-Age=600"}
+            elif path == "/clearc":
+                data, ctype, extra = b"cleared", "text/html", {"Set-Cookie": "wsmtest=; Path=/; Max-Age=0"}
+            elif path == "/echo":
+                data, ctype = f"<title>echo</title><p>cookies: [{self.headers.get('Cookie', '')}]</p>".encode(), "text/html"
+            elif path == "/pic.png":
+                data, ctype = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="), "image/png"
+            elif path == "/doc.pdf":
+                import pymupdf
+                doc = pymupdf.open()
+                doc.new_page().insert_text((72, 100), "Invoice total 4242 rupees")
+                data, ctype = doc.tobytes(), "application/pdf"
             else:
                 data, ctype = pages.get(path, "<p>none</p>").encode(), "text/html"
             self.send_response(200)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
+            for k, v in extra.items():
+                self.send_header(k, v)
             self.end_headers()
             self.wfile.write(data)
 
+    hits: dict = {}
     real_ask, real_pace = ba._ask_user, chrome.PACE
     ba._ask_user, chrome.PACE = fake_dialog, (0.1, 0.3)
     old_env = {k: os.environ.get(k) for k in ("BROWSER_CONFIRM", "FETCH_ALLOW_PRIVATE", "BROWSER_EVAL")}
@@ -2668,11 +2693,185 @@ async def browser_full_tests():
         ok("audit: scrub catches encoded forms of a password",
            all(x not in ba.scrub("a=p%40ss+w0rd%21 b=cEBzcyB3MHJkIQ== c=p@ss w0rd!") for x in ("p%40ss", "cEBzcyB3", "p@ss w0rd"))
            if not ba.S.secrets.add("p@ss w0rd!") else False)
+        # --- shared use, isolation and the new capabilities (2026-12-10) ---------------------
+        # two agents at once: separate tabs and element numbers, one's close leaves the other's tab alone
+        async def agent(name, url, fill):
+            ba.CLIENT.set(name)
+            out = await E(action="open", url=url)
+            await asyncio.sleep(0.3)
+            await E(action="type", ref=ref(out, 'textbox "Note"'), text=fill)
+            await asyncio.sleep(0.5)
+            return await E(action="state"), ba.S.cur, ba.S.page.url
+
+        ba.CLIENT.set("default")
+        await E(action="close")
+        (a_state, a_cur, a_url), (b_state, b_cur, b_url) = await asyncio.gather(
+            agent("agent-a", f"{local}/msg?who=a", "from a"), agent("agent-b", f"{local}/msg?who=b", "from b"))
+        ok("multi: two agents work at once on their own tabs", a_url.endswith("who=a") and b_url.endswith("who=b")
+           and 'value="from a"' in a_state and 'value="from b"' in b_state and a_cur == b_cur == "t1",
+           f"{a_url} {b_url} {a_cur} {b_cur}")
+        ba.CLIENT.set("agent-a")
+        ok("multi: each agent has its own tab table", len(ba.STATES["agent-a"].tabs) == 1 and len(ba.STATES["agent-b"].tabs) == 1
+           and ba.STATES["agent-a"].page is not ba.STATES["agent-b"].page)
+        out = await E(action="close")
+        ba.CLIENT.set("agent-b")
+        out = await E(action="state")
+        ok("multi: one agent's close leaves the other's tab and refs alone", 'value="from b"' in out, out)
+        out = await E(action="tabs")
+        ok("multi: tabs lists only the caller's tabs", out.count(" t") <= 3 and "who=a" not in out, out)
+
+        # tabs cap across all agents
+        real_total = ba.MAX_TABS_TOTAL
+        ba.MAX_TABS_TOTAL = 2
+        ba.CLIENT.set("agent-c")
+        await E(action="open", url=f"{local}/hover")
+        out = await E(action="new_tab", url=f"{local}/select")
+        ok("multi: a cap on tabs across agents", "across all agents" in out, out)
+        ba.MAX_TABS_TOTAL = real_total
+        await E(action="close")
+        ba.CLIENT.set("agent-b")
+        await E(action="close")
+
+        # who is calling: header, else MCP session, else default
+        class _Req:
+            def __init__(self, h):
+                self.headers = h
+
+        class _Ctx:
+            def __init__(self, h):
+                self.request_context = type("R", (), {"request": _Req(h)})()
+        ok("multi: client = X-WSM-Client, else the MCP session, else default",
+           server._client_key(_Ctx({"x-wsm-client": "ws", "mcp-session-id": "s1"})) == "ws"
+           and server._client_key(_Ctx({"mcp-session-id": "s1"})) == "s1" and server._client_key(None) == "default")
+        import agent as agent_mod
+        cfg = {**agent_mod.load_config(), "client": "agent-xyz"}
+        ok("multi: agent runs and their shells name themselves",
+           agent_mod.MCPClient("http://x/mcp", "agent-xyz").client == "agent-xyz"
+           and agent_mod.Shell(cfg, Path(tempfile.mkdtemp())).env["WS_SESSION"] == "agent-xyz")
+        ba.CLIENT.set("default")
+
+        # isolated tab: no logins, none carried back
+        await E(action="open", url=f"{local}/setc")
+        out = await E(action="new_tab", url=f"{local}/echo")
+        normal = await E(action="open", url=f"{local}/echo")
+        ok("multi: a normal tab sends the cookie", "agentsecret" in await E(action="read"), normal)
+        out = await E(action="new_tab", url=f"{local}/echo", isolated=True)
+        iso_text = await E(action="read")
+        ok("multi: an isolated tab has no cookies", "cookies: []" in iso_text and "(no logins)" in await E(action="tabs"), iso_text[-120:])
+        await E(action="open", url=f"{local}/setc")  # sets a cookie inside the clean context only
+        await E(action="close_tab")
+        out = await E(action="state")
+        await E(action="open", url=f"{local}/clearc")
+        await E(action="close")
+
+        # state(query): the elements most about a question, ranked
+        await E(action="open", url=f"{local}/shop")
+        out = await E(action="state", query="how do I pay for my order")
+        first = [line for line in out.splitlines() if line.startswith("[")][:3]
+        ok("multi: state(query) ranks the relevant elements first", any("Pay now" in x for x in first), out[:300])
+
+        # block: ads/images are not requested
+        hits.pop("/pic.png", None)
+        await E(action="block", value="images")
+        await E(action="reload")
+        await asyncio.sleep(1)
+        blocked_hits = hits.get("/pic.png", 0)
+        out = await E(action="block", value="")
+        ok("multi: block images stops the image requests", blocked_hits == 0 and "images" in out, f"{blocked_hits} {out}")
+        await E(action="block", value="off")
+        await E(action="reload")
+        await asyncio.sleep(1)
+        ok("multi: block off loads them again", hits.get("/pic.png", 0) >= 1, hits.get("/pic.png"))
+        out = await E(action="block", value="gifs")
+        ok("multi: block explains what it can't block", "ads, images, media, fonts" in out, out)
+
+        # host rules
+        os.environ["BROWSER_DENY_HOSTS"] = "127.0.0.1"
+        out = await E(action="open", url=f"{local}/hover")
+        ok("multi: BROWSER_DENY_HOSTS refuses a site", "deny list" in out, out)
+        os.environ.pop("BROWSER_DENY_HOSTS")
+        os.environ["BROWSER_ALLOW_HOSTS"] = "example.com"
+        out = await E(action="open", url=f"{local}/hover")
+        ok("multi: BROWSER_ALLOW_HOSTS limits the sites", "allowed sites" in out, out)
+        os.environ.pop("BROWSER_ALLOW_HOSTS")
+
+        # the wheel scrolls the container under the cursor; and scroll skips re-reading an unchanged page
+        out = await E(action="open", url=f"{local}/scrollbox")
+        calls = {"n": 0}
+        real_collect = ba._collect
+
+        async def counting():
+            calls["n"] += 1
+            return await real_collect()
+        ba._collect = counting
+        try:
+            box = await ba.S.page.locator("#box").bounding_box()
+            await E(action="scroll", x=box["x"] + 50, y=box["y"] + 50, amount=360)
+            moved = await ba.S.page.evaluate("document.getElementById('box').scrollTop")
+            wheel_reads = calls["n"]
+            await E(action="scroll", amount=300)
+            ok("multi: the wheel at x,y scrolls that container", moved >= 300, moved)
+            ok("multi: scroll on an unchanged page doesn't re-read the tree", wheel_reads == 0 and calls["n"] == 0, calls)
+            await E(action="open", url=f"{local}/msg")
+            before = calls["n"]
+            await E(action="click", ref=ref(await E(action="state"), 'button "Keep"'))
+            ok("multi: an action that changes the page does re-read it", calls["n"] > before, calls)
+            await E(action="open", url=f"{local}/cssmenu")
+            menu = await ba.S.page.locator("#h").bounding_box()
+            out = await E(action="hover", x=menu["x"] + 10, y=menu["y"] + 10)
+            ok("multi: hover still re-reads (a CSS-only menu changes no DOM)", "Hidden link" in out, out)
+        finally:
+            ba._collect = real_collect
+
+        # PDF tabs are read
+        out = await E(action="open", url=f"{local}/doc.pdf")
+        ok("multi: a PDF tab says how to read it", "shows a PDF" in out, out)
+        out = await E(action="read")
+        ok("multi: read extracts a PDF tab's text", "Invoice total 4242" in out, out)
+        out = await E(action="read", query="invoice total")
+        ok("multi: read(query) works on a PDF tab", "4242" in out, out)
+
+        # emulate and handoff
+        await E(action="open", url=f"{local}/msg")
+        out = await E(action="emulate", value="tz=Asia/Tokyo lang=fr-FR")
+        zone = await E(action="eval", code="Intl.DateTimeFormat().resolvedOptions().timeZone + ' ' + navigator.language")
+        ok("multi: emulate sets timezone and language", "Asia/Tokyo" in zone and "fr-FR" in zone, zone)
+        out = await E(action="emulate", value="geo=48.85,2.35")
+        pos = await E(action="eval", code="new Promise(r => navigator.geolocation.getCurrentPosition(p => r(p.coords.latitude), e => r('denied ' + e.code)))")
+        ok("multi: emulate sets the location", "48.85" in pos, f"{out} {pos}")
+        out = await E(action="emulate", value="off")
+        zone = await E(action="eval", code="Intl.DateTimeFormat().resolvedOptions().timeZone")
+        ok("multi: emulate off resets", "Asia/Tokyo" not in zone and "[ok]" in out, zone)
+        out = await E(action="emulate", value="somewhere")
+        ok("multi: emulate explains its format", "tz=Europe/Paris" in out, out)
+
+        real_ask_user = ba.hostenv.ask_user
+        said = []
+
+        async def person(text, title="", timeout=None):
+            said.append((text, title, timeout))
+            return True
+        ba.hostenv.ask_user = person
+        try:
+            out = await E(action="handoff", text="solve the captcha")
+            ok("multi: handoff asks the user and carries on when they are done", "the user says they are done" in out
+               and "solve the captcha" in said[0][0] and said[0][2] >= 300, out)
+
+            async def nobody(text, title="", timeout=None):
+                return False
+            ba.hostenv.ask_user = nobody
+            out = await E(action="handoff", text="enter the code")
+            ok("multi: handoff says so when the user doesn't answer", "did not confirm" in out, out)
+        finally:
+            ba.hostenv.ask_user = real_ask_user
+        out = await E(action="handoff")
+        ok("multi: handoff needs a message", "say what the user should do" in out, out)
+        log = (ba.store.STATE / "browser-actions.jsonl").read_text()
+        ok("multi: the audit log names the client", '"client": "agent-a"' in log and '"client": "default"' in log)
         out = await E(action="close")
         ok("browser+: close shuts every tab", "closed" in out and ba.S.page is None, out)
         log = (ba.store.STATE / "browser-actions.jsonl").read_text()
         ok("browser+: new actions are audited", all(f'"browser_{a}"' in log for a in ("hover", "drag", "eval", "dialog", "network")))
-        del base64
     finally:
         srv.shutdown()
         await ba.close()
