@@ -2201,7 +2201,7 @@ async def solve(timeout: float = 40) -> str:
                 clicked += 1
             await asyncio.sleep(1.5)
         info["clicked"] = clicked
-        raise BrowserError(f"still on the bot check after {round(timeout)} s. Look at it with "
-                           "browser(action='screenshot'); a puzzle that needs a person: ask the user to solve it "
-                           "in the agent Chrome, then call browser(action='state').")
+        raise BrowserError(f"still on the bot check after {round(timeout)} s. A puzzle that needs a person: "
+                           "browser(action='handoff', text='solve the check on this page') asks the user to solve it "
+                           "in the agent Chrome and waits; or browser(action='screenshot') shows what it asks.")
     return await run("browser_solve", body)
