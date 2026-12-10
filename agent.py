@@ -722,10 +722,26 @@ async def run(question: str, cfg: dict, stop: asyncio.Event | None = None, paren
         log.write(json.dumps({"type": "messages", "messages": messages, "tools": names}) + "\n")
         log.write(json.dumps(done_ev) + "\n")
         log.close()
+        if st["tool_calls"]:
+            await _release_browser(cfg)
         client = getattr(tools, "mcp", tools)  # Tools wraps the MCP client beside the shell
         if callable(getattr(client, "close", None)):
             await client.close()
     yield done_ev
+
+
+async def _release_browser(cfg: dict) -> None:
+    """Close the browser tabs this run opened. Its browser client name (agent-<run id>) belongs to this run alone, so
+    nobody else would, and open tabs count against the server's tab limit until they time out."""
+    client = MCPClient(cfg["server_url"].rstrip("/") + "/mcp/small", cfg.get("client", ""))
+    try:
+        await client.connect()
+        await client.call("call", {"tool": "browser", "args": {"action": "close"}})
+    except Exception:  # noqa: BLE001, S110 - the server is gone, or the run never opened a browser: nothing to release
+        pass
+    finally:
+        with contextlib.suppress(Exception):
+            await client.close()
 
 
 def _claim_note(f: dict) -> str:
