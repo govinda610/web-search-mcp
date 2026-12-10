@@ -62,7 +62,8 @@ def die(message: str):
 
 def post(body: dict, session: str = "") -> tuple[dict | None, str]:
     """One JSON-RPC POST. Returns (reply or None, session id)."""
-    headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+    headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+               "X-WSM-Client": os.environ.get("WS_SESSION", "ws")}  # the browser's tabs belong to this name, not to this call
     if session:
         headers["mcp-session-id"] = session
     if TOKEN:
@@ -173,14 +174,17 @@ BROWSE = {"open": ("browser", ["url"], "open"), "state": ("browser", [], "state"
           "eval": ("browser", ["code"], "eval"), "shot": ("browser", [], "screenshot"),
           "pdf": ("browser", [], "pdf"), "device": ("browser", ["value"], "device"),
           "solve": ("browser", [], "solve"), "login": ("browser", ["value"], "login"),
+          "block": ("browser", ["value"], "block"), "emulate": ("browser", ["value"], "emulate"),
+          "handoff": ("browser", ["text"], "handoff"),
           "logins": ("browser", [], "logins"), "close": ("browser", [], "close"),
           "downloads": ("browser", [], "downloads")}  # forms and batch: ws call browser '{"action": "batch", ...}'
 
 
-BROWSE_HELP = """ws browse open URL | state [--find WORD] | read [-q QUERY] | click REF [--new-tab] [--force] | hover REF | X Y
+BROWSE_HELP = """ws browse open URL | state [--find WORD | -q TOPIC] | read [-q QUERY] | click REF [--new-tab] [--force] | hover REF | X Y
   | type REF TEXT [--enter] [--slowly] | select REF VALUE | options REF | drag REF TO | press KEY
   | scroll [PIXELS|-q TEXT] | wait load|ms|text|selector [VALUE] | back | forward | reload
-  | tabs | new-tab URL | switch T | close-tab [T] | dialog accept|dismiss | network [--all] | request N
+  | tabs | new-tab URL [--isolated] | switch T | close-tab [T] | dialog accept|dismiss | network [--all] | request N
+  | block [ads images media fonts HOST|off] | emulate "tz=.. lang=.. geo=LAT,LON"|off | handoff "what the user does"
   | console [LEVEL] | eval CODE | shot [--annotate|--full] | pdf | device mobile|desktop | solve
   | login [SITE] | logins | downloads | close     REF = the [number] from open/state.
 Several fields at once, or several steps: ws call browser '{"action": "form"|"batch", ...}'. Close the tab when done."""
@@ -263,7 +267,8 @@ def request_for(command: str, rest: list[str]) -> tuple[str, dict]:
         tool, names, action = BROWSE[rest[0]]
         args = {"action": action, **{n: w for n, w in zip(names, words[:len(names)])}, **o}
         for flag, arg in (("--enter", "enter"), ("--slowly", "slowly"), ("--annotate", "annotate"),
-                          ("--full", "full"), ("--force", "force"), ("--new-tab", "new_tab"), ("--all", "all")):
+                          ("--full", "full"), ("--force", "force"), ("--new-tab", "new_tab"), ("--all", "all"),
+                          ("--isolated", "isolated")):
             if flag in words:
                 args[arg] = True
         if len(words) > len(names) and names:  # unquoted text: the rest belongs to the last argument
@@ -281,7 +286,7 @@ def request_for(command: str, rest: list[str]) -> tuple[str, dict]:
         if isinstance(args.get("x"), str) or isinstance(args.get("y"), str):
             args["x"], args["y"] = float(args.get("x", 0)), float(args.get("y", 0))
         optional = {"scroll": {"amount"}, "login": {"value"}, "console": {"value"}, "network": {"text"},
-                    "close_tab": {"value"}}.get(action, set())
+                    "close_tab": {"value"}, "block": {"value"}}.get(action, set())
         if action == "scroll" and "query" in args:  # `ws browse scroll -q "phrase"` scrolls to the phrase
             args["text"] = args.pop("query")
         needed = all(n in args and args[n] != "" for n in names if n not in optional)

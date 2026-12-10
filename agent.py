@@ -192,8 +192,8 @@ async def chat(prov: dict, cfg: dict, messages: list[dict], tools: list[dict]) -
 class MCPClient:
     """Just enough MCP over HTTP (JSON-RPC POST): initialize, tools/list, tools/call."""
 
-    def __init__(self, url: str):
-        self.url, self.session, self.n = url, "", 0
+    def __init__(self, url: str, client: str = ""):
+        self.url, self.session, self.n, self.client = url, "", 0, client
         self.http = httpx.AsyncClient(timeout=300)
 
     async def close(self) -> None:
@@ -212,6 +212,8 @@ class MCPClient:
             self.n += 1
             body["id"] = self.n
         headers = {"Accept": "application/json, text/event-stream"}
+        if self.client:
+            headers["X-WSM-Client"] = self.client
         if os.environ.get("MCP_AUTH_TOKEN"):  # a server behind a token (see httpauth.py)
             headers["Authorization"] = f"Bearer {os.environ['MCP_AUTH_TOKEN']}"
         if self.session:
@@ -264,7 +266,7 @@ class WsBash:
         if any(w in self.OPERATORS for w in words):
             return "error: one ws command only, no pipes or redirects.", True
         env = {**os.environ, "MCP_URL": self.cfg["server_url"].rstrip("/") + "/mcp",
-               "WS_MAX_CHARS": str(self.cfg["obs_cap"])}
+               "WS_MAX_CHARS": str(self.cfg["obs_cap"]), "WS_SESSION": self.cfg.get("client", "ws")}
         proc = await asyncio.create_subprocess_exec(self.cfg["ws_path"], *words[1:], env=env,
                                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         try:
@@ -300,6 +302,7 @@ class Shell:
             private = set()
         self.env = {k: v for k, v in os.environ.items() if k not in private and not self.SECRET.search(k)}
         self.env |= {"MCP_URL": cfg["server_url"].rstrip("/") + "/mcp", "WS_MAX_CHARS": str(cfg["obs_cap"]),
+                     "WS_SESSION": cfg.get("client", "ws"),
                      "PATH": f"{Path(cfg['ws_path']).parent}:{os.environ.get('PATH', '/usr/bin:/bin')}"}
 
     async def call(self, name: str, args: dict) -> tuple[str, bool]:
@@ -593,6 +596,7 @@ async def run(question: str, cfg: dict, stop: asyncio.Event | None = None, paren
         cfg = await _fit_to_model(cfg, prov)
     shown_cfg = {k: v for k, v in cfg.items() if k != "extra_body"} | {"model": prov["model"] if prov else cfg["model"]}
     yield emit(type="start", run_id=run_id, question=question, config=shown_cfg, parent=parent)
+    cfg = {**cfg, "client": f"agent-{run_id}"}  # the browser tool keeps this run's tabs apart from other agents'
     try:
         if prov_error:
             raise prov_error
@@ -600,7 +604,7 @@ async def run(question: str, cfg: dict, stop: asyncio.Event | None = None, paren
         if cfg["mode"] == "bash-ws":
             tools, schemas = (shell, [Shell.SCHEMA]) if shell else (WsBash(cfg), [WsBash.SCHEMA])
         else:
-            client = MCPClient(cfg["server_url"].rstrip("/") + "/mcp/small")
+            client = MCPClient(cfg["server_url"].rstrip("/") + "/mcp/small", cfg["client"])
             schemas = await client.connect()
             tools, schemas = (Tools(client, shell), [*schemas, Shell.SCHEMA]) if shell else (client, schemas)
     except Exception as e:  # noqa: BLE001 - shown to the user as the run's error

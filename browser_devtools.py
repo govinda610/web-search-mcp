@@ -412,12 +412,20 @@ async def evaluate(cdp, code: str, object_id: str | None = None, max_chars: int 
         call = cdp.send("Runtime.callFunctionOn", {
             "objectId": object_id, "functionDeclaration": f"async function(el) {{ {wrapped} }}",
             "arguments": [{"objectId": object_id}], "returnByValue": True, "awaitPromise": True})
-    else:  # repl mode, like the DevTools console: several statements, `await`, and the last value comes back
-        call = cdp.send("Runtime.evaluate", {
-            "expression": f"(async () => {{ {code} }})()" if is_body else code, "returnByValue": True,
-            "awaitPromise": True, "replMode": not is_body, "timeout": EVAL_TIMEOUT * 1000})
+    else:
+        single = ";" not in code and "\n" not in code  # one expression: awaited, so a returned Promise is resolved
+
+        def evaluate_as(expression: str, repl: bool):
+            return cdp.send("Runtime.evaluate", {"expression": expression, "returnByValue": True, "awaitPromise": True,
+                                                 "replMode": repl, "timeout": EVAL_TIMEOUT * 1000})
+        # several statements: repl mode, like the DevTools console (top-level await, the last value comes back)
+        call = evaluate_as(f"(async () => {{ {code} }})()", False) if is_body else (
+            evaluate_as(f"(async () => ({code}))()", False) if single else evaluate_as(code, True))
     try:
         r = await asyncio.wait_for(call, EVAL_TIMEOUT + 2)
+        if not object_id and single and not is_body and "SyntaxError" in str(
+                (r.get("exceptionDetails") or {}).get("exception", {}).get("description", "")):
+            r = await asyncio.wait_for(evaluate_as(code, True), EVAL_TIMEOUT + 2)  # a statement, not an expression
     except Exception as ex:  # noqa: BLE001 - Chrome's own timeout surfaces as a protocol error; or the page moved on
         if time.monotonic() - started >= EVAL_TIMEOUT - 0.5:
             if isinstance(ex, TimeoutError) and object_id:  # callFunctionOn has no CDP timeout: stop the script ourselves

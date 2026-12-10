@@ -90,16 +90,21 @@ BROWSER_ACTION_ALIASES = {
     **dict.fromkeys(("left_click", "click_element", "double_click", "right_click", "tap"), "click"),
     **dict.fromkeys(("fill_form",), "form"),
     **dict.fromkeys(("close_page",), "close_tab"),
-    **dict.fromkeys(("emulate", "viewport", "resize"), "device"),
+    **dict.fromkeys(("viewport", "resize", "set_viewport"), "device"),
     **dict.fromkeys(("wait_for",), "wait"),
     **dict.fromkeys(("steps", "sequence", "multi", "run_steps"), "batch"),
     **dict.fromkeys(("help", "list_actions", "__list_actions__", "actions", "capabilities", "usage"), "help"),
+    **dict.fromkeys(("ask_user", "human", "captcha", "need_help", "user_help", "request_help", "pause"), "handoff"),
+    **dict.fromkeys(("block_urls", "adblock", "block_ads", "block_resources"), "block"),
+    **dict.fromkeys(("geolocation", "set_geolocation", "set_timezone", "set_locale"), "emulate"),
+    **dict.fromkeys(("incognito", "private_tab", "clean_tab"), "new_tab"),
 }
 BROWSER_HELP = """browser actions (ref = the [number] from state; x,y = a viewport point):
-open url | state [text=filter] [start=N] | read [query=] [extract="fields"] | click ref|x,y [double right modifiers new_tab force]
+open url | state [text=filter] [query=topic] [start=N] | read [query=] [extract="fields"] | click ref|x,y [double right modifiers new_tab force]
 type ref text [enter slowly secret] | select ref value | options ref | form fields=[{ref|label, value}] | press key
-hover ref|x,y | drag ref to=ref|"x,y" | scroll [amount] [text=phrase] | wait what=ms|load|selector|text|gone|url value
-back | forward | reload | tabs | new_tab url | switch_tab value=t2 | close_tab [value] | dialog value=accept|dismiss [text]
+hover ref|x,y | drag ref to=ref|"x,y" | scroll [amount] [text=phrase] [x,y wheel; modifiers=Control zooms] | wait what=ms|load|selector|text|gone|url value
+back | forward | reload | tabs | new_tab url [isolated] | switch_tab value=t2 | close_tab [value] | dialog value=accept|dismiss [text]
+block value=ads images media fonts host|off | emulate value="tz=Europe/Paris lang=fr-FR geo=48.85,2.35"|off | handoff text="what the user does"
 network [text=filter] [all] | request value=N | console [value=error] | eval code [ref] | screenshot [annotate full ref region]
 pdf | device value=mobile|desktop|1280x800 | solve | login [value=site] | logins | upload ref path | downloads | close
 batch steps=[{action, ...}, ...]: up to 12 steps, stops at the first error."""
@@ -120,6 +125,8 @@ def normalize_browser(args: dict) -> dict:
             out.setdefault("right", True)
         if action.lower() == "scroll_up":
             out.setdefault("amount", -800)
+    if action.lower() in ("incognito", "private_tab", "clean_tab"):
+        out.setdefault("isolated", True)
     if out.get("action") == "type" and out.get("fields"):  # fill with fields=[...]: the whole-form action
         out["action"] = "form"
     if out.get("action") == "type" and not out.get("text") and out.get("value") not in (None, ""):
@@ -404,7 +411,8 @@ def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged too
                 raise ToolError("drag needs ref (what to drag) and to (where: a ref or 'x,y'), or x, y and to='x,y'.")
             go = {
                 "open": lambda: ba.open_url(p.get("url") or ""),
-                "state": lambda: ba.state(mode="changed" if p.get("changed") else "all", find=text, start=p.get("start") or 0),
+                "state": lambda: ba.state(mode="changed" if p.get("changed") else "all", find=text,
+                                          start=p.get("start") or 0, query=str(p.get("query") or "")),
                 "click": lambda: ba.click(ref, p.get("double", False), p.get("right", False), p.get("modifiers") or "",
                                           p.get("new_tab", False), p.get("force", False), x if not ref else None, y if not ref else None),
                 "type": lambda: ba.type_text(ref, text, p.get("enter", False), p.get("secret", False), p.get("slowly", False)),
@@ -413,13 +421,15 @@ def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged too
                 "press": lambda: ba.press(p.get("key") or "Enter"),
                 "hover": lambda: ba.hover(ref or None, x, y),
                 "drag": lambda: ba.drag(ref or None, p.get("to") or None, x, y),
-                "scroll": lambda: ba.scroll(p.get("amount", 800), ref or None, text),
+                "scroll": lambda: ba.scroll(p.get("amount", 800), ref or None, text, x, y, p.get("modifiers") or ""),
                 "wait": lambda: ba.wait(p.get("what") or "load", value, p.get("timeout") or 10),
                 "form": lambda: ba.form([f.model_dump() if hasattr(f, "model_dump") else f for f in p.get("fields") or []]),
                 "upload": lambda: ba.upload(ref, p.get("path") or ""),
                 "back": lambda: ba.history("back"), "forward": lambda: ba.history("forward"),
                 "reload": lambda: ba.history("reload"),
-                "tabs": ba.tabs, "new_tab": lambda: ba.new_tab(p.get("url") or ""),
+                "tabs": ba.tabs, "new_tab": lambda: ba.new_tab(p.get("url") or "", bool(p.get("isolated"))),
+                "block": lambda: ba.block(value), "emulate": lambda: ba.emulate(value),
+                "handoff": lambda: ba.handoff(text or value),
                 "switch_tab": lambda: ba.switch_tab(value), "close_tab": lambda: ba.close_tab(value),
                 "dialog": lambda: ba.dialog(value, text),
                 "network": lambda: ba.network(text, p.get("all", False), p.get("start") or 0),
@@ -477,14 +487,15 @@ def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged too
                 "open", "state", "read", "click", "type", "select", "options", "press", "hover", "drag", "scroll",
                 "wait", "form", "upload", "back", "forward", "reload", "tabs", "new_tab", "switch_tab", "close_tab",
                 "dialog", "network", "request", "console", "eval", "screenshot", "pdf", "device", "solve", "batch",
-                "login", "logins", "downloads", "close", "help"], Field(description=(
+                "login", "logins", "block", "emulate", "handoff", "downloads", "close", "help"], Field(description=(
                 "open, then state lists [number] elements and read gives the page text; act by number (or x,y). "
                 "network/request: the page's API data. login: the user's saved password, filled by the server "
-                "({{password}} in type works too). batch: several steps in one call."))],
+                "({{password}} in type works too). handoff: ask the user to do a captcha/2FA step. block: skip ads/"
+                "images. emulate: timezone/language/location. batch: several steps in one call."))],
             url: Annotated[str, Field(description="open, new_tab: the page.")] = "",
             ref: Annotated[str, Field(description="The element's [number] from state.")] = "",
             text: Annotated[str, Field(description="type: the text ({{username}}/{{password}} = the saved login for this site). state: only elements matching this. scroll: scroll to this phrase. dialog: a prompt's answer. network: filter.")] = "",
-            value: Annotated[str, Field(description="login: the saved site (blank = this page's). select: the option. wait: ms/selector/text/url. switch_tab/close_tab: tab id (t2). dialog: accept|dismiss. request: number from network. console: level. device: mobile|desktop|1280x800.")] = "",
+            value: Annotated[str, Field(description="block: ads images media fonts hosts|off. emulate: tz=Europe/Paris lang=fr-FR geo=LAT,LON|off. login: the saved site (blank = this page's). select: the option. wait: ms/selector/text/url. switch_tab/close_tab: tab id (t2). dialog: accept|dismiss. request: number from network. console: level. device: mobile|desktop|1280x800.")] = "",
             key: Annotated[str, Field(description="press: e.g. Enter, Escape, ArrowDown, Control+A.")] = "",
             x: Annotated[float | None, Field(description="click/hover/drag: a viewport point instead of ref.")] = None,
             y: Annotated[float | None, Field(description="With x.")] = None,
@@ -502,7 +513,8 @@ def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged too
             timeout: Annotated[int, Field(description="wait: seconds at most.", ge=1, le=60)] = 10,
             fields: Annotated[list[s.FormField] | None, Field(description="form: [{ref or label, value}, ...].")] = None,
             path: Annotated[str, Field(description="upload: a file under the home folder.")] = "",
-            query: Annotated[str, Field(description="read: only the passages about this.")] = "",
+            query: Annotated[str, Field(description="read: only the passages about this. state: only the elements about this, ranked.")] = "",
+            isolated: Annotated[bool, Field(description="new_tab: a clean browser with no logins or cookies.")] = False,
             extract: Annotated[str, Field(description='read: have an LLM return these fields as JSON, e.g. "title, price".')] = "",
             max_chars: Annotated[int, Field(description="read/request: characters to return.", ge=500)] = 6000,
             code: Annotated[str, Field(description="eval: JavaScript (an expression, or a body with return; with ref, `this` is the element).")] = "",

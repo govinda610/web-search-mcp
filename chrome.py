@@ -265,6 +265,28 @@ async def open_tab(b, url: str = "about:blank", kind: str = "work"):
     return page
 
 
+async def open_isolated(b, bcdp, context_id: str = ""):
+    """A background tab in a browser context of its own: no cookies, logins or storage from the agent Chrome, and
+    none carried back (browsing logged out, comparing prices, a clean session). Returns (page, context id); pass the
+    id again for more tabs in the same clean context. The context goes with bcdp (disposeOnDetach)."""
+    if not context_id:
+        context_id = (await bcdp.send("Target.createBrowserContext", {"disposeOnDetach": True}))["browserContextId"]
+    marker = f"about:blank#wsm-{secrets.token_hex(6)}"
+    created = await bcdp.send("Target.createTarget", {"url": marker, "browserContextId": context_id, "background": True})
+    try:
+        _record(created["targetId"], "actions")
+    except (OSError, KeyError):
+        pass
+    for _ in range(300):  # Playwright learns of the new context and page a moment later
+        for ctx in b.contexts:
+            for page in ctx.pages:
+                if page.url == marker:
+                    _tab_ids[page] = created.get("targetId")
+                    return page, context_id
+        await asyncio.sleep(0.1)
+    raise RuntimeError("the isolated tab did not appear in Chrome")
+
+
 async def pace(host: str) -> None:
     """Wait so loads on one host are a few seconds apart, with jitter. Each call reserves its slot at once (no
     lock held while sleeping), so waiting for one host never delays loads on another."""

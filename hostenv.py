@@ -146,11 +146,12 @@ async def _web(title: str, text: str, timeout: int) -> bool:
     return item["answer"] is True
 
 
-async def ask_user(text: str, title: str = "Browser action needs your approval") -> bool:
-    """Allow/Deny from the user. Denies on timeout or any error, so nothing consequential happens unseen."""
+async def ask_user(text: str, title: str = "Browser action needs your approval", timeout: int | None = None) -> bool:
+    """Allow/Deny from the user. Denies on timeout or any error, so nothing consequential happens unseen.
+    timeout: seconds to wait (default APPROVAL_TIMEOUT: 90 for a dialog, 180 on the search page)."""
     if _approval_mode() == "dialog" and IS_MAC:
-        return await _dialog(title, text, int(os.environ.get("APPROVAL_TIMEOUT", "90")))
-    return await _web(title, text, int(os.environ.get("APPROVAL_TIMEOUT", "180")))
+        return await _dialog(title, text, timeout or int(os.environ.get("APPROVAL_TIMEOUT", "90")))
+    return await _web(title, text, timeout or int(os.environ.get("APPROVAL_TIMEOUT", "180")))
 
 
 # ---------------------------------------------------------------- displays and browsers
