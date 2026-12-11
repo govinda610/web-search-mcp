@@ -97,7 +97,11 @@ class Page(NamedTuple):
 _WALL_TEXT = re.compile(r"checking your browser|verify(?:ing)? (?:that )?you are (?:a )?human|are you a (?:robot|human)|"
                         r"\bhuman\?|robot or human|unusual traffic|access denied|pardon our interruption|"
                         r"enable javascript and cookies|please enable (?:javascript|js)|press (?:&|and) hold|"
-                        r"request unsuccessful|^\W*loading\W*$", re.IGNORECASE | re.MULTILINE)
+                        r"request unsuccessful|^\W*loading\W*$|"
+                        r"powered and protected by|click the button below to continue shopping|"
+                        r"لمتابعة التسوق", re.IGNORECASE | re.MULTILINE)  # Noon's gate; Amazon's "Continue shopping" screen (EN/AR)
+_RETAIL_PATH = re.compile(r"/(?:dp|gp/product|product|products|p|item|itm|seller|sp|ip)/|[?&](?:sku|asin|pid)=", re.IGNORECASE)
+_THIN_CHARS = 350  # of body text, after the page's own header lines
 _PRICE = re.compile(r"(?:₹|rs\.?|inr|\$|usd|€|£)\s?\d", re.IGNORECASE)
 _SHOP_SEARCH = re.compile(r"[?&](?:q|k|text|keyword|searchterm|search|query|st)=|/search\b|/s\?", re.IGNORECASE)
 
@@ -105,6 +109,16 @@ _SHOP_SEARCH = re.compile(r"[?&](?:q|k|text|keyword|searchterm|search|query|st)=
 def is_wall_text(text: str) -> bool:
     """A short page whose text is a bot check or a holding screen, not content."""
     return len(text) < 1200 and bool(_WALL_TEXT.search(text))
+
+
+def body_chars(text: str) -> int:
+    """Characters of a page's text after the front-matter block (title/url/hostname lines) to_text puts first."""
+    return len(re.sub(r"\A---\n.*?\n---\n", "", text, count=1, flags=re.DOTALL).strip())
+
+
+def is_thin_retail(url: str, text: str) -> bool:
+    """A product or seller page with almost no text: a store's gate or a page its scripts fill in, not the listing."""
+    return bool(_RETAIL_PATH.search(urlparse(url).path + "?" + urlparse(url).query)) and body_chars(text) < _THIN_CHARS
 
 
 def is_shell(url: str, text: str, body: bytes) -> bool:
@@ -639,7 +653,7 @@ async def _escalate(url: str, timeout: int, proxy: str | None, interactive: bool
             attempts.append(f"{name}: blocked (bot check page)")
             continue
         # A JS app shell: lots of HTML, little or no content text. The browser stage renders it.
-        if name == "curl_cffi" and is_shell(url, text, body):
+        if name == "curl_cffi" and (is_shell(url, text, body) or is_thin_retail(url, text)):
             attempts.append(f"{name}: JS shell ({len(body):,}B html -> {len(text):,} chars text)")
             continue
         if not text.strip():
@@ -671,7 +685,8 @@ def cache_get(url: str, max_age: int | None = None) -> str | None:
     f = _cache_file(url)
     try:
         if time.time() - f.stat().st_mtime < age:
-            return f.read_text()
+            text = f.read_text()
+            return None if is_wall_text(text) else text  # a gate page cached by an older version is not an answer
     except FileNotFoundError:
         pass  # another call's cache_put pruned it, or it never existed
     return None

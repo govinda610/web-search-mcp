@@ -203,6 +203,24 @@ async def unit_tests():
             for p in tools.get_tool(old).parameters.get("properties", {})
             if surface.RENAMED.get(old, {}).get(p, p) not in tools.get_tool(new).parameters.get("properties", {})]
     ok("unit: merged tools keep every parameter of the tools they replace", not lost, str(lost)[:200])
+    noon = "---\nurl: https://www.noon.com/uae-en/seller/p-1/\nhostname: noon.com\n---\nPowered and protected by\nPrivacy"
+    amazon_ar = "---\ntitle: Amazon.ae\nurl: https://www.amazon.ae/dp/B0\n---\nانقر فوق الزر أدناه لمتابعة التسوق\nمتابعة التسوق."
+    ok("unit: shop gates served with HTTP 200 (Noon 'Powered and protected by', Amazon 'Continue shopping', EN and AR) are walls, "
+       "an empty cart page is not", fetch.is_wall_text(noon) and fetch.is_wall_text(amazon_ar)
+       and fetch.is_wall_text("Click the button below to continue shopping\nContinue shopping") and not fetch.is_wall_text("Your cart is empty.\nContinue shopping"))
+    ok("unit: a product or seller page with almost no text is thin, an ordinary short page is not",
+       fetch.is_thin_retail("https://www.noon.com/uae-en/seller/p-1/", noon) and fetch.is_thin_retail("https://www.amazon.ae/dp/B0", amazon_ar)
+       and not fetch.is_thin_retail("https://example.com/about", "---\nurl: x\n---\nhi")
+       and not fetch.is_thin_retail("https://shop.example/p/1", "---\nurl: x\n---\n" + "spec line. " * 60))
+    real_cache = fetch.CACHE
+    fetch.CACHE = Path(tempfile.mkdtemp())
+    try:
+        fetch.cache_put("https://www.noon.com/uae-en/seller/p-1/", noon, indexed=False)
+        fetch.cache_put("https://example.com/real", "A real page. " * 100, indexed=False)
+        stub, real = fetch.cache_get("https://www.noon.com/uae-en/seller/p-1/"), fetch.cache_get("https://example.com/real")
+    finally:
+        fetch.CACHE = real_cache
+    ok("unit: a gate page already in the cache is not served as an answer", stub is None and real is not None, (stub, bool(real)))
     ok("unit: fetch flags bot-check pages and JS shells",
        fetch.is_wall_text("Checking your browser before you access eBay. Please wait")
        and not fetch.is_wall_text("A long article about browsers. " * 60)
