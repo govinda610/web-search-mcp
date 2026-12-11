@@ -2269,6 +2269,89 @@ async def social_lists_tests():
     ok("social lists: every offline test ran in a few seconds", time.monotonic() - t < 30, f"{time.monotonic() - t:.1f}s")
 
 
+async def agent_ease_tests():
+    """Offline: page facts from a store page and a seller profile, routing tips, and the fetch time budget."""
+    import hints
+    import product_facts as pf
+
+    amazon = b"""<html><head><title>X</title></head><body>
+    <div id="corePrice_feature_div"><span class="a-offscreen">AED9,391.00</span></div>
+    <div id="availability"><span> In Stock </span></div>
+    <div id="merchantInfoFeature_feature_div">Sold by <a id="sellerProfileTriggerId" href="/gp/help/seller/at-a-glance.html?seller=A1B2C3&asin=B0">Prime Royal Choice</a></div>
+    <div id="fulfillerInfoFeature_feature_div">Fulfilled by Amazon Amazon</div>
+    <span id="acrPopover" title="4.4 out of 5 stars"><a>4.4 out of 5 stars</a></span><span id="acrCustomerReviewText">(12)</span>
+    </body></html>"""
+    got = pf.facts("https://www.amazon.ae/dp/B0FQ5NZK7N", amazon)
+    ok("agent ease: an Amazon product page gives price, stock, seller, fulfilment, rating and the seller's profile link",
+       got.get("price") == "AED9,391.00" and got.get("availability") == "In Stock" and got.get("seller") == "Prime Royal Choice"
+       and got.get("fulfilled_by") == "Amazon" and got.get("rating") == "4.4 out of 5"
+       and got.get("seller_profile") == "https://www.amazon.ae/sp?seller=A1B2C3", got)
+    ld = b"""<html><script type="application/ld+json">{"@graph":[{"@type":"Product","name":"Laptop Z","brand":{"name":"Acer"},
+      "aggregateRating":{"ratingValue":"4.6","reviewCount":"88"},"offers":{"@type":"Offer","price":"9333","priceCurrency":"AED",
+      "availability":"https://schema.org/InStock","seller":{"name":"Tech Trust"}}}]}</script></html>"""
+    got = pf.facts("https://www.noon.com/uae-en/laptop-z/N123/p/", ld)
+    ok("agent ease: a store page's JSON-LD gives name, brand, price, currency, stock, seller and rating",
+       got == {"name": "Laptop Z", "brand": "Acer", "rating": "4.6", "reviews": "88", "price": "9333", "currency": "AED",
+               "availability": "InStock", "seller": "Tech Trust"}, got)
+    profile = b"""<html><body><div id="seller-info-feedback-summary">5 out of 5 stars 100% positive in the last 12 months (33 ratings)</div>
+    <div id="page-section-detail-seller-info">Detailed Seller Information Business Name: ACME TRADING L.L.C</div>
+    <p>Message from Amazon: This item was fulfilled by Amazon, and we take responsibility for this fulfillment experience.</p>
+    <p>Message from Amazon: This item was fulfilled by Amazon, and we take responsibility for this fulfillment experience.</p></body></html>"""
+    got = pf.facts("https://www.amazon.ae/sp?seller=A1B2C3", profile)
+    ok("agent ease: a seller profile gives the rating, the legal name and how many complaints are struck through",
+       "100% positive" in got["seller_rating"] and "ACME TRADING" in got["seller_details"] and got["excluded_from_score"].startswith("2 of the visible"), got)
+    ok("agent ease: a page that isn't a product or seller page, or has no data, gives nothing and never raises",
+       pf.facts("https://example.com/about", amazon) == {} and pf.facts("https://shop.example/p/1", b"<html></html>") == {}
+       and pf.facts("https://shop.example/p/1", b"") == {} and pf.block("https://shop.example/p/1", b"not html at all <<<") == "")
+    blockt = pf.block("https://www.amazon.ae/dp/B0FQ5NZK7N", amazon)
+    ok("agent ease: the facts block is labelled lines ahead of the page text", blockt.startswith("PAGE FACTS") and "seller: Prime Royal Choice" in blockt
+       and blockt.endswith("\n\n"), blockt[:120])
+
+    on = {"prices", "reviews", "jobs_search", "live_data", "knowledge_search"}
+    cases = {"cheapest acer predator helios neo 16 in dubai": "prices(", "is tech trust a trusted seller on noon": "reviews(",
+             "data scientist jobs bangalore": "jobs_search(", "apple share price today": "live_data(", "usd to inr exchange rate": "live_data(",
+             "pandas merge on index stack overflow": "knowledge_search("}
+    wrong = {q: hints.for_query(q, on)[:50] for q, want in cases.items() if want not in hints.for_query(q, on)}
+    ok("agent ease: a web_search question that a purpose-built tool answers gets a one-line pointer to it", not wrong, wrong)
+    ok("agent ease: no pointer for an ordinary question, for a tool this server has off, or for one already in use",
+       hints.for_query("how do volcanoes form", on) == "" and hints.for_query("data scientist jobs", set()) == ""
+       and hints.for_query("cheapest laptop", on, skip=("prices",)) == "")
+    ok("agent ease: a store product page gets prices and reviews pointers; other pages don't",
+       "prices(" in hints.for_url("https://www.amazon.ae/dp/B0FQ5NZK7N", on) and "reviews(" in hints.for_url("https://www.noon.com/uae-en/x/N1/p/", on)
+       and hints.for_url("https://en.wikipedia.org/wiki/Acer", on) == "" and hints.for_url("https://www.amazon.ae/gp/help/x", on) == "")
+
+    fixed = server._normalize_args("fetch_page", {"url": "https://x.example", "max_chars": 400})
+    searched = server._normalize_args("web_search", {"query": "q", "num_results": 25})
+    kept = server._normalize_args("web_search", {"query": "q", "num_results": 7, "recency": "week"})
+    ok("agent ease: a number outside a parameter's range is moved to the nearest end, not rejected; in-range values are untouched",
+       fixed["max_chars"] == 500 and searched["num_results"] == 20 and kept == {"query": "q", "num_results": 7, "recency": "week"}, (fixed, searched))
+
+    real_cache = fetch.CACHE
+    fetch.CACHE = Path(tempfile.mkdtemp())
+    try:
+        fetch.cache_put("https://shop.example/sp?seller=A1", "---\nurl: x\n---\n{}", indexed=False)
+        empty_hit = fetch.cache_get("https://shop.example/sp?seller=A1")
+    finally:
+        fetch.CACHE = real_cache
+    ok("agent ease: an empty '{}' answer a store sent in place of a page is not served from the cache", empty_hit is None, empty_hit)
+
+    real_budget, started = server.TOOL_BUDGET, {}
+
+    async def slow():
+        await asyncio.sleep(0.4)
+        started["done"] = True
+        return ("web", "text")
+    server.TOOL_BUDGET = 0.1
+    try:
+        waited = await server._within_budget(slow())
+        await asyncio.sleep(0.6)
+        fast = await server._within_budget(asyncio.sleep(0, result=("cache", "t")))
+    finally:
+        server.TOOL_BUDGET = real_budget
+    ok("agent ease: a read slower than the budget returns at once and keeps running in the background; a fast one returns its result",
+       waited is None and started.get("done") is True and fast == ("cache", "t"), (waited, started, fast))
+
+
 async def shopping_tests():
     import shopping
 
@@ -3379,7 +3462,7 @@ async def main():
     _reset()
     groups = (unit_tests, telegram_files_tests, agent_tests, search_tests, paper_tests, fetch_tests, reddit_tests, social_tests, download_tests, discover_tests,
               llm_tests, research_tests, degradation_tests, media_tests, media_quality_tests, data_tests, usage_test,
-              browser_tests, browser_full_tests, jobs_boards_tests, jobs_company_tests, jobs_sources_tests, social_lists_tests, transport_stdio, transport_http, accounts_tests, personal_tests, chat_tests, toolsearch_tests, jobs_tests, shopping_tests,
+              browser_tests, browser_full_tests, jobs_boards_tests, jobs_company_tests, jobs_sources_tests, social_lists_tests, agent_ease_tests, transport_stdio, transport_http, accounts_tests, personal_tests, chat_tests, toolsearch_tests, jobs_tests, shopping_tests,
               ocr_tests, alerts_tests, genuine_tests, searchquality_tests)
     only = [a for a in sys.argv[1:] if not a.startswith("--")]  # e.g. `uv run test_stack.py media_tests`
     for group in [g for g in groups if not only or g.__name__ in only]:

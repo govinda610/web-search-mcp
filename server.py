@@ -37,6 +37,7 @@ import download
 import fetch
 import genuine
 import health
+import hints
 import hostenv
 import jobs
 import knowledge
@@ -263,6 +264,21 @@ async def _progress(ctx: Context | None, done: float, total: float | None, messa
         await ctx.report_progress(done, total, message)
 
 
+TOOL_BUDGET = int(os.environ.get("MCP_TOOL_BUDGET", "50"))  # seconds a fetch_page call waits; MCP clients give up at about 60
+
+
+async def _within_budget(coro):
+    """The coroutine's result, or None when it hasn't finished in TOOL_BUDGET seconds. A slow read is not cancelled: it
+    finishes in the background (fetch_text shares one in-flight read per page and caches it), so asking again soon
+    gets the page, instead of the client's own timeout throwing the work away."""
+    task = asyncio.ensure_future(coro)
+    done, _ = await asyncio.wait({task}, timeout=TOOL_BUDGET)
+    if task in done:
+        return task.result()
+    task.add_done_callback(lambda t: t.cancelled() or t.exception())  # a late failure is nobody's to handle
+    return None
+
+
 def _download_dir(save_dir: str) -> Path:
     """Where a download may go: inside your home folder, not a hidden folder or ~/Library, so a
     prompt-injected page can't steer a file into ~/.ssh or LaunchAgents. DOWNLOAD_ALLOW_ANY_DIR=1 lifts it."""
@@ -390,6 +406,8 @@ async def web_search(
     if wanted := next((c for c in map(media.download_category, queries) if c), ""):
         out += (f"\n(For the file itself use media_search category={wanted}: web search does not reach torrent "
                 "indexes or app stores.)\n")
+    if tip := hints.for_query(" ".join(queries), ENABLED):
+        out += f"\n{tip}\n"
     if errors:
         out += f"\n(note: {len(errors)} provider call(s) failed or found nothing: " + "; ".join(errors)[:400] + ")"
     return out
@@ -875,11 +893,16 @@ async def fetch_page(
                             "answer; it is often slow, so retrying can help). page_history lists the copies.")
         return f"(via {page.via})\n{_fenced(fetch.window(page.text, start, max_chars))}"
     try:
-        via, text = await _read_url(url, max_age=max_age, on_stage=on_stage, method=method)
+        read = await _within_budget(_read_url(url, max_age=max_age, on_stage=on_stage, method=method))
     except ToolError:
         raise
     except Exception as e:  # noqa: BLE001
         raise ToolError(f"Fetch failed for {url}\n{e}") from e
+    if read is None:
+        return (f"Still loading after {TOOL_BUDGET}s: {url} is slow, and your client would give up on this call at about "
+                "60s. The read keeps going on the server, so call fetch_page again with the same arguments in ~30 s and the "
+                "page is ready (cached). Or ask for less: method=\"browser\" or \"chrome\" skips the slower first steps.")
+    via, text = read
     if extract:
         _need_llm(ctx)
         data = await _extract(fetch.window(text, start, max_chars), extract, ctx)
@@ -888,7 +911,8 @@ async def fetch_page(
         return f"(via {via}; extracted by LLM)\n{data}"
     if query:
         return f"(via {via}; passages matching {query!r} out of {len(text)} chars)\n{_fenced(await asyncio.to_thread(rerank.best_passages, text, query, max_chars))}"
-    return f"(via {via})\n{_fenced(fetch.window(text, start, max_chars))}"
+    tip = hints.for_url(url, ENABLED)
+    return f"(via {via})\n{_fenced(fetch.window(text, start, max_chars))}" + (f"\n{tip}" if tip and not start else "")
 
 
 @mcp.tool(title="Read several web pages", annotations=READ_ONLY, structured_output=False)
@@ -1771,7 +1795,24 @@ def _normalize_args(name: str, arguments: dict) -> dict:
         given = next((a for a in aliases if a in out and a not in params), None)
         if given:
             out[canonical] = out.pop(given)
-    return out
+    return _clamp_ranges(tool.parameters.get("properties", {}), out)
+
+
+def _clamp_ranges(properties: dict, args: dict) -> dict:
+    """A number outside a parameter's allowed range is moved to the nearest end instead of rejected: an agent that asks
+    for max_chars=400 (minimum 500) or num_results=25 (maximum 20) wants "about that", and a rejection costs it a turn."""
+    for key, value in list(args.items()):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        schema = properties.get(key) or {}
+        low = [schema.get("minimum", schema.get("exclusiveMinimum"))] + [o.get("minimum") for o in schema.get("anyOf", [])]
+        high = [schema.get("maximum")] + [o.get("maximum") for o in schema.get("anyOf", [])]
+        low, high = [x for x in low if x is not None], [x for x in high if x is not None]
+        if low and value < max(low):
+            args[key] = type(value)(max(low))
+        elif high and value > min(high):
+            args[key] = type(value)(min(high))
+    return args
 
 
 IN_FLIGHT: dict[str, int] = {}  # tool calls running now, by tool: /ui/api/busy reports them so a restart waits

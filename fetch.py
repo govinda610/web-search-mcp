@@ -27,6 +27,7 @@ from curl_cffi import AsyncSession
 
 import index
 import ocr
+import product_facts
 import solver
 import store
 from store import STATE
@@ -647,6 +648,8 @@ async def _escalate(url: str, timeout: int, proxy: str | None, interactive: bool
         if is_binary(content_type, body):
             raise FetchError(f"{name}: not a readable page ({content_type or 'binary data'}, {len(body):,} bytes)")
         text = await asyncio.to_thread(to_text, url, content_type, body)  # pymupdf/trafilatura/OCR are CPU-bound
+        if "html" in content_type.lower() and (shop := product_facts.block(url, body)):
+            text = shop + text  # first, so the smallest max_chars window and a query= still show them
         if ocr.is_image(content_type, body) and not text.strip():  # a photo: no browser stage will find text either
             raise FetchError(f"{name}: an image with no readable text ({content_type}, {len(body):,} bytes)")
         if is_wall_text(text):  # a bot check served with HTTP 200: a stealthier stage may pass it
@@ -656,8 +659,8 @@ async def _escalate(url: str, timeout: int, proxy: str | None, interactive: bool
         if name == "curl_cffi" and (is_shell(url, text, body) or is_thin_retail(url, text)):
             attempts.append(f"{name}: JS shell ({len(body):,}B html -> {len(text):,} chars text)")
             continue
-        if not text.strip():
-            attempts.append(f"{name}: empty")
+        if not text.strip() or (body.strip() in (b"{}", b"[]", b"null") and "json" in content_type.lower() and name == "curl_cffi"):
+            attempts.append(f"{name}: empty")  # includes the "{}" some stores send a script instead of the page
             continue
         return Page(name, content_type, body, text)
     raise FetchError("; ".join(attempts))
@@ -686,7 +689,8 @@ def cache_get(url: str, max_age: int | None = None) -> str | None:
     try:
         if time.time() - f.stat().st_mtime < age:
             text = f.read_text()
-            return None if is_wall_text(text) else text  # a gate page cached by an older version is not an answer
+            junk = is_wall_text(text) or re.sub(r"\A---\n.*?\n---\n", "", text, count=1, flags=re.DOTALL).strip() in ("{}", "[]", "null")
+            return None if junk else text  # a gate page or an empty answer cached by an older version is not an answer
     except FileNotFoundError:
         pass  # another call's cache_put pruned it, or it never existed
     return None

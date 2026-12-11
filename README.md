@@ -508,6 +508,21 @@ own text is never typed into a password field, and a click whose target is cover
 instead of hitting the banner (`force=true` clicks by script). Every action is logged to
 `state/browser-actions.jsonl` (secret values never). Navigation is SSRF-checked and paced per host. Drop the tools with `MCP_TOOLS` if not wanted.
 
+### Making it easy for agents
+Measured on real agent sessions (~1,700 calls): 88% were `web_search` or `fetch_page`; `prices`, `reviews`, `jobs_search` and
+`live_data` were almost never called, and a third of the failures were client timeouts. So the tools every agent does call do more:
+- **Pointers.** A `web_search` question a purpose-built tool answers better ("cheapest...", "is X a trusted seller", "jobs", "share price")
+  ends with a one-line `Tip: reviews(...)`; a store product page ends with `prices(...)` / `reviews(...)` (`hints.py`; only enabled tools, never on a plain question).
+- **Page facts.** A store product page starts with `PAGE FACTS`: price, stock, seller, who fulfils it, rating, the seller's profile link (JSON-LD
+  and the Amazon buy box). An Amazon seller profile (`/sp?seller=`) gives its rating, legal name, and how many complaints are struck through
+  because Amazon fulfilled the order (`product_facts.py`).
+- **A time budget.** `fetch_page` waits `MCP_TOOL_BUDGET` seconds (50; MCP clients give up near 60). A slower read isn't thrown away: it
+  finishes on the server, and the answer says to call again with the same arguments in ~30 s for the cached page.
+- **Out-of-range numbers are clamped**, not rejected (`max_chars=400` -> 500, `num_results=25` -> 20): a rejection costs the agent a turn.
+- **Gate pages are not answers.** Noon's "Powered and protected by", Amazon's "Continue shopping" (EN/AR), a store's `{}` in place of a page: the next step up is tried and none of them is cached.
+- **A client that shows only a short description** (pi's `exposure: "codemode"`) should list `prices`, `reviews`, `jobs_search`, `live_data`, `social_fetch` and `browser` in it:
+  the routing text in the server's own instructions isn't shown there. And in codemode scripts, `await main()`: a bare `main();` returns empty in 0.1 s.
+
 ### Reading whole lists (`social_fetch`)
 Feeds, grids and saved lists load more as you scroll, and many unload what scrolled away (Instagram keeps ~50 posts in the page,
 X about 10), so reading a page once after scrolling returns only its last screens. `social_fetch(target, num_results=N)` reads
