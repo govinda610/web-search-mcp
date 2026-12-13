@@ -858,12 +858,12 @@ async def _espn_team_match(teams: list[str]) -> str:
 async def _f1(query: str) -> str:
     base = "https://api.jolpi.ca/ergast/f1/current"
     if re.search(r"standing|table|championship", query.lower()):
-        drivers = (await http(base + "/driverStandings.json?limit=10")).json()["MRData"]["StandingsTable"]["StandingsLists"][0]["DriverStandings"]
-        teams = (await http(base + "/constructorStandings.json?limit=6")).json()["MRData"]["StandingsTable"]["StandingsLists"][0]["ConstructorStandings"]
+        drivers = (await http(base + "/driverStandings.json?limit=10", impersonate=None)).json()["MRData"]["StandingsTable"]["StandingsLists"][0]["DriverStandings"]
+        teams = (await http(base + "/constructorStandings.json?limit=6", impersonate=None)).json()["MRData"]["StandingsTable"]["StandingsLists"][0]["ConstructorStandings"]
         return ("Drivers: " + ", ".join(f"{d['position']} {d['Driver']['familyName']} {d['points']}" for d in drivers) + "\n"
                 "Constructors: " + ", ".join(f"{c['position']} {c['Constructor']['name']} {c['points']}" for c in teams) + "\n(Jolpica-Ergast)")
-    nxt = (await http(base + "/next.json")).json()["MRData"]["RaceTable"]["Races"]
-    last = (await http(base + "/last/results.json?limit=5")).json()["MRData"]["RaceTable"]["Races"][0]
+    nxt = (await http(base + "/next.json", impersonate=None)).json()["MRData"]["RaceTable"]["Races"]
+    last = (await http(base + "/last/results.json?limit=5", impersonate=None)).json()["MRData"]["RaceTable"]["Races"][0]
     lines = [f"Last: {last['raceName']} (round {last['round']}, {last['date']}): " + ", ".join(
         f"{r['position']} {r['Driver']['familyName']}" + (f" {r['Time']['time']}" if r.get("Time") else "") for r in last["Results"])]
     if nxt:
@@ -871,7 +871,7 @@ async def _f1(query: str) -> str:
         lines.append(f"Next: round {race['round']}, {race['raceName']} at {race['Circuit']['circuitName']} ({race['Circuit']['Location']['locality']}), "
                      f"{datetime.datetime.fromisoformat(race['date'] + 'T' + race.get('time', '00:00:00Z').replace('Z', '+00:00')).astimezone().strftime('%a %d %b %H:%M %Z')}")
     else:
-        champ = (await http(base + "/driverStandings.json?limit=1")).json()["MRData"]["StandingsTable"]["StandingsLists"][0]["DriverStandings"][0]
+        champ = (await http(base + "/driverStandings.json?limit=1", impersonate=None)).json()["MRData"]["StandingsTable"]["StandingsLists"][0]["DriverStandings"][0]
         lines.append(f"Season over; champion: {champ['Driver']['givenName']} {champ['Driver']['familyName']} ({champ['points']} pts)")
     return "\n".join(lines) + "\n(Jolpica-Ergast)"
 

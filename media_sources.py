@@ -484,6 +484,9 @@ async def x1337(query: str, limit: int, category: str = "") -> list[dict]:
     async def attempt(base):
         path = f"category-search/{quote(query)}/{cat}/1/" if cat else f"search/{quote(query)}/1/"
         r = await html_page(f"{base}/{path}", "table-list")
+        first = re.search(r'href="(/torrent/[^"]+)"', r.text)
+        if first and not await _x1337_detail(base, first.group(1)):  # a mirror whose torrent pages need a browser gives no magnets
+            raise RuntimeError("its torrent pages don't open over plain HTTP")
         return base, r.text
     base, page = await mirrors.call("1337x", mirrors.SEEDS["1337x"], {"prowlarr": "1337x"}, attempt)
     rows = []

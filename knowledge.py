@@ -23,7 +23,7 @@ import index
 import providers
 import sources
 import transcribe
-from net import http
+from net import html_page, http
 
 _UA = "web-search-mcp/1.0 (+https://github.com/govinda610/web-search-mcp)"
 
@@ -521,10 +521,13 @@ async def rbi(query: str, limit: int) -> list[dict]:
 async def indiankanoon(query: str, limit: int) -> list[dict]:
     """Indian case law and statutes (Supreme Court, High Courts, tribunals, Acts), scraped from
     Indian Kanoon's search page. Each result shows the matched text and how often it is cited."""
-    async with httpx.AsyncClient(timeout=25, headers={"User-Agent": _UA}) as client:  # it 403s the browser fingerprint
-        resp = await client.get(f"https://indiankanoon.org/search/?formInput={quote(query)}")
-    resp.raise_for_status()
-    h = resp.text
+    try:  # plain client first (it once refused the browser fingerprint); the site now also puts a Cloudflare check in front
+        async with httpx.AsyncClient(timeout=25, headers={"User-Agent": _UA}) as client:
+            resp = await client.get(f"https://indiankanoon.org/search/?formInput={quote(query)}")
+        resp.raise_for_status()
+        h = resp.text
+    except httpx.HTTPStatusError:
+        h = (await html_page(f"https://indiankanoon.org/search/?formInput={quote(query)}", "result_title", timeout=25)).text
     out = []
     for block in h.split('<article class="result"')[1:limit + 1]:
         link = re.search(r'result_title">\s*<a href="/(?:doc|docfragment)/(\d+)/[^"]*">(.*?)</a>', block, re.DOTALL)

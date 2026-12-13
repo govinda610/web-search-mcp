@@ -2631,6 +2631,47 @@ async def egress_tests():
         ok(f"egress: an upload link must be https and public: {bad}", bool(err) and why in err, err)
 
 
+async def solver_click_tests():
+    """Offline: the Turnstile frame is clicked at its checkbox (left edge) first and in the middle second."""
+    import solver
+
+    class Frame:
+        clicks = []
+
+        async def bounding_box(self):
+            return {"x": 100, "y": 200, "width": 300, "height": 65}
+
+        async def click(self, timeout=0):
+            Frame.clicks.append("middle")
+
+    class Mouse:
+        def __init__(self):
+            self.moves, self.clicks = [], []
+
+        async def move(self, x, y, steps=1):
+            self.moves.append((x, y))
+
+        async def click(self, x, y):
+            self.clicks.append((x, y))
+
+    class Page:
+        def __init__(self):
+            self.mouse = Mouse()
+
+        async def wait_for_selector(self, selector, timeout=0, state=""):
+            if "iframe" in selector:
+                return Frame()
+            raise TimeoutError
+
+    page = Page()
+    first = await solver._click_if_asked(page, 0)
+    x, y = page.mouse.clicks[0]
+    ok("solver: the Turnstile frame is clicked where its checkbox is (left edge, vertically centred), after moving the mouse there",
+       first and 120 < x < 145 and 225 < y < 240 and len(page.mouse.moves) >= 2 and not Frame.clicks, (x, y, page.mouse.moves[:2]))
+    second = await solver._click_if_asked(page, 1)
+    ok("solver: the second attempt clicks the middle of the frame", second and Frame.clicks == ["middle"])
+
+
 async def shopping_tests():
     import shopping
 
@@ -3741,7 +3782,7 @@ async def main():
     _reset()
     groups = (unit_tests, telegram_files_tests, agent_tests, search_tests, paper_tests, fetch_tests, reddit_tests, social_tests, download_tests, discover_tests,
               llm_tests, research_tests, degradation_tests, media_tests, media_quality_tests, data_tests, usage_test,
-              browser_tests, browser_full_tests, jobs_boards_tests, jobs_company_tests, jobs_sources_tests, social_lists_tests, agent_ease_tests, browser_protocol_tests, egress_tests, transport_stdio, transport_http, accounts_tests, personal_tests, chat_tests, toolsearch_tests, jobs_tests, shopping_tests,
+              browser_tests, browser_full_tests, jobs_boards_tests, jobs_company_tests, jobs_sources_tests, social_lists_tests, agent_ease_tests, browser_protocol_tests, egress_tests, solver_click_tests, transport_stdio, transport_http, accounts_tests, personal_tests, chat_tests, toolsearch_tests, jobs_tests, shopping_tests,
               ocr_tests, alerts_tests, genuine_tests, searchquality_tests)
     only = [a for a in sys.argv[1:] if not a.startswith("--")]  # e.g. `uv run test_stack.py media_tests`
     for group in [g for g in groups if not only or g.__name__ in only]:
