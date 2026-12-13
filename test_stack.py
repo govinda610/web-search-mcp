@@ -2335,6 +2335,54 @@ async def agent_ease_tests():
         fetch.CACHE = real_cache
     ok("agent ease: an empty '{}' answer a store sent in place of a page is not served from the cache", empty_hit is None, empty_hit)
 
+    real_routes, real_memo = fetch.ROUTES, dict(fetch._routes_memo)
+    fetch.ROUTES, fetch._routes_memo = Path(tempfile.mkdtemp()) / "routes.json", {}
+    try:
+        none_yet = fetch.route_for("www.hard.example")
+        fetch.remember_route("www.hard.example", "chrome_cdp")
+        learned = fetch.route_for("hard.example")
+        fetch.remember_route("hard.example", "curl_cffi")  # the first stage works again: forgotten
+        forgotten = fetch.route_for("hard.example")
+        persisted = fetch.ROUTES.exists()
+    finally:
+        fetch.ROUTES, fetch._routes_memo = real_routes, real_memo
+    ok("agent ease: the stage that worked for a host is remembered, with or without www, and forgotten when the first stage works again",
+       none_yet == "" and learned == "chrome_cdp" and forgotten == "" and persisted, (none_yet, learned, forgotten))
+    tiktok = "---\ntitle: TikTok\nurl: https://www.tiktok.com/@x\n---\nTikTok - Make Your Day"
+    medium = "---\ntitle: M\nurl: https://medium.com\n---\nWe and our vendors use technology that collects data about your use of Medium. " * 2
+    ok("agent ease: a rendered page that is only a title, or only a cookie banner, is thin; a real page and a small genuine one are not",
+       fetch.is_thin_render(tiktok, b"<script>" * 3000) and fetch.is_thin_render(medium, b"x" * 60_000)
+       and not fetch.is_thin_render("---\nurl: x\n---\n" + "A real article. " * 100, b"x" * 60_000)
+       and not fetch.is_thin_render("---\nurl: x\n---\nExample Domain. This domain is for use in examples.", b"<html>" * 100))
+
+    solves, real_solve, real_get = [], fetch.solver.solve, fetch.AsyncSession
+
+    class Always403:
+        """A session whose every request is a 403, like a site that rejects the replayed challenge cookie."""
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def stream(self, *a, **k):
+            return self
+
+        status_code, headers, primary_ip, quit_now = 403, {}, "93.184.216.34", None
+
+        async def aiter_content(self):
+            yield b"denied"
+
+    async def fake_solve(url, timeout=45):
+        solves.append(url)
+        return True
+    fetch.solver.solve, fetch.AsyncSession = fake_solve, Always403
+    try:
+        status = (await asyncio.wait_for(fetch._curl_cffi("https://hard.example/page", 5, None, None), 10))[0]
+    finally:
+        fetch.solver.solve, fetch.AsyncSession = real_solve, real_get
+    ok("agent ease: a site that rejects the replayed challenge cookie is solved once, not in a loop", status == 403 and len(solves) == 1, (status, len(solves)))
+
     real_budget, started = server.TOOL_BUDGET, {}
 
     async def slow():
