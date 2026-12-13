@@ -150,7 +150,7 @@ CASES = [
     live("twitch", "lck", [r"LCK", r"https://www\.twitch\.tv/lck"], "gql.twitch.tv"),
     # reviews, every kind
     review("product", "sony wh-1000xm5", "amazon.in"),
-    case("reviews", "chrome", expect={"names": [f.__name__ for f in server.reviews_mod.KINDS["place"]], "min": {},
+    case("reviews", "chrome", expect={"names": [f.__name__ for f in server.reviews_mod.KINDS["place"] if f.__name__ != "yelp" or os.environ.get("YELP_API_KEY")], "min": {},
                                       "any": 1, "strict": True}, name="reviews: place", slow=True, kind="place",
          query="Toit Bangalore", num_results=2),  # Google Maps in the agent Chrome: the slowest case
     review("film", "Dune Part Two", "www.imdb.com"),

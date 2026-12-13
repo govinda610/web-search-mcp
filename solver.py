@@ -114,9 +114,10 @@ _WIDGET = """(() => {  // the Turnstile checkbox, shadow roots included
 })()"""
 
 
-async def _click_if_asked(page) -> bool:
+async def _click_if_asked(page, attempt: int = 0) -> bool:
     """Click a challenge's own control (the Turnstile box, a verify button) if one is on screen. Only
-    called on a page already recognised as a challenge; never clicks ordinary form inputs."""
+    called on a page already recognised as a challenge; never clicks ordinary form inputs. A Turnstile frame is clicked
+    where its checkbox is (the left edge, moving the mouse there first); the second attempt clicks its middle."""
     for selector in ("iframe[src*='challenges.cloudflare.com']", "button#verify", "#challenge-stage input[type=checkbox]",
                      "input[type=checkbox][name*=captcha i]"):
         try:
@@ -125,7 +126,15 @@ async def _click_if_asked(page) -> bool:
             continue
         await asyncio.sleep(random.uniform(0.8, 1.6))
         try:
-            await el.click(timeout=2000)
+            box = await el.bounding_box() if "iframe" in selector else None
+            if box and attempt == 0:
+                x, y = box["x"] + min(32, box["width"] / 4) + random.uniform(-3, 3), box["y"] + box["height"] / 2 + random.uniform(-3, 3)
+                await page.mouse.move(max(1.0, x - random.uniform(60, 140)), max(1.0, y + random.uniform(-40, 40)), steps=8)
+                await page.mouse.move(x, y, steps=12)
+                await asyncio.sleep(random.uniform(0.15, 0.4))
+                await page.mouse.click(x, y)
+            else:
+                await el.click(timeout=2000)
             return True
         except Exception:  # noqa: BLE001 - detached mid-click: the page moved on
             return False
@@ -183,7 +192,7 @@ async def solve(url: str, timeout: float = SOLVE_TIMEOUT) -> tuple[dict, str] | 
                                 break
                             continue
                         quiet = 0
-                        if new == "challenge" and clicked < 2 and await _click_if_asked(page):
+                        if new == "challenge" and clicked < 2 and await _click_if_asked(page, clicked):
                             clicked += 1
                     else:
                         _failed[host] = time.time() + FAIL_TTL

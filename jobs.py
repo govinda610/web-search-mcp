@@ -21,6 +21,7 @@ from urllib.parse import quote
 import chrome
 import fetch
 import jobs_company
+import solver
 import jobs_india
 import jobs_remote
 import store
@@ -420,6 +421,23 @@ def _days_to_fromage(days: int) -> int:
     return next((d for d in (1, 3, 7, 14) if days <= d), 14)
 
 
+async def _render_rows(url: str, js: str, settle: float, scrolls: int = 0) -> str:
+    """The JSON rows `js` returns from a board's results page, read in the agent Chrome. No rows can mean a bot check in front
+    of the page (Indeed's Cloudflare "Verify you are human" box): it is passed once in the Chrome (solver.solve clicks it; the
+    clearance cookie stays in the Chrome profile), then the page is read again."""
+    async def read() -> str:
+        async with _chrome_lock:
+            _, _, text = await chrome.render(url, timeout=45, retry_hint="call jobs_search again", settle=settle,
+                                             scrolls=scrolls, js=js)
+        return text
+    text = await read()
+    if json.loads(text):
+        return text
+    if await solver.solve(url):
+        return await read()
+    return text
+
+
 async def linkedin_jobs(query: str, location: str = "", limit: int = 25, posted_within: int = 0, sort: str = "date",
                         page: int = 1) -> list:
     """LinkedIn Jobs search through the logged-in agent Chrome (read-only, paced). posted_within days uses
@@ -434,9 +452,7 @@ async def linkedin_jobs(query: str, location: str = "", limit: int = 25, posted_
     if page > 1:
         url += f"&start={(page - 1) * 25}"
     _spend_page("linkedin", "LINKEDIN_DAILY_PAGES", 120)
-    async with _chrome_lock:
-        _, _, text = await chrome.render(url, timeout=45, retry_hint="call jobs_search again",
-                                         settle=6, scrolls=2, js=_LINKEDIN_JS)
+    text = await _render_rows(url, _LINKEDIN_JS, settle=6, scrolls=2)
     window = f"within {posted_within} day{'s' if posted_within > 1 else ''}" if posted_within else ""
     return [_job("linkedin", r.get("title"), r.get("company"), r.get("location", ""),
                  r.get("url", ""), r.get("posted") or window, r.get("remote")) for r in json.loads(text)][:limit]
@@ -455,9 +471,7 @@ async def naukri_jobs(query: str, location: str = "", limit: int = 25, posted_wi
     params = [p for p in (f"jobAge={int(posted_within)}" if posted_within else "", "sort=f" if sort == "date" else "") if p]
     if params:
         url += "?" + "&".join(params)
-    async with _chrome_lock:
-        _, _, text = await chrome.render(url, timeout=45, retry_hint="call jobs_search again",
-                                         settle=5, scrolls=1, js=_NAUKRI_JS)
+    text = await _render_rows(url, _NAUKRI_JS, settle=5, scrolls=1)
     return [_job("naukri", r.get("title"), r.get("company"), r.get("location", ""), r.get("url", ""),
                  r.get("posted", "") or (f"within {posted_within} day{'s' if posted_within > 1 else ''}" if posted_within else ""),
                  salary=r.get("salary"), exp=r.get("exp"), skills=r.get("skills"))
@@ -480,9 +494,7 @@ async def indeed_jobs(query: str, location: str = "", limit: int = 25, posted_wi
         url += "&sort=date"
     if page > 1:
         url += f"&start={(page - 1) * 10}"
-    async with _chrome_lock:
-        _, _, text = await chrome.render(url, timeout=45, retry_hint="call jobs_search again", settle=4, scrolls=1,
-                                         js=_INDEED_JS)
+    text = await _render_rows(url, _INDEED_JS, settle=4, scrolls=1)
     out = []
     for r in json.loads(text):
         attrs = r.get("attrs") or []
