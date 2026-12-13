@@ -28,7 +28,8 @@ ANNAS_INFO = "https://annas-archive.info/"
 SEEDS = {
     # LibGen answers plain HTTP clients with an nginx stub on most of these: net.html_page falls back to the browser.
     "libgen": ["https://libgen.gl", "https://libgen.li", "https://libgen.bz", "https://libgen.vg", "https://libgen.la"],
-    "1337x": ["https://1337xx.to", "https://1337x.to", "https://1337x.torrentbay.to", "https://1337x.st", "https://x1337x.ws"],
+    # torrentbay answers plain HTTP (through an exit when this network blocks it); the .to domains sit behind Cloudflare checks
+    "1337x": ["https://1337x.torrentbay.to", "https://1337xx.to", "https://1337x.to", "https://1337x.st", "https://x1337x.ws"],
 }
 
 
