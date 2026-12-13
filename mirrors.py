@@ -24,6 +24,14 @@ SLUM_PAGES = ("https://open-slum.org/", "https://open-slum.pages.dev/")
 ANNAS_INFO = "https://annas-archive.info/"
 
 
+# Seed domains, newest-known first. A domain that works moves to the front of the saved list; dead ones sink.
+SEEDS = {
+    # LibGen answers plain HTTP clients with an nginx stub on most of these: net.html_page falls back to the browser.
+    "libgen": ["https://libgen.gl", "https://libgen.li", "https://libgen.bz", "https://libgen.vg", "https://libgen.la"],
+    "1337x": ["https://1337xx.to", "https://1337x.to", "https://1337x.torrentbay.to", "https://1337x.st", "https://x1337x.ws"],
+}
+
+
 class MirrorError(Exception):
     pass
 

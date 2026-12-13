@@ -15,7 +15,7 @@ from curl_cffi import AsyncSession
 import fetch
 import mirrors
 from media_sources import ANNAS_DOMAINS, ZLIB_SEEDS
-from net import MAX_DOWNLOAD_BYTES, Download, http
+from net import MAX_DOWNLOAD_BYTES, Download, html_page, http
 
 """Z-Library download, in the agent Chrome (DiamWall blocks plain clients).
 
@@ -112,15 +112,60 @@ async def book_download(md5: str, save_dir: str) -> str:
         part.unlink(missing_ok=True)  # our own partial file, left only if something failed
 
 
+async def _browser_file(page_url: str, file_url: str, save_to: Path, want_md5: str = ""):
+    """A file a site only hands to a real browser: open its page (so the site's cookies and checks apply), start the
+    download from there and take what the browser receives. The stealth browser first (some sites show the agent Chrome
+    a stub but not it), then the agent Chrome."""
+    import chrome
+
+    name, errors = "", []
+    try:
+        name = await fetch.camoufox_download(page_url, file_url, save_to)
+    except Exception as e:  # noqa: BLE001 - the agent Chrome may still get it
+        errors.append(f"stealth browser: {type(e).__name__}: {e}"[:200])
+    if not name:
+        try:
+            async with chrome.browser() as b:
+                page = await chrome.open_tab(b)
+                try:
+                    await chrome.goto(page, page_url, timeout=40)
+                    async with page.expect_download(timeout=300_000) as info:
+                        await page.evaluate("u => { location.href = u; }", file_url)
+                    dl = await info.value
+                    save_to.unlink(missing_ok=True)
+                    await dl.save_as(str(save_to))
+                    name = dl.suggested_filename
+                finally:
+                    await page.close()
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"agent Chrome: {type(e).__name__}: {e}"[:200])
+            raise RuntimeError("; ".join(errors)) from e
+    digest, size = hashlib.md5(), 0  # noqa: S324 - the file's id, not a security hash
+    with save_to.open("rb") as f:
+        while chunk := f.read(1 << 20):
+            digest.update(chunk)
+            size += len(chunk)
+    if want_md5 and digest.hexdigest() != want_md5.lower():
+        raise RuntimeError(f"the file's md5 is {digest.hexdigest()}, not {want_md5}")
+    if size > MAX_DOWNLOAD_BYTES:
+        raise RuntimeError(f"{size:,} bytes exceeds the {MAX_DOWNLOAD_BYTES:,} byte cap")
+    return Download(200, {"content-disposition": f'attachment; filename="{name}"', "content-type": ""}, save_to, size, digest.hexdigest())
+
+
 async def _libgen_file(md5: str, save_to: Path):
     async def attempt(base):
-        page = await http(f"{base}/ads.php?md5={md5}")
+        ads = f"{base}/ads.php?md5={md5}"
+        page = await html_page(ads, "get.php?md5=")
         link = re.search(r'href="(get\.php\?md5=[0-9a-f]{32}&(?:amp;)?key=\w+)"', page.text)
         if not link:
             raise RuntimeError("no download link on the page")
-        return await http(f"{base}/{htmllib.unescape(link.group(1))}", timeout=300, save_to=save_to)
-    return await mirrors.call("libgen", ["https://libgen.li", "https://libgen.bz", "https://libgen.vg"],
-                              {"slum": "libgen"}, attempt)
+        file_url = f"{base}/{htmllib.unescape(link.group(1))}"
+        if page.via == "http":  # the site talks to plain clients: stream it straight to disk
+            got = await http(file_url, timeout=300, save_to=save_to)
+            if isinstance(got, Download) and got.size:
+                return got
+        return await _browser_file(ads, file_url, save_to, md5)  # a stub or a wall for scripts: the real browser gets it
+    return await mirrors.call("libgen", mirrors.SEEDS["libgen"], {"slum": "libgen"}, attempt)
 
 
 _ANNAS_URL = re.compile(r"https?://[^\s\"'<>]+")

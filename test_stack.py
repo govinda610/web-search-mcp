@@ -431,7 +431,7 @@ async def fetch_tests():
     r = await server.fetch_page("https://x.com/karpathy/status/1886192184808149383")
     ok("fetch: routes X posts", r.startswith("(via social)") and "vibe coding" in r, r[:60])
     r = await server.fetch_page("https://www.limetorrents.fun/search/all/dune/", 300)
-    ok("fetch: ISP-blocked site via Tor", "+tor)" in r or "(via cache)" in r, r[:60])
+    ok("fetch: ISP-blocked site via an exit (your own, else Tor)", "+tor)" in r or "+exit)" in r or "(via cache)" in r, r[:60])
     r = await server.fetch_page("https://youtu.be/dQw4w9WgXcQ")
     ok("fetch: routes youtube", "(video dQw4w9WgXcQ" in r, r[:50])
     r = await server.fetch_page("https://www.reddit.com/r/commandline/comments/1woks8t/")
@@ -2400,6 +2400,217 @@ async def agent_ease_tests():
        waited is None and started.get("done") is True and fast == ("cache", "t"), (waited, started, fast))
 
 
+async def browser_protocol_tests():
+    """Offline: which protocol calls are allowed, rewrite rules, and the Fetch handler against a fake CDP session."""
+    import base64 as b64
+
+    import browser_protocol as bp
+
+    allowed = ["DOM.getDocument", "Emulation.setCPUThrottlingRate", "Network.emulateNetworkConditions", "Page.captureScreenshot",
+               "Accessibility.getFullAXTree", "Input.dispatchKeyEvent", "CSS.getComputedStyleForNode", "Performance.getMetrics"]
+    refused = ["Browser.close", "Target.closeTarget", "Network.getCookies", "Network.getAllCookies", "Storage.getCookies", "Page.navigate",
+               "Fetch.enable", "Runtime.evaluate", "Page.addScriptToEvaluateOnNewDocument", "Security.setIgnoreCertificateErrors",
+               "Network.setCookie", "Network.enable", "IO.read"]
+
+    def verdict(m):
+        try:
+            bp.check_method(m)
+            return True
+        except ValueError:
+            return False
+    ok("protocol: ordinary DevTools methods are allowed", all(verdict(m) for m in allowed), [m for m in allowed if not verdict(m)])
+    ok("protocol: cookie access, browser/tab control, navigation, Fetch, evaluate and security settings are refused",
+       not any(verdict(m) for m in refused), [m for m in refused if verdict(m)])
+    try:
+        bp.check_method("Fetch.enable")
+        owner = ""
+    except ValueError as e:
+        owner = str(e)
+    ok("protocol: a refusal says which action does that job", "rewrite" in owner, owner)
+    ok("protocol: a name that isn't Domain.method is explained", not verdict("closeEverything") and not verdict("dom.getDocument"))
+    ok("protocol: params parse from JSON, and a bad one says what is expected",
+       bp.parse_params("") == {} and bp.parse_params('{"a": 1}') == {"a": 1})
+    for bad in ("[1]", "{oops"):
+        try:
+            bp.parse_params(bad)
+            msg = ""
+        except ValueError as e:
+            msg = str(e)
+        ok(f"protocol: bad params {bad!r} are rejected", "JSON object" in msg, msg)
+    ok("protocol: long results are cut with how much was left out", "more characters" in bp.compact({"x": "y" * 9000}) and len(bp.compact({"a": 1})) < 20)
+
+    rules = bp.parse_rules('[{"match": "*/api/items*", "find": "sold out", "replace": "in stock"}, {"match": "*ads*", "block": true}]')
+    ok("protocol: rules parse (one object or a list) and describe themselves", len(rules) == 2 and "in stock" in rules[0].describe() and "block" in rules[1].describe())
+    for bad in ('{"find": "x"}', '{"match": "*"}', '{"match": "*", "frobnicate": 1}', '{"match": "*", "find": "(", "regex": true}', "[]"):
+        try:
+            bp.parse_rules(bad)
+            fine = True
+        except ValueError:
+            fine = False
+        ok(f"protocol: a bad rule set is refused before it can touch a page: {bad[:40]}", not fine)
+    ok("protocol: URL patterns use * as a wildcard", rules[0].matches("https://shop.example/api/items?id=3") and not rules[0].matches("https://shop.example/other"))
+    ok("protocol: find/replace changes text, leaves binary and unchanged bodies alone (None)",
+       bp.changed_body(rules[0], b'{"s": "sold out"}') == b'{"s": "in stock"}' and bp.changed_body(rules[0], b"nothing here") is None
+       and bp.changed_body(rules[0], b"\xff\xfe\x00") is None)
+    rx = bp.Rule({"match": "*", "find": r"\d+ left", "replace": "plenty", "regex": True})
+    ok("protocol: regex rules", bp.changed_body(rx, b"only 3 left!") == b"only plenty!")
+
+    class FakeCDP:
+        def __init__(self, bodies):
+            self.calls, self.bodies, self.listeners = [], bodies, {}
+
+        def on(self, event, fn):
+            self.listeners[event] = fn
+
+        def remove_listener(self, event, fn):
+            self.listeners.pop(event, None)
+
+        async def send(self, method, params=None):
+            self.calls.append((method, params or {}))
+            if method == "Fetch.getResponseBody":
+                body = self.bodies[params["requestId"]]
+                if isinstance(body, Exception):
+                    raise body
+                return {"body": b64.b64encode(body).decode(), "base64Encoded": True}
+            return {}
+
+    def paused(rid, url, status=200, headers=None):
+        return {"requestId": rid, "request": {"url": url}, "responseStatusCode": status,
+                "responseHeaders": headers or [{"name": "Content-Type", "value": "application/json"}, {"name": "Content-Length", "value": "99"},
+                                               {"name": "Content-Encoding", "value": "gzip"}]}
+    cdp = FakeCDP({"r1": b'{"s": "sold out"}', "r3": RuntimeError("body gone")})
+    rewriter = bp.Rewriter(cdp, bp.parse_rules('[{"match": "*/api/items*", "find": "sold out", "replace": "in stock"},'
+                                                '{"match": "*ads*", "block": true}, {"match": "*/mock", "status": 201, "body": "hello", "content_type": "text/plain"}]'))
+    await rewriter.attach()
+    enable = next(p for m, p in cdp.calls if m == "Fetch.enable")
+    ok("protocol: only the requests the rules name are paused, at the response stage",
+       [x["urlPattern"] for x in enable["patterns"]] == ["*/api/items*", "*ads*", "*/mock"] and all(x["requestStage"] == "Response" for x in enable["patterns"]), enable)
+    for event in (paused("r1", "https://shop.example/api/items?1"), paused("r2", "https://shop.example/ads/x"), paused("r4", "https://shop.example/mock"),
+                  paused("r5", "https://shop.example/api/items?2", status=302), paused("r3", "https://shop.example/api/items?3")):
+        cdp.listeners["Fetch.requestPaused"](event)
+    await asyncio.sleep(0.1)
+    by_id = {}
+    for m, p in cdp.calls:
+        if "requestId" in p:
+            by_id.setdefault(p["requestId"], []).append((m, p))
+    r1 = next(p for m, p in by_id["r1"] if m == "Fetch.fulfillRequest")
+    ok("protocol: a matching response is fulfilled with the replaced body and without the stale length/encoding headers",
+       b64.b64decode(r1["body"]) == b'{"s": "in stock"}' and r1["responseCode"] == 200
+       and [h["name"] for h in r1["responseHeaders"]] == ["Content-Type"], r1)
+    ok("protocol: a block rule fails the request", by_id["r2"][0][0] == "Fetch.failRequest" and by_id["r2"][0][1]["errorReason"] == "BlockedByClient")
+    r4 = next(p for m, p in by_id["r4"] if m == "Fetch.fulfillRequest")
+    ok("protocol: a body/status rule serves its own response", r4["responseCode"] == 201 and b64.b64decode(r4["body"]) == b"hello"
+       and {"name": "Content-Type", "value": "text/plain"} in r4["responseHeaders"], r4)
+    ok("protocol: a redirect goes through untouched", by_id["r5"][0][0] == "Fetch.continueResponse")
+    ok("protocol: when reading the body fails, the original response is let through (the page never hangs)",
+       by_id["r3"][-1][0] == "Fetch.continueResponse", by_id["r3"])
+    ok("protocol: hits are counted per rule", rewriter.rules[0].hits == 1 and rewriter.rules[1].hits == 1 and "1 applied" in rewriter.summary())
+    await rewriter.detach()
+    ok("protocol: detach turns Fetch off and removes the listener", cdp.calls[-1][0] == "Fetch.disable" and "Fetch.requestPaused" not in cdp.listeners)
+
+
+async def egress_tests():
+    """Offline: exits and route memory, html_page's routes, LibGen's current markup, and the upload-from-link guards."""
+    import egress
+    import net
+
+    real_env = os.environ.get("EGRESS_PROXY")
+    try:
+        os.environ.pop("EGRESS_PROXY", None)
+        none_cfg = (egress.configured(), egress.exits())
+        os.environ["EGRESS_PROXY"] = "socks5h://127.0.0.1:1081, socks5h://127.0.0.1:1082"
+        cfg = (egress.configured(), egress.exits())
+    finally:
+        if real_env is None:
+            os.environ.pop("EGRESS_PROXY", None)
+        else:
+            os.environ["EGRESS_PROXY"] = real_env
+    ok("egress: with no EGRESS_PROXY the only exit is Tor; own exits come first, then Tor",
+       none_cfg == ([], [egress.TOR]) and cfg[0] == ["socks5h://127.0.0.1:1081", "socks5h://127.0.0.1:1082"] and cfg[1][-1] == egress.TOR and len(cfg[1]) == 3, (none_cfg, cfg))
+    egress.learn("www.blocked.example", "socks5h://127.0.0.1:1081")
+    ok("egress: a host that needed an exit goes straight to it next time (with or without www); labels say exit or tor",
+       egress.learned("blocked.example") == "socks5h://127.0.0.1:1081" and egress.learned("other.example") == ""
+       and egress.label(egress.TOR) == "tor" and egress.label("socks5h://127.0.0.1:1081") == "exit")
+    egress._learned.pop("blocked.example", None)
+
+    # html_page: plain HTTP when it shows the marker; the stub (LibGen's nginx page) falls through to the browser stage
+    class R:
+        def __init__(self, text):
+            self.text = text
+    calls = []
+    real_http, real_escalate = net.http, net.fetch._escalate
+
+    async def stub_http(url, **kw):
+        calls.append("http")
+        return R("<html>Welcome to nginx!</html>")
+
+    async def real_page_http(url, **kw):
+        calls.append("http")
+        return R('<table id="tablelibgen"></table>')
+
+    async def browser_stage(url, timeout, proxy, interactive, on_stage, deadline, stages=None):
+        calls.append(f"browser:{stages[0][0]}:{proxy}")
+        return fetch.Page("camoufox", "text/html", b'<table id="tablelibgen">real</table>', "x")
+    net.fetch._escalate = browser_stage
+    try:
+        net.http = real_page_http
+        first = await net.html_page("https://lib.example/index.php?req=x", 'id="tablelibgen"')
+        calls_plain = list(calls)
+        calls.clear()
+        net.http = stub_http
+        second = await net.html_page("https://lib.example/index.php?req=x", 'id="tablelibgen"')
+    finally:
+        net.http, net.fetch._escalate = real_http, real_escalate
+    ok("egress: html_page returns plain HTTP when it has the page, and the stealth browser when HTTP only got a stub",
+       first.via == "http" and calls_plain == ["http"] and second.via == "browser" and calls == ["http", "browser:camoufox:None"], (first.via, calls_plain, second.via, calls))
+
+    async def nothing(url, timeout, proxy, interactive, on_stage, deadline, stages=None):
+        raise fetch.FetchError("blocked")
+    net.http, net.fetch._escalate = stub_http, nothing
+    real_cdp = os.environ.pop("CHROME_CDP_URL", None)
+    try:
+        await net.html_page("https://lib.example/x", "MARK", budget=5)
+        msg = ""
+    except RuntimeError as e:
+        msg = str(e)
+    finally:
+        net.http, net.fetch._escalate = real_http, real_escalate
+        if real_cdp:
+            os.environ["CHROME_CDP_URL"] = real_cdp
+    ok("egress: when no route shows the page, the error lists what each route said", "http:" in msg and "browser" in msg, msg)
+
+    import media_sources as ms
+    row = ('<table id="tablelibgen"><tbody><tr><td><b>Series X</b><br><a data-toggle="tooltip" title="" href="edition.php?id=7" data-original-title="Add">'
+           'The Real Title <i>1</i></a><br><a href="edition.php?id=7" data-original-title="x"><i><font color="green"> 9781234567890</font></i></a>'
+           '<nobr><span class="badge badge-primary"><a title="Book">b</a></span></nobr></td><td>An Author</td><td>A Publisher</td><td><nobr>2020</nobr></td>'
+           '<td>English</td><td>300 / 300</td><td><nobr><a href="/file.php?id=9">5 MB</a></nobr></td><td>pdf</td>'
+           '<td><a href="/ads.php?md5=0644b25822aff6b1def036019c467f52">1</a></td></tr></tbody></table>')
+    page = '<table class="options"><tbody><tr><td>Show covers</td></tr></tbody></table>' + row
+
+    async def libgen_page(url, marker, timeout=12, budget=90):
+        return net.Html(page, "http")
+    real_html = ms.html_page
+    ms.html_page = libgen_page
+    try:
+        rows = await ms.libgen("x", 5)
+    finally:
+        ms.html_page = real_html
+    ok("egress: a LibGen result row is read from the current markup (attributes after href, other tables before the results)",
+       len(rows) == 1 and rows[0]["title"] == "The Real Title" and rows[0]["md5"] == "0644b25822aff6b1def036019c467f52" and rows[0]["size"] == "5 MB"
+       and rows[0]["year"] == "2020", rows)
+    ok("egress: mirror seeds list LibGen's working domains first and 1337x's mirrors",
+       mirrors.SEEDS["libgen"][0] == "https://libgen.gl" and "https://libgen.li" in mirrors.SEEDS["libgen"] and len(mirrors.SEEDS["1337x"]) >= 4)
+
+    import browser_actions as ba
+    for bad, why in (("http://example.com/cv.pdf", "https"), ("https://127.0.0.1/cv.pdf", "")):
+        try:
+            await ba._fetched_upload(bad)
+            err = ""
+        except Exception as e:  # noqa: BLE001 - the message is what is checked
+            err = str(e)
+        ok(f"egress: an upload link must be https and public: {bad}", bool(err) and why in err, err)
+
+
 async def shopping_tests():
     import shopping
 
@@ -3510,7 +3721,7 @@ async def main():
     _reset()
     groups = (unit_tests, telegram_files_tests, agent_tests, search_tests, paper_tests, fetch_tests, reddit_tests, social_tests, download_tests, discover_tests,
               llm_tests, research_tests, degradation_tests, media_tests, media_quality_tests, data_tests, usage_test,
-              browser_tests, browser_full_tests, jobs_boards_tests, jobs_company_tests, jobs_sources_tests, social_lists_tests, agent_ease_tests, transport_stdio, transport_http, accounts_tests, personal_tests, chat_tests, toolsearch_tests, jobs_tests, shopping_tests,
+              browser_tests, browser_full_tests, jobs_boards_tests, jobs_company_tests, jobs_sources_tests, social_lists_tests, agent_ease_tests, browser_protocol_tests, egress_tests, transport_stdio, transport_http, accounts_tests, personal_tests, chat_tests, toolsearch_tests, jobs_tests, shopping_tests,
               ocr_tests, alerts_tests, genuine_tests, searchquality_tests)
     only = [a for a in sys.argv[1:] if not a.startswith("--")]  # e.g. `uv run test_stack.py media_tests`
     for group in [g for g in groups if not only or g.__name__ in only]:

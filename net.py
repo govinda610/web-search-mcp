@@ -11,12 +11,12 @@ from urllib.parse import urljoin, urlparse
 
 from curl_cffi import AsyncSession
 
+import egress
 import fetch
 import solver
 
 MAX_DOWNLOAD_BYTES = 1024**3  # 1 GB; book/comic/paper files are never legitimately larger
-TOR = os.environ.get("TOR_PROXY", "socks5h://127.0.0.1:9050")
-_via_tor: set[str] = set()
+TOR = egress.TOR
 _last_hit: dict[str, float] = {}
 _host_locks: dict[str, asyncio.Lock] = {}
 
@@ -62,7 +62,7 @@ async def http(url: str, json_body: dict | None = None, timeout: int = 12, form:
     Chrome and retried. save_to streams the body into that file and returns a Download instead of a response."""
     host = urlparse(url).hostname or ""
     await _polite(host)
-    routes = [TOR] if host in _via_tor else [None, TOR]
+    routes = [egress.learned(host)] if egress.learned(host) else [None, *egress.exits()]
     error = None
     for proxy in routes:
         try:
@@ -76,7 +76,7 @@ async def http(url: str, json_body: dict | None = None, timeout: int = 12, form:
             error = e  # connection cut before any HTTP: try the next route
             continue
         if proxy:
-            _via_tor.add(host)
+            egress.learn(host, proxy)
         body = getattr(r, "content", b"")  # a streamed Download keeps its body on disk
         # A bot wall is a web page. A JSON API's 401/403/429 is its answer (a quota, a bad key): solving that in
         # the browser only opens a tab for nothing.
@@ -88,7 +88,7 @@ async def http(url: str, json_body: dict | None = None, timeout: int = 12, form:
         if r.status_code >= 400:
             raise RuntimeError(f"HTTP {r.status_code}")
         return r
-    raise RuntimeError(f"unreachable directly and via Tor: {error}"[:200])
+    raise RuntimeError(f"unreachable directly and via {'/'.join(egress.label(p) for p in routes if p) or 'any exit'}: {error}"[:200])
 
 
 async def _request(url, json_body, form, cookies, headers, impersonate, proxy, timeout, save_to, trusted):
@@ -126,6 +126,57 @@ async def _hops(s, url, method, json_body, form, cookies, headers, impersonate, 
             continue
         return r
     raise fetch.FetchError(f"too many redirects (>{fetch.MAX_REDIRECTS})")
+
+
+class Html:
+    """A page's text, from whichever route got it (`via`): the shape callers of http() use (.text)."""
+
+    def __init__(self, text: str, via: str):
+        self.text, self.via = text, via
+
+
+async def html_page(url: str, marker: str, timeout: int = 12, budget: int = 90) -> Html:
+    """The page at `url` that contains `marker` (a string only the real page has). Plain HTTP first; a site that answers
+    scripted clients with a stub or a wall (LibGen's "Welcome to nginx!", a Cloudflare check) is read by the stealth
+    browser (directly, then through each exit: egress.py), then the agent Chrome. Gives up after `budget` seconds and
+    raises with every route's reason."""
+    errors: list[str] = []
+
+    async def routes() -> Html:
+        try:
+            r = await http(url, timeout=timeout)
+            if marker in r.text:
+                return Html(r.text, "http")
+            errors.append("http: not the results page (a stub or a wall)")
+        except Exception as e:  # noqa: BLE001 - the next route may still get it
+            errors.append(f"http: {e}"[:120])
+        host = urlparse(url).hostname or ""
+        learned = egress.learned(host)
+        for proxy in ([learned] if learned else [None, *egress.exits()]):
+            try:
+                page = await fetch._escalate(url, 25, proxy, False, None, time.monotonic() + 60,
+                                             stages=[("camoufox", fetch._camoufox)])
+            except Exception as e:  # noqa: BLE001
+                errors.append(f"browser{'+' + egress.label(proxy) if proxy else ''}: {e}"[:120])
+                continue
+            text = page.body.decode("utf-8", "ignore")
+            if marker in text:
+                return Html(text, "browser" + (f"+{egress.label(proxy)}" if proxy else ""))
+            errors.append("browser: not the results page")
+        if os.environ.get("CHROME_CDP_URL"):
+            try:
+                page = await fetch.fetch(url, 25, interactive=False, deadline=60, method="chrome")
+                text = page.body.decode("utf-8", "ignore")
+                if marker in text:
+                    return Html(text, "chrome")
+                errors.append("chrome: not the results page")
+            except Exception as e:  # noqa: BLE001
+                errors.append(f"chrome: {e}"[:120])
+        raise RuntimeError("; ".join(errors)[:300])
+    try:
+        return await asyncio.wait_for(routes(), budget)
+    except TimeoutError as e:
+        raise RuntimeError(f"no route showed the page within {budget}s: " + "; ".join(errors)[:240]) from e
 
 
 async def browser_text(url: str, settle: float = 4.0, timeout: int = 40, render_js: str = "") -> str:
