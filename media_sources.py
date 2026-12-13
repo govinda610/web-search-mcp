@@ -469,7 +469,7 @@ X1337_DETAILS = 6  # fetch the magnet from at most this many top-seeded rows
 async def _x1337_detail(base: str, path: str) -> str | None:
     """The listing page carries no magnet, only a link to the torrent's own page."""
     try:
-        page = await html_page(f"{base}{path}", "magnet:?xt=urn:btih:")
+        page = await asyncio.wait_for(http(f"{base}{path}", timeout=15), 40)  # plain HTTP (or an exit): no slow browser per row
     except Exception:  # noqa: BLE001 - best-effort; that one row just won't have a magnet
         return None
     m = re.search(r'magnet:\?xt=urn:btih:[^"\'<>\s]+', page.text)

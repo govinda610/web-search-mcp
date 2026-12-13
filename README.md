@@ -508,6 +508,46 @@ own text is never typed into a password field, and a click whose target is cover
 instead of hitting the banner (`force=true` clicks by script). Every action is logged to
 `state/browser-actions.jsonl` (secret values never). Navigation is SSRF-checked and paced per host. Drop the tools with `MCP_TOOLS` if not wanted.
 
+### Getting past network blocks (a free exit) and mirrors
+Some sites are cut at the network level (an ISP blocklist: the connection never opens, or a filtering proxy swaps the
+certificate). A browser on the same network can't help; a second route out does. `egress.py` tries, for a host that can't be
+reached directly: **your own exit** (`EGRESS_PROXY=socks5h://127.0.0.1:1081`), then Tor. A host that needed an exit goes straight
+to it next time, and the `via` line says `+exit` or `+tor`.
+
+The exit is an SSH tunnel to a VPS you already have (an Oracle free-tier instance works): free, and the same on every OS
+because they all ship `ssh`. `deploy/egress/exit-server.sh` (on the VPS, as root) creates a user that can do nothing but open
+web connections: its key allows port forwarding only (no shell, no commands), and a firewall chain rejects everything else that
+user tries (the VPS's own services, SearXNG, Chrome's debug port, private and cloud-metadata addresses, every port but 80 and
+443). `deploy/egress/install.sh <vps-host> [ssh-port]` (macOS/Linux) or `install.ps1 -VpsHost <host>` (Windows) generates a key,
+prints the line to give the VPS, and installs the tunnel as a login service. Then add `EGRESS_PROXY` to `.env` and restart.
+A second VPS can be a second exit: comma-separate them.
+
+Mirrors: `mirrors.py` keeps seed domains per site and refreshes them from Prowlarr's indexer definitions and the SLUM uptime
+monitor. LibGen answers plain HTTP clients with an nginx stub, so `net.html_page` reads it with the stealth browser, and files
+are saved through the browser too (`media_dl._browser_file`). `CONSENT_DISMISS=0` stops page reads from pressing a cookie
+banner's "reject / necessary only" button.
+
+### Browser: JavaScript, DevTools, forms and uploads
+`browser` gives an agent a real Chrome. Beyond open / state / click / type / scroll / `form` (several fields at once) /
+`upload` / `login` (a saved password, filled server-side) / `handoff` (the user does a captcha):
+- `eval code=...` runs JavaScript in the page or on an element (`this`). `network` / `request` show the page's API calls.
+- `cdp value=Domain.method code='{"param": 1}'` is a raw DevTools Protocol call (DOM, CSS, Emulation, Accessibility...).
+  Refused: cookie reads/writes, closing tabs or the browser, navigation (use `open`, which checks the address), Fetch,
+  Runtime.evaluate, security settings.
+- `inject code='script'` runs before the page's own scripts in every new document of the tab (patch an API, stub a check);
+  `code=off` removes it. There is no `<html>` yet at that moment: use `DOMContentLoaded` for DOM work.
+- `rewrite code='{"match": "*/api/items*", "find": "sold out", "replace": "in stock"}'` changes what the page receives
+  (also `status`, `body`, `headers`, `block`, `regex`; a list of rules; `off`). Only matching requests are paused; if anything goes
+  wrong the original response goes through.
+- `eval`, `cdp`, `inject` and `rewrite` share one switch, `BROWSER_EVAL`: `ask` (default: the user sees each call and approves
+  it), `allow`, `off`. They are as powerful as each other (a script can click anything), so `allow` means you trust the page.
+- `upload ref path`: the path is a file in your home folder, or an `https://` link to one (for a server that can't see your
+  disk: a resume in cloud storage; public addresses only, 25 MB, kept an hour). If `ref` is an "Attach" / "Upload resume"
+  button, the hidden file input next to it is found.
+- Applying: open the posting (`jobs_search(url, follow=true)` finds the company's own), `form` the fields, `upload` the
+  resume, `login` where an account is needed (Workday wants one per employer), then the submit click asks the user. Tested on a
+  real Greenhouse application (fields filled, file attached, not submitted) and on test endpoints (submitted).
+
 ### Making it easy for agents
 Measured on real agent sessions (~1,700 calls): 88% were `web_search` or `fetch_page`; `prices`, `reviews`, `jobs_search` and
 `live_data` were almost never called, and a third of the failures were client timeouts. So the tools every agent does call do more:

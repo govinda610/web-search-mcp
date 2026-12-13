@@ -106,7 +106,8 @@ BROWSER_SLOT_WAIT = 30  # seconds to wait for a free browser slot when no overal
 
 def is_unreachable(e: Exception) -> bool:
     code = getattr(e, "code", None)
-    return code in UNREACHABLE_CODES or (code == 28 and "Connection timed out" in str(e))
+    # 28 with nothing received at all is a blackholed connection (an ISP drops the packets), the same as a refusal
+    return code in UNREACHABLE_CODES or (code == 28 and ("Connection timed out" in str(e) or "with 0 bytes received" in str(e)))
 
 
 class FetchError(Exception):
@@ -585,8 +586,11 @@ async def fetch(url: str, timeout: int = 15, interactive: bool = True, on_stage=
 
 async def _live_fetch(url: str, timeout: int, interactive: bool, on_stage, end: float, host: str) -> Page:
     if known := egress.learned(host):
-        page = await _escalate(url, timeout, known, interactive, on_stage, end)
-        return page._replace(via=f"{page.via}+{egress.label(known)}")
+        try:
+            page = await _escalate(url, timeout, known, interactive, on_stage, end)
+            return page._replace(via=f"{page.via}+{egress.label(known)}")
+        except FetchError:
+            egress.forget(host)  # that exit no longer gets this host: start over from direct
     try:
         return await _escalate(url, timeout, None, interactive, on_stage, end)
     except FetchError as direct:

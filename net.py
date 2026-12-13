@@ -62,7 +62,7 @@ async def http(url: str, json_body: dict | None = None, timeout: int = 12, form:
     Chrome and retried. save_to streams the body into that file and returns a Download instead of a response."""
     host = urlparse(url).hostname or ""
     await _polite(host)
-    routes = [egress.learned(host)] if egress.learned(host) else [None, *egress.exits()]
+    routes = egress.order(host)
     error = None
     for proxy in routes:
         try:

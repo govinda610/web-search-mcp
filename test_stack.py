@@ -2527,11 +2527,31 @@ async def egress_tests():
             os.environ["EGRESS_PROXY"] = real_env
     ok("egress: with no EGRESS_PROXY the only exit is Tor; own exits come first, then Tor",
        none_cfg == ([], [egress.TOR]) and cfg[0] == ["socks5h://127.0.0.1:1081", "socks5h://127.0.0.1:1082"] and cfg[1][-1] == egress.TOR and len(cfg[1]) == 3, (none_cfg, cfg))
-    egress.learn("www.blocked.example", "socks5h://127.0.0.1:1081")
-    ok("egress: a host that needed an exit goes straight to it next time (with or without www); labels say exit or tor",
-       egress.learned("blocked.example") == "socks5h://127.0.0.1:1081" and egress.learned("other.example") == ""
-       and egress.label(egress.TOR) == "tor" and egress.label("socks5h://127.0.0.1:1081") == "exit")
-    egress._learned.pop("blocked.example", None)
+    real_routes, real_learned, real_loaded = egress.ROUTES, dict(egress._learned), egress._loaded
+    egress.ROUTES, egress._learned, egress._loaded = Path(tempfile.mkdtemp()) / "egress.json", {}, True
+    os.environ["EGRESS_PROXY"] = "socks5h://127.0.0.1:1081"
+    try:
+        egress.learn("www.blocked.example", "socks5h://127.0.0.1:1081")
+        first = egress.order("blocked.example")
+        known = egress.learned("blocked.example")
+        saved = egress.ROUTES.exists()
+        egress._learned["blocked.example"]["at"] -= egress.ROUTE_TTL + 1
+        expired = egress.learned("blocked.example")
+        egress.learn("blocked.example", "socks5h://127.0.0.1:9999")  # an exit that is no longer configured
+        gone = egress.learned("blocked.example")
+        egress.forget("blocked.example")
+        forgotten = egress.order("blocked.example")
+    finally:
+        egress.ROUTES, egress._learned, egress._loaded = real_routes, real_learned, real_loaded
+        if real_env is None:
+            os.environ.pop("EGRESS_PROXY", None)
+        else:
+            os.environ["EGRESS_PROXY"] = real_env
+    ok("egress: a host that needed an exit tries it first next time (kept on disk, with or without www), then direct, then the rest",
+       known == "socks5h://127.0.0.1:1081" and first[:2] == ["socks5h://127.0.0.1:1081", None] and saved and egress.learned("other.example") == "", first)
+    ok("egress: a remembered exit expires, is dropped when it is no longer configured, and can be forgotten after it fails",
+       expired == "" and gone == "" and forgotten[0] is None, (expired, gone, forgotten))
+    ok("egress: labels say exit or tor", egress.label(egress.TOR) == "tor" and egress.label("socks5h://127.0.0.1:1081") == "exit")
 
     # html_page: plain HTTP when it shows the marker; the stub (LibGen's nginx page) falls through to the browser stage
     class R:
