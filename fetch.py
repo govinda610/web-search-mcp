@@ -61,6 +61,37 @@ CHALLENGE_MARKERS = (
 RETRYABLE = (401, 403, 429, 503)  # statuses a stealthier fetcher may get past
 BROWSER_SLOTS = asyncio.Semaphore(2)  # each Camoufox instance is a full browser
 TOR = os.environ.get("TOR_PROXY", "socks5h://127.0.0.1:9050")
+ROUTES = STATE / "fetch-routes.json"  # host -> the stage that last got its pages, so a known-hard host skips the slow stages
+ROUTE_TTL = 7 * 86400
+_routes_memo: dict = {}
+
+
+def _routes() -> dict:
+    global _routes_memo
+    if not _routes_memo:
+        _routes_memo = store.load_json(ROUTES) or {"_": 0}
+    return _routes_memo
+
+
+def route_for(host: str) -> str:
+    """The stage learned for this host ("camoufox", "chrome_cdp"...), or "" (curl_cffi is never remembered: it is the start)."""
+    hit = _routes().get(host.removeprefix("www."))
+    return hit["stage"] if isinstance(hit, dict) and time.time() - hit["at"] < ROUTE_TTL else ""
+
+
+def remember_route(host: str, stage: str) -> None:
+    """Record which stage worked for host, after earlier stages failed. A host whose first stage works again is forgotten."""
+    host, routes = host.removeprefix("www."), _routes()
+    if stage == "curl_cffi":
+        if routes.pop(host, None) is not None:
+            store.save_json(ROUTES, routes)
+        return
+    if not isinstance(routes.get(host), dict) or routes[host]["stage"] != stage:
+        routes[host] = {"stage": stage, "at": time.time()}
+        store.trim(routes, 500)
+        store.save_json(ROUTES, routes)
+
+
 VIA_TOR: set[str] = set()  # hosts that only answer through Tor, learned this session
 # curl errors that mean the connection was cut before any HTTP happened: an ISP block, not the site.
 # 6 DNS, 7 refused, 35 TLS handshake cut, 56 reset. 28 counts only while connecting: an ISP block
@@ -115,6 +146,19 @@ def is_wall_text(text: str) -> bool:
 def body_chars(text: str) -> int:
     """Characters of a page's text after the front-matter block (title/url/hostname lines) to_text puts first."""
     return len(re.sub(r"\A---\n.*?\n---\n", "", text, count=1, flags=re.DOTALL).strip())
+
+
+_CONSENT = re.compile(r"cookies?|consent|we and our (?:vendors|partners)|your privacy choices|accept all", re.IGNORECASE)
+
+
+def is_thin_render(text: str, body: bytes) -> bool:
+    """A rendered page that is still empty of content: a script-heavy app whose text is a title (TikTok), or a cookie-consent
+    banner and nothing else (Medium). A browser signed in to the site, or one that scrolls, often gets further."""
+    chars = body_chars(text)
+    if chars < 60 and len(body) > 15_000:
+        return True
+    head = re.sub(r"\A---\n.*?\n---\n", "", text, count=1, flags=re.DOTALL).strip()[:350]
+    return chars < 1200 and len(body) > 30_000 and bool(_CONSENT.search(head))
 
 
 def is_thin_retail(url: str, text: str) -> bool:
@@ -250,10 +294,11 @@ MAX_BODY_BYTES = 8_000_000  # same cap as get_checked
 
 
 async def _curl_cffi(url: str, timeout: int, proxy: str | None = None, deadline: float | None = None,
-                     impersonate: str | None = "chrome"):
+                     impersonate: str | None = "chrome", solved: bool = False):
     """Follows redirects by hand (allow_redirects=False) so every hop is SSRF-checked before
-    it's requested, not just the URL the caller passed in."""
-    solved = False
+    it's requested, not just the URL the caller passed in. solved: the Chrome challenge solver already ran for this
+    request, so a second 403 is the answer, not a reason to run it again (a site that rejects the replayed cookie
+    otherwise loops solve -> 403 -> solve for minutes)."""
     for _ in range(MAX_REDIRECTS + 1):
         await check_url(url)
         kwargs = ({"impersonate": impersonate} if impersonate and not wants_plain_ua(url)
@@ -285,7 +330,7 @@ async def _curl_cffi(url: str, timeout: int, proxy: str | None = None, deadline:
                 # blocked like a bot: pass the challenge once in the agent Chrome, then replay plain
                 solved = True
                 if await solver.solve(url, timeout=min(45, _cap(timeout, deadline) + 10)):
-                    return await _curl_cffi(url, timeout, proxy, deadline, impersonate)
+                    return await _curl_cffi(url, timeout, proxy, deadline, impersonate, solved=True)
             return status, ctype, out
     raise FetchError(f"too many redirects (>{MAX_REDIRECTS})")
 
@@ -616,7 +661,13 @@ async def _escalate(url: str, timeout: int, proxy: str | None, interactive: bool
                     deadline: float | None = None, stages=STAGES) -> Page:
     """Escalate through stages (default STAGES; method= passes a shorter list) until one returns
     real content. Raises FetchError with every attempt."""
-    attempts = []
+    attempts, thin = [], None
+    host = urlparse(url).hostname or ""
+    default_chain = stages is STAGES and not proxy  # a method= pick or a Tor retry isn't evidence about the host
+    known = route_for(host) if default_chain else ""
+    if known:  # this host was only ever read by a later stage: start there, and fall back to the earlier ones if it fails
+        order = [x for x in stages if x[0] == known] + [x for x in stages if x[0] != known]
+        stages = order
     for name, stage in stages:
         if name == "camoufox_visible" and not interactive:
             continue
@@ -659,10 +710,18 @@ async def _escalate(url: str, timeout: int, proxy: str | None, interactive: bool
         if name == "curl_cffi" and (is_shell(url, text, body) or is_thin_retail(url, text)):
             attempts.append(f"{name}: JS shell ({len(body):,}B html -> {len(text):,} chars text)")
             continue
+        if name in ("camoufox", "chrome_cdp") and thin is None and is_thin_render(text, body) and name != stages[-1][0]:
+            thin = Page(name, content_type, body, text)  # keep it: if no later stage does better, this is the answer
+            attempts.append(f"{name}: page rendered but holds almost no content")
+            continue
         if not text.strip() or (body.strip() in (b"{}", b"[]", b"null") and "json" in content_type.lower() and name == "curl_cffi"):
             attempts.append(f"{name}: empty")  # includes the "{}" some stores send a script instead of the page
             continue
+        if default_chain and (attempts or known):  # the first stage working at once is the normal case: nothing to learn
+            remember_route(host, name)
         return Page(name, content_type, body, text)
+    if thin is not None:
+        return thin
     raise FetchError("; ".join(attempts))
 
 
