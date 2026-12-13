@@ -171,7 +171,8 @@ BROWSE = {"open": ("browser", ["url"], "open"), "state": ("browser", [], "state"
           "switch": ("browser", ["value"], "switch_tab"), "close-tab": ("browser", ["value"], "close_tab"),
           "dialog": ("browser", ["value"], "dialog"), "network": ("browser", ["text"], "network"),
           "request": ("browser", ["value"], "request"), "console": ("browser", ["value"], "console"),
-          "eval": ("browser", ["code"], "eval"), "shot": ("browser", [], "screenshot"),
+          "eval": ("browser", ["code"], "eval"), "cdp": ("browser", ["value", "code"], "cdp"),
+          "inject": ("browser", ["code"], "inject"), "rewrite": ("browser", ["code"], "rewrite"), "shot": ("browser", [], "screenshot"),
           "pdf": ("browser", [], "pdf"), "device": ("browser", ["value"], "device"),
           "solve": ("browser", [], "solve"), "login": ("browser", ["value"], "login"),
           "block": ("browser", ["value"], "block"), "emulate": ("browser", ["value"], "emulate"),
@@ -185,7 +186,7 @@ BROWSE_HELP = """ws browse open URL | state [--find WORD | -q TOPIC] | read [-q 
   | scroll [PIXELS|-q TEXT] | wait load|ms|text|selector [VALUE] | back | forward | reload
   | tabs | new-tab URL [--isolated] | switch T | close-tab [T] | dialog accept|dismiss | network [--all] | request N
   | block [ads images media fonts HOST|off] | emulate "tz=.. lang=.. geo=LAT,LON"|off | handoff "what the user does"
-  | console [LEVEL] | eval CODE | shot [--annotate|--full] | pdf | device mobile|desktop | solve
+  | console [LEVEL] | eval CODE | cdp METHOD [JSON] | inject CODE|off | rewrite JSON|off | shot [--annotate|--full] | pdf | device mobile|desktop | solve
   | login [SITE] | logins | downloads | close     REF = the [number] from open/state.
 Several fields at once, or several steps: ws call browser '{"action": "form"|"batch", ...}'. Close the tab when done."""
 
@@ -286,7 +287,8 @@ def request_for(command: str, rest: list[str]) -> tuple[str, dict]:
         if isinstance(args.get("x"), str) or isinstance(args.get("y"), str):
             args["x"], args["y"] = float(args.get("x", 0)), float(args.get("y", 0))
         optional = {"scroll": {"amount"}, "login": {"value"}, "console": {"value"}, "network": {"text"},
-                    "close_tab": {"value"}, "block": {"value"}}.get(action, set())
+                    "close_tab": {"value"}, "block": {"value"}, "cdp": {"code"}, "inject": {"code"},
+                    "rewrite": {"code"}}.get(action, set())
         if action == "scroll" and "query" in args:  # `ws browse scroll -q "phrase"` scrolls to the phrase
             args["text"] = args.pop("query")
         needed = all(n in args and args[n] != "" for n in names if n not in optional)

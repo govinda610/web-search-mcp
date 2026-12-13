@@ -29,6 +29,7 @@ import index
 import ocr
 import product_facts
 import solver
+import egress
 import store
 from store import STATE
 
@@ -60,7 +61,7 @@ CHALLENGE_MARKERS = (
 )
 RETRYABLE = (401, 403, 429, 503)  # statuses a stealthier fetcher may get past
 BROWSER_SLOTS = asyncio.Semaphore(2)  # each Camoufox instance is a full browser
-TOR = os.environ.get("TOR_PROXY", "socks5h://127.0.0.1:9050")
+TOR = egress.TOR
 ROUTES = STATE / "fetch-routes.json"  # host -> the stage that last got its pages, so a known-hard host skips the slow stages
 ROUTE_TTL = 7 * 86400
 _routes_memo: dict = {}
@@ -92,11 +93,10 @@ def remember_route(host: str, stage: str) -> None:
         store.save_json(ROUTES, routes)
 
 
-VIA_TOR: set[str] = set()  # hosts that only answer through Tor, learned this session
 # curl errors that mean the connection was cut before any HTTP happened: an ISP block, not the site.
 # 6 DNS, 7 refused, 35 TLS handshake cut, 56 reset. 28 counts only while connecting: an ISP block
 # drops the connection attempt, while a slow site times out mid-response ("Operation timed out").
-UNREACHABLE_CODES = (6, 7, 35, 56)
+UNREACHABLE_CODES = (6, 7, 35, 56, 60)  # 60: a certificate this network substitutes (a filtering proxy): an exit sees the real one
 FETCH_DEADLINE = 45  # seconds for one page in a batch (depth=advanced, fetch_pages)
 FETCH_TOTAL_DEADLINE = 90  # overall wall-clock budget for one fetch() call: every stage, direct + Tor retry
 MAX_REDIRECTS = 5  # hops followed by hand so each one can be SSRF-checked
@@ -426,6 +426,30 @@ async def _camoufox(url: str, timeout: int, proxy: str | None = None, headless: 
     return (status if status >= 400 and status not in RETRYABLE else 200), "text/html", body
 
 
+async def camoufox_download(page_url: str, file_url: str, save_to: Path, timeout: int = 300) -> str:
+    """Save a file a site only hands to a real browser: open `page_url` in the stealth browser (so its cookies and checks
+    apply), start the download from there, and write what the browser receives to `save_to`. Returns the file's own name."""
+    if not _camoufox_installed():
+        raise FetchError("camoufox browser is not installed (run `python -m camoufox fetch`)")
+    from camoufox.async_api import AsyncCamoufox
+
+    await check_url(page_url)
+    await check_url(file_url)
+    await asyncio.wait_for(BROWSER_SLOTS.acquire(), BROWSER_SLOT_WAIT)
+    try:
+        async with AsyncCamoufox(headless=True, os="macos") as browser:
+            page = await browser.new_page(storage_state=COOKIES if COOKIES.exists() else None)
+            await page.goto(page_url, wait_until="domcontentloaded", timeout=45_000)
+            async with page.expect_download(timeout=timeout * 1000) as info:
+                await page.evaluate("u => { location.href = u; }", file_url)
+            dl = await info.value
+            save_to.unlink(missing_ok=True)
+            await dl.save_as(str(save_to))
+            return dl.suggested_filename
+    finally:
+        BROWSER_SLOTS.release()
+
+
 _JINA_FAILURE = re.compile(
     r"Warning: Target URL returned error [45]\d\d|^Title: Just a moment\.\.\.", re.MULTILINE)
 
@@ -560,19 +584,24 @@ async def fetch(url: str, timeout: int = 15, interactive: bool = True, on_stage=
 
 
 async def _live_fetch(url: str, timeout: int, interactive: bool, on_stage, end: float, host: str) -> Page:
-    if host in VIA_TOR:
-        return await _escalate(url, timeout, TOR, interactive, on_stage, end)
+    if known := egress.learned(host):
+        page = await _escalate(url, timeout, known, interactive, on_stage, end)
+        return page._replace(via=f"{page.via}+{egress.label(known)}")
     try:
         return await _escalate(url, timeout, None, interactive, on_stage, end)
     except FetchError as direct:
         if not str(direct).startswith("unreachable"):
             raise
-        try:
-            page = await _escalate(url, timeout, TOR, interactive, on_stage, end)
-        except FetchError as tor:
-            raise FetchError(f"{direct}; via Tor: {tor}") from tor
-    VIA_TOR.add(host)
-    return page._replace(via=page.via + "+tor")
+        reasons = []
+        for proxy in egress.exits():  # the connection is cut here: leave from somewhere else
+            try:
+                page = await _escalate(url, timeout, proxy, interactive, on_stage, end)
+            except FetchError as e:
+                reasons.append(f"{egress.label(proxy)}: {e}"[:200])
+                continue
+            egress.learn(host, proxy)
+            return page._replace(via=f"{page.via}+{egress.label(proxy)}")
+        raise FetchError(f"{direct}; via {'; '.join(reasons)}") from direct
 
 
 # Phrases that only show up on a paywall's teaser stub, never on the article itself. Paired with
@@ -680,7 +709,7 @@ async def _escalate(url: str, timeout: int, proxy: str | None, interactive: bool
                 attempts.append(f"{name}: skipped (only {remaining:.0f}s left in fetch budget)")
                 continue
         if on_stage:
-            await on_stage(name + (" via Tor" if proxy else ""))
+            await on_stage(name + (f" via {egress.label(proxy)}" if proxy else ""))
         try:
             status, content_type, body = await stage(url, timeout, proxy, deadline=deadline)
         except LoginWall:

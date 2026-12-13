@@ -75,6 +75,8 @@ class _State:
         self.checked_url = ""   # the last URL that passed the address check
         self.answering = []     # dialog answers still being sent
         self.blocks = ""        # what the tabs block: "ads", "images", host patterns (browser(action='block'))
+        self.injected = {}      # tab id -> ids of the scripts injected into its new documents (browser(action='inject'))
+        self.rewriters = {}     # tab id -> the Rewriter changing that tab's responses (browser(action='rewrite'))
 
 
 class _Shared:
@@ -1750,19 +1752,66 @@ def _upload_path(path: str) -> Path:
     return p
 
 
+UPLOAD_MAX = 25_000_000
+_FILE_INPUT_NEAR = """function() { let n = this;
+  for (let i = 0; i < 5 && n; i++, n = n.parentElement) { const f = n.querySelector('input[type=file]'); if (f) return f; }
+  const l = this.closest('label'); return l && l.control && l.control.type === 'file' ? l.control : null; }"""
+
+
+async def _nearby_file_input(sess, oid: str) -> int:
+    """The backend node id of the file input that belongs to a button or label (hidden inputs are what sites use), or 0."""
+    r = await sess.send("Runtime.callFunctionOn", {"objectId": oid, "functionDeclaration": _FILE_INPUT_NEAR})
+    found = (r.get("result") or {}).get("objectId")
+    if not found:
+        return 0
+    return (await sess.send("DOM.describeNode", {"objectId": found}))["node"]["backendNodeId"]
+
+
+async def _fetched_upload(url: str) -> Path:
+    """An https link's file saved for one upload: for a server that can't see the user's own disk (a resume kept in
+    cloud storage). Public addresses only, 25 MB at most, kept in state/uploads for an hour (a form reads the file when it
+    is submitted), under a name taken from the link."""
+    import time as _time
+    from urllib.parse import unquote, urlparse as _urlparse
+
+    parsed = _urlparse(url)
+    if parsed.scheme != "https":
+        raise BrowserError("an upload link must be https://")
+    final, ctype, data = await fetch.get_checked(url, timeout=40, max_bytes=UPLOAD_MAX + 1)
+    if len(data) > UPLOAD_MAX:
+        raise BrowserError(f"that file is over {UPLOAD_MAX // 1_000_000} MB")
+    if not data or "text/html" in ctype.lower() and not unquote(_urlparse(final).path).lower().endswith((".html", ".htm")):
+        raise BrowserError("that link gave a web page (a login or an error), not a file: use a direct download link")
+    name = re.sub(r"[^\w.\- ]", "_", unquote(_urlparse(final).path.rsplit("/", 1)[-1])) or "upload.bin"
+    folder = store.STATE / "uploads"
+    folder.mkdir(parents=True, exist_ok=True)
+    for old in folder.iterdir():
+        if _time.time() - old.stat().st_mtime > 3600:
+            old.unlink(missing_ok=True)
+    target_file = folder / f"{secrets.token_hex(4)}-{name[:80]}"
+    target_file.write_bytes(data)
+    return target_file
+
+
 async def upload(ref, path: str) -> str:
     async def body(info):
         e, sess, oid, note = await target(ref)
-        file = _upload_path(path)
+        remote = path.strip().lower().startswith("https://")
+        file = await _fetched_upload(path.strip()) if remote else _upload_path(path)
         d = await describe(sess, oid)
         _note(info, e, file=file.name)
-        if d["type"] != "file":
-            raise BrowserError(f"{what(e)} is not a file input. Look for the element with browser(action='state', text='upload').")
-        declined = await gate("browser_upload", f"send the file {file.name} from this Mac to the website with {what(e)}",
+        bid = e["bid"]
+        if d["type"] != "file":  # an "Attach"/"Upload resume" button: its file input is hidden next to it
+            bid = await _nearby_file_input(sess, oid)
+            if not bid:
+                raise BrowserError(f"{what(e)} is not a file input and none sits next to it. Look for the element with "
+                                   "browser(action='state', text='upload'), or press the button and the file dialog opens.")
+        source = f"downloaded from {urlparse(path.strip()).netloc}" if remote else "from this machine"
+        declined = await gate("browser_upload", f"send the file {file.name} ({source}) to the website with {what(e)}",
                               True, ref=e["ref"])
         if declined:
             return declined
-        await sess.send("DOM.setFileInputFiles", {"files": [str(file)], "backendNodeId": e["bid"]})
+        await sess.send("DOM.setFileInputFiles", {"files": [str(file)], "backendNodeId": bid})
         return await finish(f"[ok] {note}upload {file.name} to {what(e)}")
     return await run("browser_upload", body)
 
@@ -1843,6 +1892,104 @@ async def eval_js(code: str, ref=None) -> str:
         out = await bd.evaluate(sess, code, oid)
         return f"[ok] ran the script on {label}\n" + fence(out)
     return await run("browser_eval", body)
+
+
+async def _approve_code(tool: str, what: str, shown: str, info: dict) -> str:
+    """"" when the user has allowed running this (BROWSER_EVAL: ask = each call is shown and approved, allow, off), else
+    the text to return. cdp, inject and rewrite are as powerful as eval, so they share its switch and approval."""
+    mode = os.environ.get("BROWSER_EVAL", "ask").lower()
+    if mode == "off":
+        raise BrowserError(f"{tool} is off on this machine (BROWSER_EVAL=off). Use read, state, network or the other actions.")
+    info["call"] = shown[:2000]
+    if mode != "allow":
+        if len(shown) > EVAL_SHOWN:
+            raise BrowserError(f"this is {len(shown)} characters; at most {EVAL_SHOWN} can be shown to the user for approval. "
+                               "Split it up.")
+        return await gate(f"browser_{tool}", f"{what}:\n\n{shown}", True, force=True)
+    return ""
+
+
+async def cdp_call(method: str, params: str = "") -> str:
+    """One raw Chrome DevTools Protocol call on this tab (see browser_protocol for what is refused)."""
+    import browser_protocol as bp
+
+    async def body(info):
+        try:
+            name, args = bp.check_method(method), bp.parse_params(params)
+        except ValueError as e:
+            raise BrowserError(str(e)) from e
+        await tab_ready()
+        declined = await _approve_code("cdp", "call the Chrome DevTools Protocol on the page", f"{name} {json.dumps(args)}", info)
+        if declined:
+            return declined
+        try:
+            result = await asyncio.wait_for(S.cdp.send(name, args), 20)
+        except Exception as e:  # noqa: BLE001 - the protocol's own error says what was wrong with the call
+            return f"the call failed: {str(e).splitlines()[0][:300]}"
+        return f"[ok] {name}\n" + fence(bp.compact(result))
+    return await run("browser_cdp", body)
+
+
+async def inject(code: str) -> str:
+    """Run a script in every new document of this tab before the page's own scripts, and in the current one now.
+    "" lists what is injected; "off" removes it."""
+    async def body(info):
+        await tab_ready()
+        ids = S.injected.setdefault(id(S.page), [])
+        want = (code or "").strip()
+        if not want:
+            return f"injected scripts in this tab: {len(ids)}. Add one with code='...'; code='off' removes them."
+        if want.lower() == "off":
+            for sid in ids:
+                with contextlib.suppress(Exception):
+                    await S.cdp.send("Page.removeScriptToEvaluateOnNewDocument", {"identifier": sid})
+            n = len(ids)
+            S.injected[id(S.page)] = []
+            return f"[ok] removed {n} injected script(s); the current page keeps what they already did until it reloads"
+        if len(ids) >= 5:
+            raise BrowserError("5 scripts are already injected in this tab: code='off' removes them first")
+        declined = await _approve_code("inject", "run this script in every page this tab loads, before the page's own scripts", want, info)
+        if declined:
+            return declined
+        added = await S.cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": want})
+        ids.append(added["identifier"])
+        import browser_devtools as bd
+
+        now = await bd.evaluate(S.cdp, want)  # the current document too: the script is for every page from here on
+        return f"[ok] injected (new documents of this tab run it first; {len(ids)} active). Now, in this page:\n" + fence(now)
+    return await run("browser_inject", body)
+
+
+async def rewrite(spec: str) -> str:
+    """Change what this tab's page receives (see browser_protocol). "" lists the rules, "off" removes them."""
+    import browser_protocol as bp
+
+    async def body(info):
+        await tab_ready()
+        key, want = id(S.page), (spec or "").strip()
+        current = S.rewriters.get(key)
+        if not want:
+            return ("rewrite rules in this tab:\n" + current.summary()) if current else "no rewrite rules in this tab"
+        if want.lower() == "off":
+            if current:
+                await current.detach()
+                S.rewriters.pop(key, None)
+            return "[ok] rewriting is off in this tab (reload the page to get the real responses again)"
+        try:
+            rules = bp.parse_rules(want)
+        except ValueError as e:
+            raise BrowserError(str(e)) from e
+        declined = await _approve_code("rewrite", "change what this page receives", want, info)
+        if declined:
+            return declined
+        if current:
+            await current.detach()
+        rewriter = bp.Rewriter(S.cdp, rules)
+        await rewriter.attach()
+        S.rewriters[key] = rewriter
+        return (f"[ok] {len(rules)} rule(s) active in this tab; they apply to requests made from now on (reload the page "
+                "to apply them to its first load):\n" + rewriter.summary())
+    return await run("browser_rewrite", body)
 
 
 def _shot_path(kind: str, suffix: str = "png") -> Path:

@@ -346,6 +346,35 @@ async def goto(page, url: str, timeout: int = 20) -> None:
         pass
 
 
+# Finds a cookie/consent banner (only inside a dialog or an element named for consent) and returns its button to press:
+# "reject / necessary only" first, "accept / agree / ok" if there is nothing else. Never clicks outside such a container.
+_CONSENT_JS = r"""() => {
+  const boxes = [...document.querySelectorAll('[role=dialog],[aria-modal=true],[id*=consent i],[class*=consent i],[id*=cookie i],' +
+    '[class*=cookie i],[id*=gdpr i],[class*=gdpr i],[id*=onetrust i],[class*=cmp i],[id*=privacy i],[class*=privacy-banner i]')]
+    .filter(b => b.offsetParent !== null && /cookie|consent|privacy|gdpr/i.test(b.innerText || ''));
+  const want = [/^(reject|decline|deny|refuse|disagree)( all| non-essential| optional)?/i, /(necessary|essential) (only|cookies)|only (necessary|essential)/i,
+                /^(accept|allow|agree|ok|okay|got it|i agree|continue)( all| cookies)?\b/i];
+  for (const re of want) for (const b of boxes) {
+    const btn = [...b.querySelectorAll('button,[role=button],a')].find(x => x.offsetParent !== null && re.test((x.innerText || x.getAttribute('aria-label') || '').trim()));
+    if (btn) { btn.click(); return (btn.innerText || '').trim().slice(0, 40); }
+  }
+  return ''; }"""
+
+
+async def dismiss_consent(page) -> str:
+    """Press the cookie banner's "reject"/"necessary only" button (else its accept) so the page behind it can be read.
+    For page reads only: the browser tool never does this on its own. CONSENT_DISMISS=0 turns it off. Returns what was pressed."""
+    if os.environ.get("CONSENT_DISMISS", "1") == "0":
+        return ""
+    try:
+        pressed = await page.evaluate(_CONSENT_JS)
+        if pressed:
+            await asyncio.sleep(1.5)
+        return pressed or ""
+    except Exception:  # noqa: BLE001 - a page that won't run it is read as it is
+        return ""
+
+
 async def render(url: str, timeout: int = 20, retry_hint: str = "call again", settle: float = 1.5,
                  js: str = "", scrolls: int = 0):
     """Open url in a background tab and return (final_url, html, text). text is innerText, or the
@@ -358,6 +387,7 @@ async def render(url: str, timeout: int = 20, retry_hint: str = "call again", se
         try:
             await goto(page, url, timeout)
             await asyncio.sleep(settle)
+            await dismiss_consent(page)
             await require_login_free(page, retry_hint)
             for _ in range(scrolls):
                 await page.mouse.wheel(0, random.randint(1400, 2200))

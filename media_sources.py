@@ -14,7 +14,7 @@ import fetch
 import mirrors
 import movies
 import providers
-from net import browser_text, http
+from net import browser_text, html_page, http
 
 CACHE_TTL = 3600
 ANNAS_DOMAINS = ["https://annas-archive.pk", "https://annas-archive.gl", "https://annas-archive.gd"]
@@ -469,7 +469,7 @@ X1337_DETAILS = 6  # fetch the magnet from at most this many top-seeded rows
 async def _x1337_detail(base: str, path: str) -> str | None:
     """The listing page carries no magnet, only a link to the torrent's own page."""
     try:
-        page = await http(f"{base}{path}")
+        page = await html_page(f"{base}{path}", "magnet:?xt=urn:btih:")
     except Exception:  # noqa: BLE001 - best-effort; that one row just won't have a magnet
         return None
     m = re.search(r'magnet:\?xt=urn:btih:[^"\'<>\s]+', page.text)
@@ -483,12 +483,9 @@ async def x1337(query: str, limit: int, category: str = "") -> list[dict]:
 
     async def attempt(base):
         path = f"category-search/{quote(query)}/{cat}/1/" if cat else f"search/{quote(query)}/1/"
-        r = await http(f"{base}/{path}")
-        if "table-list" not in r.text:
-            raise RuntimeError("not a 1337x results page")
+        r = await html_page(f"{base}/{path}", "table-list")
         return base, r.text
-    base, page = await mirrors.call("1337x", ["https://1337xx.to", "https://1337x.to"],
-                                    {"prowlarr": "1337x"}, attempt)
+    base, page = await mirrors.call("1337x", mirrors.SEEDS["1337x"], {"prowlarr": "1337x"}, attempt)
     rows = []
     for tr in page[page.find("table-list"):].split("<tr")[1:]:
         link = re.search(r'href="(/torrent/[^"]+)"[^>]*>([^<]+)<', tr)
@@ -748,21 +745,18 @@ async def libgen(query: str, limit: int, category: str = "") -> list[dict]:
     topics = LIBGEN_TOPICS.get(category, "")
 
     async def attempt(base):
-        r = await http(f"{base}/index.php?req={quote(query)}&res=50{topics}")
-        if 'id="tablelibgen"' not in r.text:
-            raise RuntimeError("not a LibGen results page")
+        r = await html_page(f"{base}/index.php?req={quote(query)}&res=50{topics}", 'id="tablelibgen"')
         return base, r.text
-    base, page = await mirrors.call("libgen", ["https://libgen.li", "https://libgen.bz", "https://libgen.vg"],
-                                    {"slum": "libgen"}, attempt)
-    body = page[page.find("<tbody"):]
+    base, page = await mirrors.call("libgen", mirrors.SEEDS["libgen"], {"slum": "libgen"}, attempt)
+    body = page[page.find('id="tablelibgen"'):]  # the page has other tables (search options) before the results
     out = []
     for row in body.split("<tr")[1:]:
         cells = re.findall(r"(?s)<td[^>]*>(.*?)</td>", row)
         md5 = re.search(r"md5=([0-9a-f]{32})", row)
         if len(cells) < 9 or not md5:
             continue
-        titles = [_text(t) for t in re.findall(r'(?s)href="edition\.php\?id=\d+">(.*?)</a>', cells[0])]
-        series = re.search(r'(?s)href="series\.php\?id=\d+">(.*?)</a>', cells[0])
+        titles = [_text(t) for t in re.findall(r'(?s)href="edition\.php\?id=\d+"[^>]*>(.*?)(?:\s*<i>\d+</i>)?\s*</a>', cells[0])]  # the <i>N</i> is the edition count
+        series = re.search(r'(?s)href="series\.php\?id=\d+"[^>]*>(.*?)</a>', cells[0])
         title = titles[0] if titles else ""
         if series and (not title or title.startswith("#")):
             title = f"{_text(series.group(1))} {title}".strip()

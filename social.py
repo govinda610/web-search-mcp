@@ -10,6 +10,7 @@ import time
 from urllib.parse import parse_qs, quote, urlparse
 
 import chrome
+import egress
 import harvest
 import social_instagram
 import social_lists
@@ -291,8 +292,6 @@ async def tiktok(parts: list[str], url: str, limit: int) -> str:
     listing then the signed-in Chrome."""
     import yt_dlp
 
-    import fetch
-
     def extract(proxy: str | None, flat: bool):
         opts = {"quiet": True, "skip_download": True, "socket_timeout": 25, "extract_flat": flat,
                 "playlistend": limit, "proxy": proxy}
@@ -301,7 +300,7 @@ async def tiktok(parts: list[str], url: str, limit: int) -> str:
 
     is_video = len(parts) >= 3 and parts[1] == "video"
     info = None
-    for proxy in (None, fetch.TOR):
+    for proxy in (None, *egress.exits()):
         try:
             info = await asyncio.to_thread(extract, proxy, not is_video)
             break

@@ -107,6 +107,9 @@ back | forward | reload | tabs | new_tab url [isolated] | switch_tab value=t2 | 
 block value=ads images media fonts host|off | emulate value="tz=Europe/Paris lang=fr-FR geo=48.85,2.35"|off | handoff text="what the user does"
 network [text=filter] [all] | request value=N | console [value=error] | eval code [ref] | screenshot [annotate full ref region]
 pdf | device value=mobile|desktop|1280x800 | solve | login [value=site] | logins | upload ref path | downloads | close
+DevTools (each shown to the user for approval, like eval): cdp value=Domain.method code='{"param": 1}' (raw protocol call; cookies/navigation refused)
+inject code='script' (runs in every new document of the tab before the page's scripts, so there is no <html> yet: use DOMContentLoaded for DOM work; code=off removes) |
+rewrite code='{"match": "*/api/*", "find": "x", "replace": "y"}' (also status/body/headers/block; list of rules ok; code=off)
 batch steps=[{action, ...}, ...]: up to 12 steps, stops at the first error."""
 _REF_WORDS = ("index", "element", "element_id", "elementId", "id", "uid", "node", "target", "element_ref")
 
@@ -436,6 +439,9 @@ def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged too
                 "request": lambda: ba.request(int(value or 0), p.get("max_chars") or 4000),
                 "console": lambda: ba.console(value),
                 "eval": lambda: ba.eval_js(p.get("code") or "", ref or None),
+                "cdp": lambda: ba.cdp_call(value, p.get("code") or ""),
+                "inject": lambda: ba.inject(p.get("code") or ""),
+                "rewrite": lambda: ba.rewrite(p.get("code") or value),
                 "pdf": ba.pdf, "device": lambda: ba.device(value or "desktop"),
                 "solve": ba.solve, "downloads": ba.downloads, "close": ba.close,
                 "login": lambda: ba.login(value), "logins": ba.logins,  # login always submits; type {{password}} to only fill
@@ -487,7 +493,7 @@ def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged too
                 "open", "state", "read", "click", "type", "select", "options", "press", "hover", "drag", "scroll",
                 "wait", "form", "upload", "back", "forward", "reload", "tabs", "new_tab", "switch_tab", "close_tab",
                 "dialog", "network", "request", "console", "eval", "screenshot", "pdf", "device", "solve", "batch",
-                "login", "logins", "block", "emulate", "handoff", "downloads", "close", "help"], Field(description=(
+                "login", "logins", "block", "emulate", "handoff", "cdp", "inject", "rewrite", "downloads", "close", "help"], Field(description=(
                 "open, then state lists [number] elements and read gives the page text; act by number (or x,y). "
                 "network/request: the page's API data. login: the user's saved password, filled by the server "
                 "({{password}} in type works too). handoff: ask the user to do a captcha/2FA step. block: skip ads/"
@@ -495,7 +501,7 @@ def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged too
             url: Annotated[str, Field(description="open, new_tab: the page.")] = "",
             ref: Annotated[str, Field(description="The element's [number] from state.")] = "",
             text: Annotated[str, Field(description="type: the text ({{username}}/{{password}} = the saved login for this site). state: only elements matching this. scroll: scroll to this phrase. dialog: a prompt's answer. network: filter.")] = "",
-            value: Annotated[str, Field(description="block: ads images media fonts hosts|off. emulate: tz=Europe/Paris lang=fr-FR geo=LAT,LON|off. login: the saved site (blank = this page's). select: the option. wait: ms/selector/text/url. switch_tab/close_tab: tab id (t2). dialog: accept|dismiss. request: number from network. console: level. device: mobile|desktop|1280x800.")] = "",
+            value: Annotated[str, Field(description="block: ads images media fonts hosts|off. emulate: tz=Europe/Paris lang=fr-FR geo=LAT,LON|off. login: the saved site (blank = this page's). select: the option. wait: ms/selector/text/url. switch_tab/close_tab: tab id (t2). dialog: accept|dismiss. request: number from network. console: level. device: mobile|desktop|1280x800. cdp: the method, Domain.method.")] = "",
             key: Annotated[str, Field(description="press: e.g. Enter, Escape, ArrowDown, Control+A.")] = "",
             x: Annotated[float | None, Field(description="click/hover/drag: a viewport point instead of ref.")] = None,
             y: Annotated[float | None, Field(description="With x.")] = None,
@@ -517,7 +523,7 @@ def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged too
             isolated: Annotated[bool, Field(description="new_tab: a clean browser with no logins or cookies.")] = False,
             extract: Annotated[str, Field(description='read: have an LLM return these fields as JSON, e.g. "title, price".')] = "",
             max_chars: Annotated[int, Field(description="read/request: characters to return.", ge=500)] = 6000,
-            code: Annotated[str, Field(description="eval: JavaScript (an expression, or a body with return; with ref, `this` is the element).")] = "",
+            code: Annotated[str, Field(description="eval: JavaScript (an expression, or a body with return; with ref, `this` is the element). inject: a script for every new page of the tab (off removes). cdp: the call's params as a JSON object. rewrite: JSON rule(s) {match, find, replace | body, status, headers, block} (off removes).")] = "",
             full: Annotated[bool, Field(description="screenshot: the whole page.")] = False,
             annotate: Annotated[bool, Field(description="screenshot: draw each element's number on it.")] = False,
             region: Annotated[str, Field(description="screenshot: zoom into 'x,y,width,height'.")] = "",
