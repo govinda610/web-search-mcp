@@ -21,6 +21,7 @@ from urllib.parse import quote
 import chrome
 import fetch
 import jobs_company
+import jobs_country
 import solver
 import jobs_global
 import jobs_india
@@ -656,7 +657,7 @@ async def job_detail(url: str, max_chars: int = 6000, start: int = 0, follow: bo
     return text + await _follow_note(url, d, max_chars) if follow and not start else text
 
 
-_DETAIL_HOSTS: dict = {**jobs_india.DETAIL, **jobs_india2.DETAIL, **jobs_global.DETAIL, "weworkremotely.com": jobs_remote.weworkremotely_detail}  # host suffix -> reader(url) -> dict|None
+_DETAIL_HOSTS: dict = {**jobs_india.DETAIL, **jobs_india2.DETAIL, **jobs_global.DETAIL, **jobs_country.DETAIL, "weworkremotely.com": jobs_remote.weworkremotely_detail}  # host suffix -> reader(url) -> dict|None
 
 
 async def _follow_note(url: str, d: dict, max_chars: int) -> str:
@@ -789,13 +790,17 @@ SOURCES = {"ats": ats_search, "hn": hn_hiring, "remotive": remotive, "himalayas"
            "linkedin": _layered("linkedin", linkedin_jobs, jobs_stable.linkedin_guest_jobs),
            "naukri": _layered("naukri", jobs_stable.naukri_json_jobs, naukri_jobs),
            "indeed": _layered("indeed", jobs_stable.indeed_json_jobs, indeed_jobs),
-           **jobs_india.SOURCES, **jobs_india2.SOURCES, **jobs_remote.SOURCES, **jobs_global.SOURCES,
+           **jobs_india.SOURCES, **jobs_india2.SOURCES, **jobs_remote.SOURCES, **jobs_global.SOURCES, **jobs_country.SOURCES,
            "glassdoor": _layered("glassdoor", jobs_stable.glassdoor_json_jobs, jobs_india2.glassdoor_jobs),
            "companies": jobs_structured.discover}  # any company's own Workday/Greenhouse/Lever/Ashby/Oracle board, found by search
 BOARDS = {"linkedin", "naukri", "indeed"}  # the logged-in agent Chrome: take posted_within, sort and page
 INDIA = set(jobs_india.SOURCES) | set(jobs_india2.SOURCES)  # foundit, shine, hirist, iimjobs, apna: plain HTTP, same options
-REMOTE = set(jobs_remote.SOURCES) | set(jobs_global.SOURCES)  # remote and global startup boards: most ignore page and posted_within (filtered here)
+REMOTE = set(jobs_remote.SOURCES) | set(jobs_global.SOURCES) | set(jobs_country.SOURCES)  # remote and global startup boards: most ignore page and posted_within (filtered here)
 OPTIONED = BOARDS | INDIA | REMOTE  # the sources that get posted_within, sort and page, and are re-sorted by age
+GROUPS = {**jobs_country.COUNTRY,  # a country code or group name stands for its boards
+          "india": ["linkedin", "naukri", "indeed", "glassdoor", *jobs_india.SOURCES],
+          "remote": [*jobs_remote.SOURCES, "remotive", "himalayas", "remoteok", "hn"],
+          "startups": [*jobs_global.SOURCES, "ats", "companies"]}
 DEFAULT = ["ats", "hn", "remotive", "himalayas", "remoteok", "arbeitnow"]  # keyless; Chrome is opt-in
 _ATTRIBUTION = {"remoteok": "Remote OK (remoteok.com) — please link back to remoteok.com",
                 "remotive": "Remotive (remotive.com)", **jobs_remote.ATTRIBUTION}
@@ -805,10 +810,10 @@ async def search(query: str, location: str = "", sources: list | None = None, li
                  posted_within: int = 0, sort: str = "date", page: int = 1) -> str:
     """Jobs from the chosen sources. posted_within (days) and sort ("date" | "relevance") narrow the Chrome boards at
     the site and then every source's rows by their dates; page is 1-based and applies to the Chrome boards."""
-    names = sources or DEFAULT
+    names = list(dict.fromkeys(m for n in (sources or DEFAULT) for m in GROUPS.get(n, [n])))  # "uk", "india"... -> boards
     unknown = [n for n in names if n not in SOURCES]
     if unknown:
-        raise ValueError(f"unknown sources {unknown}; choose from {', '.join(SOURCES)}")
+        raise ValueError(f"unknown sources {unknown}; choose from {', '.join(SOURCES)}, or a group: {', '.join(GROUPS)}")
     opts = {"posted_within": posted_within, "sort": sort, "page": max(1, page)}
     runs = await asyncio.gather(*(SOURCES[n](query, location, limit, **opts) if n in OPTIONED
                                   else SOURCES[n](query, location, limit) for n in names), return_exceptions=True)
