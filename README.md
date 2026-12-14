@@ -527,6 +527,15 @@ monitor. LibGen answers plain HTTP clients with an nginx stub, so `net.html_page
 are saved through the browser too (`media_dl._browser_file`). `CONSENT_DISMISS=0` stops page reads from pressing a cookie
 banner's "reject / necessary only" button.
 
+### Mirrors are kept working every day
+Sites whose domains keep changing (LibGen, Anna's Archive, Z-Library, 1337x, LimeTorrents, TorrentGalaxy, Torlock, YTS, Nyaa,
+EZTV, AudioBookBay) are swept daily by `mirror_sweep.py` (run from `deploy/update.sh` on every server; by hand:
+`uv run mirror_sweep.py [site...]`). For each site the candidates are the saved list, the seeds in the code, Prowlarr's indexer
+definitions, the SLUM and annas-archive.info uptime monitors, and a web search for "<site> mirror / proxy" (only hostnames
+containing the site's name). Each is tested with the site's own reader and a real query, so a parked domain or a clone that only
+answers HTTP 200 never counts. Working domains go first, fastest first; one bad night never empties a list; a non-seed domain
+that failed every sweep for 14 days is dropped. Report: `state/mirrors-report.json`. `UPDATE_MIRRORS=0` skips it.
+
 ### Browser: JavaScript, DevTools, forms and uploads
 `browser` gives an agent a real Chrome. Beyond open / state / click / type / scroll / `form` (several fields at once) /
 `upload` / `login` (a saved password, filled server-side) / `handoff` (the user does a captcha):
@@ -593,6 +602,8 @@ rate-limits is slowed by the pauses, not tricked; `num_results` goes to 2000.
 | Logged-in boards | `linkedin`, `naukri`, `indeed` | the agent Chrome, read-only and paced. Rows carry salary, experience, skills, type and posted age |
 | Indian boards | `foundit`, `shine`, `hirist`, `iimjobs`, `apna` | public JSON/HTML over plain HTTP, no login |
 | Remote boards | `weworkremotely`, `workingnomads`, `jobicy`, `remotive`, `himalayas`, `remoteok`, `arbeitnow` | public feeds |
+| Startups and global | `ycombinator`, `workatastartup` (YC), `wellfound`, `remoterocketship`, `builtin`, `fourdayweek` | public pages and JSON |
+| Signed-in extra | `glassdoor` (ratings, salary estimates) | the agent Chrome |
 | Companies' own boards | `ats` (130+ companies on Workday, Greenhouse, Lever, Ashby, SmartRecruiters, Workable), `hn` | the applicant systems' public APIs |
 
 `posted_within=1` means the last 24 hours, `sort="date"` newest first (re-sorted by posted age, which is "8 minutes ago" on

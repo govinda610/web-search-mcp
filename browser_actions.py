@@ -2305,6 +2305,18 @@ async def dialog(answer: str, text: str = "") -> str:
     return await run("browser_dialog", body)
 
 
+def _markdown_covers(md: str, inner: str) -> bool:
+    """Whether the article extractor's markdown is the page as shown: long enough, not a data blob the page carries in a
+    script (LinkedIn's inbox comes out as JSON), and holding most of the longer lines the user sees."""
+    if len(md) < 0.5 * len(inner):
+        return False
+    body = re.sub(r"\A---\n.*?\n---\n", "", md, count=1, flags=re.DOTALL).lstrip()
+    if body[:1] in "{[" and body[:200].count('"') > 8:
+        return False
+    seen = [ln.strip() for ln in inner.splitlines() if len(ln.strip()) > 25][:60]
+    return not seen or sum(ln[:40] in md for ln in seen) >= 0.3 * len(seen)
+
+
 async def page_text() -> tuple[str, str, str]:
     """(url, title, text) of the current tab: the article as markdown, or the visible text when the markdown
     extractor would drop most of it (apps, dashboards, account pages)."""
@@ -2322,7 +2334,7 @@ async def page_text() -> tuple[str, str, str]:
         html = await page.content()
         inner = await page.evaluate("document.body ? document.body.innerText : ''") or ""
         md = await asyncio.to_thread(fetch.to_text, page.url, "text/html", html.encode())
-        text = md if len(md) >= 0.5 * len(inner) else re.sub(r"\n{3,}", "\n\n", inner)
+        text = md if _markdown_covers(md, inner) else re.sub(r"\n{3,}", "\n\n", inner)
         info["chars"] = len(text)
         return page.url, scrub(await page.title()), scrub(text)
     return await run("browser_read", body)

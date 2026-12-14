@@ -22,7 +22,9 @@ import chrome
 import fetch
 import jobs_company
 import solver
+import jobs_global
 import jobs_india
+import jobs_india2
 import jobs_remote
 import store
 from net import http
@@ -472,6 +474,9 @@ async def naukri_jobs(query: str, location: str = "", limit: int = 25, posted_wi
     if params:
         url += "?" + "&".join(params)
     text = await _render_rows(url, _NAUKRI_JS, settle=5, scrolls=1)
+    if not json.loads(text):  # signed in, Naukri may show its premium layout, which ignores the search words: read it signed out
+        async with _chrome_lock:
+            text = await chrome.render_clean(url, _NAUKRI_JS, settle=5, scrolls=1)
     return [_job("naukri", r.get("title"), r.get("company"), r.get("location", ""), r.get("url", ""),
                  r.get("posted", "") or (f"within {posted_within} day{'s' if posted_within > 1 else ''}" if posted_within else ""),
                  salary=r.get("salary"), exp=r.get("exp"), skills=r.get("skills"))
@@ -605,7 +610,9 @@ async def job_detail(url: str, max_chars: int = 6000, start: int = 0, follow: bo
         async with _chrome_lock:
             _, _, raw = await chrome.render(url, timeout=45, retry_hint="call jobs_search again", settle=5,
                                             js=_NAUKRI_DETAIL_JS)
-        r = json.loads(raw)
+            r = json.loads(raw)
+            if not r.get("title") or len(r.get("desc") or "") < 200:  # the signed-in premium layout: read the job signed out
+                r = json.loads(await chrome.render_clean(url, _NAUKRI_DETAIL_JS, settle=5))
         stats = r.get("stats", "")
         d = {"title": r["title"], "company": r["company"], "location": r["location"], "skills": r["skills"],
              "facts": [r["facts"].replace("\n", " · "), *r["details"], stats.replace("\n", " ")], "desc": r["desc"]}
@@ -630,7 +637,7 @@ async def job_detail(url: str, max_chars: int = 6000, start: int = 0, follow: bo
     return text + await _follow_note(url, d, max_chars) if follow and not start else text
 
 
-_DETAIL_HOSTS: dict = {**jobs_india.DETAIL, "weworkremotely.com": jobs_remote.weworkremotely_detail}  # host suffix -> reader(url) -> dict|None
+_DETAIL_HOSTS: dict = {**jobs_india.DETAIL, **jobs_india2.DETAIL, **jobs_global.DETAIL, "weworkremotely.com": jobs_remote.weworkremotely_detail}  # host suffix -> reader(url) -> dict|None
 
 
 async def _follow_note(url: str, d: dict, max_chars: int) -> str:
@@ -715,10 +722,10 @@ async def resolve_company(name: str) -> dict:
 
 SOURCES = {"ats": ats_search, "hn": hn_hiring, "remotive": remotive, "himalayas": himalayas,
            "remoteok": remoteok, "arbeitnow": arbeitnow, "linkedin": linkedin_jobs, "naukri": naukri_jobs,
-           "indeed": indeed_jobs, **jobs_india.SOURCES, **jobs_remote.SOURCES}
+           "indeed": indeed_jobs, **jobs_india.SOURCES, **jobs_india2.SOURCES, **jobs_remote.SOURCES, **jobs_global.SOURCES}
 BOARDS = {"linkedin", "naukri", "indeed"}  # the logged-in agent Chrome: take posted_within, sort and page
-INDIA = set(jobs_india.SOURCES)  # foundit, shine, hirist, iimjobs, apna: plain HTTP, same options
-REMOTE = set(jobs_remote.SOURCES)  # weworkremotely, workingnomads, jobicy: ignore page and posted_within (filtered here)
+INDIA = set(jobs_india.SOURCES) | set(jobs_india2.SOURCES)  # foundit, shine, hirist, iimjobs, apna: plain HTTP, same options
+REMOTE = set(jobs_remote.SOURCES) | set(jobs_global.SOURCES)  # remote and global startup boards: most ignore page and posted_within (filtered here)
 OPTIONED = BOARDS | INDIA | REMOTE  # the sources that get posted_within, sort and page, and are re-sorted by age
 DEFAULT = ["ats", "hn", "remotive", "himalayas", "remoteok", "arbeitnow"]  # keyless; Chrome is opt-in
 _ATTRIBUTION = {"remoteok": "Remote OK (remoteok.com) — please link back to remoteok.com",
