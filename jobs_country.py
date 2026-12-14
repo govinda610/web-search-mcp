@@ -350,10 +350,14 @@ async def bayt_jobs(query: str, location: str = "", limit: int = 25, posted_with
 
 
 async def bayt_detail(url: str) -> dict | None:
-    """A bayt.com job page (/en/uae/jobs/<slug>/): HTML only — title h1, the header facts and the description."""
+    """A bayt.com job page (/en/uae/jobs/<slug>/): its schema.org JobPosting, else the title h1, header facts and description."""
     if not re.match(r"https?://(?:www\.)?bayt\.com/en/[a-z-]+/jobs/", url) or url.rstrip("/").endswith("-jobs"):
         return None
     html_text = await _page(url, "bayt.com")
+    import jobs_structured
+    if (d := jobs_structured.jobposting(html_text)) and len(d.get("desc", "")) > 300:  # its schema.org JobPosting: full text
+        d["url"] = url
+        return d
     title = re.search(r"<h1[^>]*>([^<]+)</h1>", html_text)
     if not title:
         return None
