@@ -2332,6 +2332,10 @@ async def agent_ease_tests():
     ok("agent ease: a store product page gets prices and reviews pointers; other pages don't",
        "prices(" in hints.for_url("https://www.amazon.ae/dp/B0FQ5NZK7N", on) and "reviews(" in hints.for_url("https://www.noon.com/uae-en/x/N1/p/", on)
        and hints.for_url("https://en.wikipedia.org/wiki/Acer", on) == "" and hints.for_url("https://www.amazon.ae/gp/help/x", on) == "")
+    ok("agent ease: a job board or company careers page points to jobs_search instead of clicking through it",
+       all("jobs_search(url=" in hints.for_url(u, on) for u in ("https://www.naukri.com/data-scientist-jobs-in-bangalore",
+           "https://www.linkedin.com/jobs/view/4012345678", "https://acme.wd5.myworkdayjobs.com/External/job/x"))
+       and hints.for_url("https://www.naukri.com/x", on - {"jobs_search"}) == "")
 
     fixed = server._normalize_args("fetch_page", {"url": "https://x.example", "max_chars": 400})
     searched = server._normalize_args("web_search", {"query": "q", "num_results": 25})
