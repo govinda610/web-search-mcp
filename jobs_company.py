@@ -55,6 +55,9 @@ def parse_job_url(url: str) -> dict | None:
     m = re.search(r"([\w-]+)\.recruitee\.com/o/([\w-]+)", u)
     if m:
         return {"ats": "recruitee", "slug": m[1], "id": m[2]}
+    m = re.search(r"(https://[\w.-]+\.oraclecloud\.com)/hcmUI/CandidateExperience/[a-z]{2}/sites/([\w-]+)/(?:job|requisitions/preview)/(\d+)", u)
+    if m:
+        return {"ats": "oracle", "slug": f"{m[1]}|{m[2]}", "id": m[3]}
     m = re.search(r"([\w-]+)\.(wd\d+)\.myworkdayjobs\.com/(?:[a-z]{2}-[A-Za-z]{2}/)?([\w-]+)(/job/[^?#]+)", u)
     if m:
         return {"ats": "workday", "slug": f"{m[1]}/{m[2]}/{m[3]}", "id": m[4]}
@@ -150,7 +153,21 @@ async def _workday(p: dict) -> dict:
                    desc=html_text(d.get("jobDescription", "")), apply_url=d.get("externalUrl", ""))
 
 
-_READERS = {"greenhouse": _greenhouse, "lever": _lever, "ashby": _ashby, "smartrecruiters": _smartrecruiters,
+async def _oracle(p: dict) -> dict:
+    """Oracle Cloud HCM (Recruiting Cloud): the career site's own public REST API, the same one its pages call."""
+    host, site = p["slug"].split("|")
+    d = (await _json(f"{host}/hcmRestApi/resources/latest/recruitingCEJobRequisitionDetails?expand=all&onlyData=true"
+                     f'&finder=ById;Id="{p["id"]}",siteNumber={site}'))["items"][0]
+    more = ", ".join(x.get("Name", "") for x in d.get("secondaryLocations") or [] if isinstance(x, dict))
+    desc = "\n\n".join(html_text(d.get(k) or "") for k in ("ExternalDescriptionStr", "ExternalResponsibilitiesStr",
+                                                              "ExternalQualificationsStr", "CorporateDescriptionStr") if d.get(k))
+    return _result(d.get("Title", ""), host.split("//")[1].split(".")[0], d.get("PrimaryLocation", "") + (f" (+ {more})" if more else ""),
+                   [d.get("JobSchedule", ""), d.get("WorkplaceType", ""), d.get("Category", ""), f"posted {str(d.get('ExternalPostedStartDate', ''))[:10]}",
+                    f"requisition {d['RequisitionNumber']}" if d.get("RequisitionNumber") else ""],
+                   desc=desc, apply_url=f"{host}/hcmUI/CandidateExperience/en/sites/{site}/job/{p['id']}")
+
+
+_READERS = {"oracle": _oracle, "greenhouse": _greenhouse, "lever": _lever, "ashby": _ashby, "smartrecruiters": _smartrecruiters,
             "workable": _workable, "recruitee": _recruitee, "workday": _workday}
 
 
