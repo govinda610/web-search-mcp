@@ -13,6 +13,7 @@ import re
 from urllib.parse import quote, urlparse
 
 import chrome
+import fetch
 from net import http
 
 
@@ -139,10 +140,12 @@ async def indeed_json_jobs(query: str, location: str = "", limit: int = 25, post
         url += "&sort=date"
     if page > 1:
         url += f"&start={(page - 1) * 10}"
-    async with jobs._chrome_lock:
-        _, _, text = await chrome.render(url, timeout=45, retry_hint="call jobs_search again", settle=5,
-                                         scrolls=1, js=_INDEED_MOSAIC_JS)
-    return parse_indeed_json(json.loads(text or "null"), host)[:limit]
+    text = await jobs._render_rows(url, _INDEED_MOSAIC_JS, 5, 1)  # passes a Cloudflare check once, then reads again
+    data = json.loads(text or "null")
+    if not data:  # a results page always carries the data, even with no jobs: this was the bot check, still standing
+        raise RuntimeError(f"{host} showed a bot check (Cloudflare) that didn't clear; it often blocks datacenter "
+                           "addresses. Try again later or use the other boards.")
+    return parse_indeed_json(data, host)[:limit]
 
 
 # JSON-LD is schema.org JobPosting, not a CSS/DOM reader. It also works for Naukri and Glassdoor details.
@@ -385,6 +388,9 @@ async def levelsfyi_salary(company: str, role: str) -> dict:
     """Annual total-compensation/base/bonus/equity percentiles for a company job family."""
     url = f"https://www.levels.fyi/companies/{quote(_slug(company))}/salaries/{quote(_slug(role))}"
     result = parse_levelsfyi_salary(_next_data((await http(url, timeout=30)).text))
+    if not result:  # an AWS bot check (202, a 2 KB page) on some networks: the fetch pipeline escalates to a browser
+        page = await fetch.fetch(url, 30, interactive=False, deadline=60)
+        result = parse_levelsfyi_salary(_next_data(page.body.decode("utf-8", "ignore")))
     if not result:
         raise ValueError(f"levels.fyi has no embedded salary data for {company} / {role}")
     return result
@@ -412,6 +418,9 @@ async def ambitionbox_salary(company: str, role: str) -> dict:
     """Annual India CTC percentiles, sample size and experience range from AmbitionBox's embedded JSON."""
     url = f"https://www.ambitionbox.com/salaries/{quote(_slug(company))}-salaries/{quote(_slug(role))}"
     result = parse_ambitionbox_salary(_next_data((await http(url, timeout=30)).text))
+    if not result:  # a bot check on some networks: the fetch pipeline escalates to a browser
+        page = await fetch.fetch(url, 30, interactive=False, deadline=60)
+        result = parse_ambitionbox_salary(_next_data(page.body.decode("utf-8", "ignore")))
     if not result:
         raise ValueError(f"AmbitionBox has no embedded salary data for {company} / {role}")
     return result
