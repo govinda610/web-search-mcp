@@ -51,6 +51,9 @@ HELP = """ws: web tools. Run with the bash tool, e.g. bash: ws search "query". L
   ws telegram_files '{"action":"bots"}'                                  Telegram book bots (bots, ask, click, find)
   ws transcript URL [--episode words]   text of a video or podcast episode
   ws prices PRODUCT [--country US] [--history]   prices across stores, or price history
+  ws jobs QUERY [--in PLACE] [--sources linkedin,naukri,...] [--days 1]   jobs, newest first; boards: ws help jobs_search
+  ws jobs --url JOB_URL [--follow]      one job in full; --follow also finds the company's own posting
+  ws browse open URL | state | click N | type N TEXT | read ...   the logged-in browser (ws help browse)
   ws tools | ws help TOOL | ws find "need"   list tools, one tool's card, search
   ws call TOOL '{"arg": "value"}'       run any tool (browser, media...)
 Quote special characters. Page output ending "start=N": use --start N."""
@@ -155,7 +158,7 @@ def as_int(options: dict, key: str):
 TOOL_OF = {"search": "web_search", "fetch": "fetch_page", "news": "news_search", "papers": "paper_search",
            "paper-fetch": "paper_fetch", "knowledge": "knowledge_search", "live": "live_data", "reviews": "reviews",
            "social": "social_fetch", "media": "media_search", "youtube": "transcript", "transcript": "transcript",
-           "download": "download", "prices": "prices", "deep": "deep_research",
+           "download": "download", "prices": "prices", "jobs": "jobs_search", "deep": "deep_research",
            "browse": "browser_open"}  # `ws help search` shows web_search's card
 WINDOWED = {"web_search", "fetch_page", "paper_fetch"}  # tools with a max_chars argument
 # ws browse SUBCOMMAND ...: the browser tools; the words after the subcommand fill these arguments in order
@@ -237,6 +240,18 @@ def request_for(command: str, rest: list[str]) -> tuple[str, dict]:
         history = "--history" in rest
         words, o = parse([w for w in rest if w != "--history"], {"--country": "country"})
         tool, args, needed = "prices", {"query": " ".join(words), "history": history, **o}, bool(words)
+    elif command == "jobs":  # ws jobs QUERY [--in PLACE] [--sources a,b] [--days N] | ws jobs --url JOB_URL [--follow]
+        follow = "--follow" in rest
+        words, o = parse([w for w in rest if w != "--follow"], {"--in": "location", "--sources": "sources", "--days": "posted_within",
+                                                                "-n": "num_results", "--url": "url", "--company": "company",
+                                                                "--page": "page", "--start": "start"})
+        if isinstance(o.get("sources"), str):
+            o["sources"] = [x.strip() for x in o["sources"].split(",") if x.strip()]
+        for key in ("posted_within", "page", "start"):
+            if isinstance(o.get(key), str) and o[key].isdigit():
+                o[key] = int(o[key])
+        tool, args = "jobs_search", {"query": " ".join(words), **o, **({"follow": True} if follow else {})}
+        needed = bool(words) or bool(o.get("url")) or bool(o.get("company"))
     elif command == "social":
         words, o = parse(rest, {"-n": "num_results", "--sort": "sort", "--window": "window"})
         tool, args, needed = "social_fetch", {"target": " ".join(words), **o}, bool(words)

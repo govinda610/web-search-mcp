@@ -9,6 +9,7 @@ drops to the back. When every known domain fails, the list is refreshed (at most
 A new domain is only kept if the site's own adapter parses real results from it, so
 parked domains and malware clones that merely answer HTTP 200 are rejected.
 """
+import contextvars
 import re
 import time
 
@@ -31,6 +32,10 @@ SEEDS = {
     # torrentbay answers plain HTTP (through an exit when this network blocks it); the .to domains sit behind Cloudflare checks
     "1337x": ["https://1337x.torrentbay.to", "https://1337xx.to", "https://1337x.to", "https://1337x.st", "https://x1337x.ws"],
 }
+
+
+# (site, base): while set, call() for that site tries only that one domain and changes nothing (mirror_sweep tests each domain)
+ONLY: contextvars.ContextVar[tuple[str, str] | None] = contextvars.ContextVar("mirrors_only", default=None)
 
 
 class MirrorError(Exception):
@@ -105,8 +110,14 @@ async def refresh(site: str, updates: dict) -> list[str]:
 
 async def call(site: str, seeds: list[str], updates: dict, attempt):
     """Run attempt(base_url) against the site's domains until one succeeds."""
+    only = ONLY.get()
+    if only and only[0] == site:
+        return await attempt(only[1])
     state = _load()
     entry = state.setdefault(site, {"domains": list(seeds), "refreshed": 0})
+    if entry.get("seeds") != list(seeds) or entry.get("updates") != updates:  # what the daily sweep needs to re-check this site
+        entry["seeds"], entry["updates"] = list(seeds), dict(updates)
+        _save(state)
     domains = entry["domains"] + [d for d in seeds if d not in entry["domains"]]
     errors = []
 

@@ -29,6 +29,17 @@ if [ "$before" != "$after" ]; then
   log "$(deploy/restart.sh 2>&1)"
 fi
 
+# Mirror upkeep: test every known and newly listed domain of the sites whose domains keep changing (LibGen, 1337x, YTS...)
+# with each site's own reader, and put the working ones first, so a dead domain is replaced before anyone searches.
+# Report: state/mirrors-report.json. By hand: uv run mirror_sweep.py [site...]
+if [ "${UPDATE_MIRRORS:-1}" = 0 ]; then
+  log "mirror sweep skipped (UPDATE_MIRRORS=0)"
+elif out=$(timeout 3600 uv run --quiet mirror_sweep.py 2>&1); then
+  log "$(printf '%s\n' "$out" | grep '^mirrors:' | tail -n 1)"
+else
+  log "mirror sweep: FAILED. $(printf '%s\n' "$out" | tail -n 2 | tr '\n' ' ')"
+fi
+
 # Smoke-test every tool against the live sources (imports the code on disk, no server restart). A failed
 # case becomes a health alert in the alerts queue (alerts(action="list")); the table is in
 # state/capability-latest.json. Run by hand with: uv run capability.py [--fast]

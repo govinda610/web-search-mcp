@@ -2,6 +2,7 @@
 tabs in the background so they don't steal focus, and detect login walls. Read-only: callers
 render and read pages, never post, like or follow."""
 import asyncio
+import contextlib
 import fcntl
 import json
 import os
@@ -285,6 +286,33 @@ async def open_isolated(b, bcdp, context_id: str = ""):
                     return page, context_id
         await asyncio.sleep(0.1)
     raise RuntimeError("the isolated tab did not appear in Chrome")
+
+
+async def render_clean(url: str, js: str, timeout: int = 45, settle: float = 5, scrolls: int = 0) -> str:
+    """What `js` returns on `url` read in a clean browser context of the agent Chrome: no cookies or login. For a site
+    whose signed-in pages stop doing what is needed (Naukri's premium layout ignores the search words); the user's own
+    session is untouched and the context is thrown away afterwards."""
+    await pace(urlparse(url).hostname or "")
+    async with _tab_slots, browser() as b:
+        bcdp = await b.new_browser_cdp_session()
+        try:
+            page, context_id = await open_isolated(b, bcdp)
+            try:
+                await goto(page, url, timeout)
+                await asyncio.sleep(settle)
+                await dismiss_consent(page)
+                for _ in range(scrolls):
+                    await page.mouse.wheel(0, random.randint(1400, 2200))
+                    await asyncio.sleep(random.uniform(1.2, 2.6))
+                return await page.evaluate(js)
+            finally:
+                with contextlib.suppress(Exception):
+                    await page.close()
+                with contextlib.suppress(Exception):
+                    await bcdp.send("Target.disposeBrowserContext", {"browserContextId": context_id})
+        finally:
+            with contextlib.suppress(Exception):
+                await bcdp.detach()
 
 
 async def pace(host: str) -> None:

@@ -1933,7 +1933,7 @@ async def jobs_boards_tests():
     jobs_tool = await err(server.jobs_search(query="", url=""))
     ok("jobs boards: jobs_search needs a query or a url", "query" in jobs_tool and "url" in jobs_tool, jobs_tool)
     try:
-        await jobs.health("glassdoor")
+        await jobs.health("no-such-board")
         unknown = ""
     except ValueError as e:
         unknown = str(e)
@@ -2098,12 +2098,16 @@ async def jobs_sources_tests():
     """Offline: the Indian and remote job boards' parsers on saved pages and JSON (tests_data/), network patched out."""
     sys.path.insert(0, str(Path(__file__).parent / "tests_data"))
     try:
+        import jobs_global_check
+        import jobs_india2_check
         import jobs_india_check
         import jobs_remote_check
     finally:
         sys.path.pop(0)
     for label, check in (("foundit, Shine, Hirist, iimjobs, Apna: URLs, rows, details", jobs_india_check.jobs_india_tests),
-                         ("We Work Remotely, Working Nomads, Jobicy: rows, location rule, details", jobs_remote_check.jobs_remote_tests)):
+                         ("We Work Remotely, Working Nomads, Jobicy: rows, location rule, details", jobs_remote_check.jobs_remote_tests),
+                         ("Glassdoor (signed-in Chrome): URL scheme, rows, ages, details", jobs_india2_check.jobs_india2_tests),
+                         ("YC, Work at a Startup, Remote Rocketship, 4 Day Week, Built In, Wellfound", jobs_global_check.jobs_global_tests)):
         try:
             await check()
             ok(f"jobs sources: {label}", True)
@@ -2670,6 +2674,61 @@ async def solver_click_tests():
        first and 120 < x < 145 and 225 < y < 240 and len(page.mouse.moves) >= 2 and not Frame.clicks, (x, y, page.mouse.moves[:2]))
     second = await solver._click_if_asked(page, 1)
     ok("solver: the second attempt clicks the middle of the frame", second and Frame.clicks == ["middle"])
+
+
+async def mirror_sweep_tests():
+    """Offline: the daily sweep tests each candidate with the site's own reader, one domain at a time, and reorders."""
+    import media_sources as ms
+    import mirror_sweep as msw
+
+    real = (mirrors.STATE, mirrors._state, msw.REPORT, dict(msw.CANARIES), mirrors.refresh, msw.from_search)
+    tmp = Path(tempfile.mkdtemp())
+    mirrors.STATE, mirrors._state, msw.REPORT = tmp / "m.json", None, tmp / "r.json"
+    good = {"https://fastsite.example": 0.0, "https://slowsite.example": 0.05}
+    tried = []
+
+    async def reader(query, limit, category=""):
+        async def attempt(base):
+            tried.append(base)
+            if base not in good:
+                raise RuntimeError("parked domain")
+            await asyncio.sleep(good[base])
+            return [{"title": "x"}]
+        return await mirrors.call("fakesite", ["https://deadsite.example", "https://slowsite.example"], {"prowlarr": "fakesite"}, attempt)
+
+    async def fake_refresh(site, updates):
+        return ["https://fastsite.example", "https://clone-elsewhere.example"]
+
+    async def fake_search(word):
+        return ["https://fakesite-proxy.example"]
+    ms.fake_reader = reader
+    msw.CANARIES = {"fakesite": ("fake_reader", "q", "", "site")}
+    mirrors.refresh, msw.from_search = fake_refresh, fake_search
+    try:
+        first = await reader("q", 3)
+        normal_tried = list(tried)
+        tried.clear()
+        report = await msw.sweep(["fakesite"])
+        order = mirrors._load()["fakesite"]["domains"]
+        good.clear()  # a night when nothing answers
+        await msw.sweep(["fakesite"])
+        kept = mirrors._load()["fakesite"]["domains"]
+        mirrors._load()["fakesite"]["health"]["https://fakesite-proxy.example"]["fail_since"] -= msw.DROP_AFTER + 1
+        await msw.sweep(["fakesite"])
+        after_drop = mirrors._load()["fakesite"]["domains"]
+    finally:
+        mirrors.STATE, mirrors._state, msw.REPORT, msw.CANARIES, mirrors.refresh, msw.from_search = real
+        del ms.fake_reader
+    ok("mirror sweep: a normal call records the site's seeds and update sources for the sweep",
+       bool(first) and normal_tried[:2] == ["https://deadsite.example", "https://slowsite.example"])
+    ok("mirror sweep: every candidate is tested alone (saved, seeds, maintained lists, search; name-matching hosts only)",
+       set(tried) == {"https://slowsite.example", "https://deadsite.example", "https://fastsite.example", "https://fakesite-proxy.example"}, tried)
+    ok("mirror sweep: working domains go first, fastest first", order[:2] == ["https://fastsite.example", "https://slowsite.example"]
+       and report[0]["working"] == order[:2], order)
+    ok("mirror sweep: a night with nothing working keeps the old order", kept == order, kept)
+    ok("mirror sweep: a non-seed domain dead for the drop period is removed; seeds stay",
+       "https://fakesite-proxy.example" not in after_drop and "https://deadsite.example" in after_drop, after_drop)
+    ok("mirror sweep: the report is written and summarised", "fakesite" in msw.summary(report) and (tmp / "r.json").exists())
 
 
 async def shopping_tests():
@@ -3782,7 +3841,7 @@ async def main():
     _reset()
     groups = (unit_tests, telegram_files_tests, agent_tests, search_tests, paper_tests, fetch_tests, reddit_tests, social_tests, download_tests, discover_tests,
               llm_tests, research_tests, degradation_tests, media_tests, media_quality_tests, data_tests, usage_test,
-              browser_tests, browser_full_tests, jobs_boards_tests, jobs_company_tests, jobs_sources_tests, social_lists_tests, agent_ease_tests, browser_protocol_tests, egress_tests, solver_click_tests, transport_stdio, transport_http, accounts_tests, personal_tests, chat_tests, toolsearch_tests, jobs_tests, shopping_tests,
+              browser_tests, browser_full_tests, jobs_boards_tests, jobs_company_tests, jobs_sources_tests, social_lists_tests, agent_ease_tests, browser_protocol_tests, egress_tests, solver_click_tests, mirror_sweep_tests, transport_stdio, transport_http, accounts_tests, personal_tests, chat_tests, toolsearch_tests, jobs_tests, shopping_tests,
               ocr_tests, alerts_tests, genuine_tests, searchquality_tests)
     only = [a for a in sys.argv[1:] if not a.startswith("--")]  # e.g. `uv run test_stack.py media_tests`
     for group in [g for g in groups if not only or g.__name__ in only]:
