@@ -21,7 +21,7 @@ but are not listed, so a small model sees one tool per job. Parameters shown are
 | `knowledge_search(query, sites, num_results)` | Sites that web search indexes poorly, asked through their own APIs in parallel. 36 sources, listed below. Default: wikipedia, hackernews, stackoverflow, github, openreview, huggingface_papers |
 | `live_data(kind, query)` | Current numbers: stocks, currency, crypto, weather, economy, places, SEC filings, flights, sports, weather alerts, Spotify, Twitch. Kinds listed below |
 | `reviews(kind, query, num_results)` | Ratings, counts and 1-4 review excerpts per source, labelled positive or negative, from several review sites at once. Kinds listed below. A source that found a different thing says "no matching result" and the others still count. If the first line is `LOGIN NEEDED: ...`, log in in the agent Chrome and call again |
-| `jobs_search(query, location, sources, num_results, posted_within, sort, page, url, follow, company)` | Fresh jobs from LinkedIn, Naukri, Indeed, foundit, Shine, Hirist, iimjobs, Apna, remote boards and 130+ companies' own boards (Workday, Greenhouse, Lever, Ashby...). `url` = one job in full, `follow=true` = and the company's own posting with its apply link, `company` = one company's board. See "Job boards, company career sites and applying" |
+| `jobs_search(query, location, sources, num_results, posted_within, sort, page, url, follow, company, salary)` | Fresh jobs from LinkedIn, Naukri, Indeed, Glassdoor, foundit, Shine, TimesJobs, Internshala and other Indian boards, UK/US/UAE/Singapore/Australia/Swiss/French boards, remote boards and companies' own boards (Workday, Greenhouse, Lever, Ashby, Oracle...). `salary=true` = what a role pays at `company`. `url` = one job in full, `follow=true` = and the company's own posting with its apply link, `company` = one company's board. See "Job boards, company career sites and applying" |
 | `paper_search(query, num_results, year_from, year_to)` | Papers from arXiv, Semantic Scholar, Google Scholar, PubMed, EuropePMC, OpenAIRE (via SearXNG), plus direct arXiv, Semantic Scholar (`SEMANTIC_SCHOLAR_API_KEY` optional) and OpenAlex (`OPENALEX_API_KEY` optional) APIs, Crossref, bioRxiv/medRxiv and CORE (with `CORE_API_KEY`) in parallel, merged by title: authors, venue, citations, DOI, PDF link |
 | `paper_fetch(ref, save_dir, max_chars, start)` | arXiv id / DOI / URL → full text. DOIs resolve to open-access copies via OpenAlex, then Unpaywall, then Anna's Archive SciDB and LibGen. Optionally saves the PDF |
 | `fetch_page(url, max_chars, start, query, extract, method, as_of, urls)` | Page or PDF → markdown. Reddit, YouTube and social URLs auto-route. `query`: only the most relevant passages, ranked by a small local cross-encoder. `extract`: LLM pulls structured JSON. `method`: force one stage (`plain`, `browser`, `chrome`, `tor`, `archive`). `as_of` (`2019`, `2019-06`, `2019-06-01`): the Wayback Machine copy closest to that date. `urls`: up to 20 pages at once instead of `url`, one section each, a failed page shows why without sinking the batch. Long documents are paged with `start`. Also accepted, not advertised: `max_age` (oldest cached copy to accept in seconds, `0` = live) |
@@ -595,24 +595,36 @@ Limits: replies under a comment ("View all N replies") stay collapsed (open them
 rate-limits is slowed by the pauses, not tricked; `num_results` goes to 2000.
 
 ### Job boards, company career sites and applying
-`jobs_search` covers three kinds of source (`sources=[...]`; the default set is the keyless public ones):
+`jobs_search` covers these sources (`sources=[...]`; the default set is the keyless public ones). A group name works too:
+`india`, `internships`, `remote`, `startups`, or a country code (`uk`, `us`, `ae`, `sg`, `ch`, `au`, `fr`).
 
 | Kind | Sources | How it is read |
 |---|---|---|
-| Logged-in boards | `linkedin`, `naukri`, `indeed` | the agent Chrome, read-only and paced. Rows carry salary, experience, skills, type and posted age |
-| Indian boards | `foundit`, `shine`, `hirist`, `iimjobs`, `apna` | public JSON/HTML over plain HTTP, no login |
+| Big boards | `linkedin`, `naukri`, `indeed`, `glassdoor` | the data the site itself loads first (LinkedIn's guest job API, Naukri's search JSON, Indeed's embedded results, Glassdoor's page data), the page layout as a fallback; LinkedIn tries the signed-in view first. Rows carry salary, experience, skills, type and posted age |
+| Indian boards | `foundit`, `shine`, `hirist`, `iimjobs`, `apna`, `timesjobs`, `unstop`, `internshala`, `internshala_internships` | public JSON APIs and page data, no login |
+| Country boards | `reed` (UK), `dice` (US), `bayt` (UAE), `jobstreet` (Singapore), `seek` (Australia), `jobup` (Switzerland), `hellowork` (France) | public APIs and page data; Bayt and HelloWork from the page cards (nothing structured there) |
 | Remote boards | `weworkremotely`, `workingnomads`, `jobicy`, `remotive`, `himalayas`, `remoteok`, `arbeitnow` | public feeds |
 | Startups and global | `ycombinator`, `workatastartup` (YC), `wellfound`, `remoterocketship`, `builtin`, `fourdayweek` | public pages and JSON |
-| Signed-in extra | `glassdoor` (ratings, salary estimates) | the agent Chrome |
-| Companies' own boards | `ats` (130+ companies on Workday, Greenhouse, Lever, Ashby, SmartRecruiters, Workable), `hn` | the applicant systems' public APIs |
+| Companies' own boards | `ats` (130+ companies on Workday, Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Oracle Cloud HCM), `companies` (finds more such boards for the role by web search and remembers them in `state/jobs-companies-found.json`), `hn` | the applicant systems' public APIs |
+
+Why the order "API, then embedded JSON, then page layout": a site's redesign changes class names and layout often, its data
+rarely. Readers that depend on the layout are the fallback, and `jobs.health` catches them when they break. Not covered (with
+the reason in the module docstrings): Cutshort, Instahyre and AmbitionBox jobs (nothing without a login or a bot check),
+Freshersworld, NCS (encrypted API), StepStone/Totaljobs/CV-Library, the German Federal Employment Agency (down when tested),
+Japan's boards (bot walls), InfoJobs Italy (closed), Canada's Job Bank and Eluta.
+
+**Salaries:** `jobs_search(company="Flipkart", query="data scientist", salary=true)` (or `ws jobs "data scientist" --company
+Flipkart --salary`) gives levels.fyi total compensation (in USD, mostly tech) and AmbitionBox India CTC, each with its median,
+percentiles and number of salaries.
 
 `posted_within=1` means the last 24 hours, `sort="date"` newest first (re-sorted by posted age, which is "8 minutes ago" on
 LinkedIn and "Just now" on Naukri; a board that shows no age says "within 1 day" or nothing: nothing is invented), `page` goes
-deeper. Instahyre and Cutshort are not sources: logged out, Instahyre ignores the query and Cutshort lists nothing.
+deeper.
 
 **One job in full:** `jobs_search(url=...)`: description, salary, experience, applicants, skills, requisition number. For
-a posting on Workday, Greenhouse, Lever, Ashby, SmartRecruiters, Workable or Recruitee it comes from the system's own API,
-complete. **To the company's own posting:** `jobs_search(url=<LinkedIn/Naukri/Indeed/... job>, follow=true)` also looks for the
+a posting on Workday, Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Recruitee or Oracle Cloud HCM it comes from the
+system's own API, complete; any other careers page is read through the schema.org `JobPosting` data it carries for Google
+Jobs. `fetch_page` and `browser` open on a job page add a one-line pointer to `jobs_search`. **To the company's own posting:** `jobs_search(url=<LinkedIn/Naukri/Indeed/... job>, follow=true)` also looks for the
 company's original: a link inside the description, the same title on the company's public board, then a web search (only
 results on an applicant system or the company's own domain, with a matching title). When it finds one on a known system it reads it
 too, with the `apply:` link. **One company's board:** `jobs_search(company="Nvidia" | "https://x.wd5.myworkdayjobs.com/Site",
@@ -624,7 +636,7 @@ aggregators' own "Apply" and "Apply on company website" buttons are never presse
 application click (and can share the profile) on the user's account. Pressing them, and submitting any application, goes through the
 browser tool's approval gate: the user sees an Allow/Deny each time.
 
-Sign-ins: LinkedIn needs one (a login wall says `LOGIN NEEDED`); Naukri and Indeed work signed out, and signing in
+Sign-ins: LinkedIn's signed-in view needs one (without it the guest API answers); Naukri and Indeed work signed out, and signing in
 (`uv run setup_cli.py connect chrome:naukri`, `chrome:indeed`) is what shows personalised results. `setup status` shows
 which are signed in. LinkedIn is capped at `LINKEDIN_DAILY_PAGES` (120) page views a day so the account isn't flagged.
 Wellfound, Instahyre (signed in), Cutshort and any other site open in the agent Chrome with the browser tool; they have no dedicated source.
