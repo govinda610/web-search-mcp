@@ -173,7 +173,8 @@ CASES = [
          query="python", sources=["hn", "remotive", "himalayas", "remoteok", "arbeitnow"], num_results=5),
     # the job boards the logged-in agent Chrome reads: rows, freshness and one job opened in full
     *[case("jobs_health", "chrome" if b in ("linkedin", "naukri", "indeed") else b, [rf"^OK {b}: \d+ rows"], name=f"jobs: {b} fresh listings + details", board=b, timeout=240)
-      for b in os.environ.get("JOBS_HEALTH_BOARDS", "linkedin,naukri,indeed,glassdoor,foundit,shine,hirist,iimjobs,apna,weworkremotely,workingnomads,ycombinator,workatastartup,remoterocketship,builtin,wellfound").replace(" ", "").split(",") if b],
+      for b in os.environ.get("JOBS_HEALTH_BOARDS", "linkedin,naukri,indeed,glassdoor,foundit,shine,hirist,iimjobs,apna,weworkremotely,workingnomads,ycombinator,workatastartup,remoterocketship,builtin,wellfound,"
+                                        "timesjobs,reed,dice,bayt,jobstreet,seek,jobup,hellowork").replace(" ", "").split(",") if b],
     case("price_history", "pricehistory.app", [r"wh-1000xm5", r"lowest:", r"average:", r"verdict:", r"amazon\.in"],
          name="price_history", product="https://www.amazon.in/dp/B09Y2MYL5C"),  # the product's name too: one run answered with another product
     case("shop_compare", "chrome", [r"₹"], name="shop_compare", query="sony wh-1000xm5", country="IN", timeout=180),
