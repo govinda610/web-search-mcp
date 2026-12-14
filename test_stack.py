@@ -2105,6 +2105,7 @@ async def jobs_sources_tests():
     try:
         import jobs_country_check
         import jobs_global_check
+        import jobs_india3_check
         import jobs_india2_check
         import jobs_india_check
         import jobs_remote_check
@@ -2116,7 +2117,8 @@ async def jobs_sources_tests():
                          ("Glassdoor (signed-in Chrome): URL scheme, rows, ages, details", jobs_india2_check.jobs_india2_tests),
                          ("YC, Work at a Startup, Remote Rocketship, 4 Day Week, Built In, Wellfound", jobs_global_check.jobs_global_tests),
                          ("structured readers: LinkedIn guest, Indeed/Naukri/Glassdoor JSON, levels.fyi, AmbitionBox", jobs_stable_check.jobs_stable_tests),
-                         ("country boards: jobup, Reed, JobStreet, Seek, Dice, Bayt, HelloWork", jobs_country_check.jobs_country_tests)):
+                         ("country boards: jobup, Reed, JobStreet, Seek, Dice, Bayt, HelloWork", jobs_country_check.jobs_country_tests),
+                         ("TimesJobs, Unstop, Internshala jobs and internships", jobs_india3_check.jobs_india3_tests)):
         try:
             await check()
             ok(f"jobs sources: {label}", True)
