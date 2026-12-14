@@ -131,7 +131,7 @@ _WALL_TEXT = re.compile(r"checking your browser|verify(?:ing)? (?:that )?you are
                         r"\bhuman\?|robot or human|unusual traffic|access denied|pardon our interruption|"
                         r"enable javascript and cookies|please enable (?:javascript|js)|press (?:&|and) hold|"
                         r"request unsuccessful|^\W*loading\W*$|"
-                        r"powered and protected by|click the button below to continue shopping|"
+                        r"powered and protected by|click the button below to continue shopping|you'?re not a robot|javascript is disabled|"
                         r"لمتابعة التسوق", re.IGNORECASE | re.MULTILINE)  # Noon's gate; Amazon's "Continue shopping" screen (EN/AR)
 _RETAIL_PATH = re.compile(r"/(?:dp|gp/product|product|products|p|item|itm|seller|sp|ip)/|[?&](?:sku|asin|pid)=", re.IGNORECASE)
 _THIN_CHARS = 350  # of body text, after the page's own header lines

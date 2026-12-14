@@ -26,11 +26,14 @@ import jobs_global
 import jobs_india
 import jobs_india2
 import jobs_remote
+import jobs_stable
+import jobs_structured
 import store
 from net import http
 
 _UA = "web-search-mcp/1.0 (+https://github.com/govinda610/web-search-mcp)"
-_COMPANIES: dict = json.loads((Path(__file__).parent / "jobs_companies.json").read_text())
+_COMPANIES: dict = {**json.loads((Path(__file__).parent / "jobs_companies.json").read_text()),
+                    **store.load_json(store.STATE / "jobs-companies-found.json")}
 _chrome_lock = asyncio.Lock()  # simultaneous CDP targets can abort one another's navigation
 
 
@@ -259,7 +262,21 @@ async def _company_jobs(name: str, entry: dict, query: str) -> list:
     if ats == "workday":
         tenant, wd, site = slug.split("/")
         return await workday(tenant, wd, site, name, query)
+    if ats == "oracle":
+        host, site = slug.split("|")
+        return await oracle_hcm(host, site, name, query)
     return []
+
+
+async def oracle_hcm(host: str, site: str, company: str = "", query: str = "", limit: int = 25) -> list:
+    """An Oracle Cloud HCM career site's postings matching query, newest first (its public REST API)."""
+    kw = f',keyword="{quote(query)}"' if query else ""
+    d = (await http(f"{host}/hcmRestApi/resources/latest/recruitingCEJobRequisitions?onlyData=true&expand=requisitionList"
+                    f"&finder=findReqs;siteNumber={site}{kw},limit={min(limit, 50)},sortBy=POSTING_DATES_DESC")).json()
+    rows = (d.get("items") or [{}])[0].get("requisitionList") or []
+    return [_job("oracle", r.get("Title"), company or host.split("//")[1].split(".")[0], r.get("PrimaryLocation", ""),
+                 f"{host}/hcmUI/CandidateExperience/en/sites/{site}/job/{r.get('Id')}", r.get("PostedDate", ""),
+                 r.get("WorkplaceTypeCode") == "ORA_REMOTE") for r in rows]
 
 
 async def ats_search(query: str, location: str = "", limit: int = 20) -> list:
@@ -629,9 +646,11 @@ async def job_detail(url: str, max_chars: int = 6000, start: int = 0, follow: bo
         place = next((ln for ln in plain if ln != company), "")
         desc = re.sub(r"^\s*Job details.*?\n\s*Full job description\s*\n", "", r["desc"], count=1, flags=re.S | re.I)
         d = {"title": r["title"], "company": company, "location": place, "facts": [salary, *types], "desc": desc.strip()}
-    else:
-        _, text = await fetch.fetch_text(url, 25, max_age=0)
-        return text if start else fetch.window(text, 0, max_chars)
+    else:  # any other job page: its schema.org JobPosting (layout-independent), else the page as text
+        page = await fetch.fetch(url, 25, interactive=False, deadline=60)
+        d = jobs_structured.jobposting(page.body.decode("utf-8", "ignore"))
+        if not d:
+            return page.text if start else fetch.window(page.text, 0, max_chars)
     d["url"] = url
     text = _detail_text(d, max_chars, start)
     return text + await _follow_note(url, d, max_chars) if follow and not start else text
@@ -670,6 +689,9 @@ _BOARD_LINK = re.compile(r"https?://[^\s\"'<>\\]*?(?:greenhouse\.io|lever\.co|as
 
 def _parse_board(link: str):
     link = link.rstrip("\\")
+    m = re.search(r"(https://[\w.-]+\.oraclecloud\.com)/hcmUI/CandidateExperience/[a-z]{2}/sites/([\w-]+)", link)
+    if m:
+        return "oracle", f"{m.group(1)}|{m.group(2)}"
     m = re.search(r"(?:job-boards|boards)\.greenhouse\.io/(?:embed/job_board\?for=)?([\w-]+)", link)
     if m:
         return "greenhouse", m.group(1)
@@ -692,6 +714,22 @@ def _parse_board(link: str):
     if m:
         return "smartrecruiters", m.group(1)
     return None
+
+
+DISCOVERED = store.STATE / "jobs-companies-found.json"  # boards found by discover(); the shipped registry stays as it is
+
+
+def remember_boards(boards: list) -> None:
+    """Add (ats, slug) boards found by a search to the registry, so ats_search and company= know them from now on."""
+    found = store.load_json(DISCOVERED)
+    known = {(e["ats"], e["slug"]) for e in [*_COMPANIES.values(), *found.values()]}
+    for ats, slug in boards:
+        if (ats, slug) in known:
+            continue
+        name = (slug.split("|")[0].split("//")[-1].split(".")[0] if ats == "oracle" else slug.split("/")[0]).replace("-", " ").title()
+        found[name if name not in _COMPANIES else f"{name} ({ats})"] = {"ats": ats, "slug": slug}
+    store.save_json(DISCOVERED, found)
+    _COMPANIES.update(found)
 
 
 async def resolve_company(name: str) -> dict:
@@ -720,9 +758,40 @@ async def resolve_company(name: str) -> dict:
 
 # ---------------------------------------------------------------- search
 
+def _layered(name: str, first, second):
+    """A board read two ways: `first`, and when it fails or finds nothing, `second`. The structured readers (an API, the
+    JSON a page embeds) come first for Naukri, Indeed and Glassdoor because a redesign of the page doesn't break them; for
+    LinkedIn the signed-in reader comes first (personalised results), the logged-out guest API second."""
+    async def read(query, location="", limit=25, **opts):
+        problems = []
+        for reader in (first, second):
+            try:
+                rows = await reader(query, location, limit, **opts)
+            except chrome.LoginRequired:
+                if reader is second:
+                    raise
+                problems.append("login needed")
+                continue
+            except Exception as e:  # noqa: BLE001 - the other reader may still work
+                problems.append(f"{type(e).__name__}: {e}"[:120])
+                continue
+            if rows:
+                return rows
+        if problems:
+            raise RuntimeError(f"{name}: " + "; ".join(problems))
+        return []
+    read.__name__ = name
+    return read
+
+
 SOURCES = {"ats": ats_search, "hn": hn_hiring, "remotive": remotive, "himalayas": himalayas,
-           "remoteok": remoteok, "arbeitnow": arbeitnow, "linkedin": linkedin_jobs, "naukri": naukri_jobs,
-           "indeed": indeed_jobs, **jobs_india.SOURCES, **jobs_india2.SOURCES, **jobs_remote.SOURCES, **jobs_global.SOURCES}
+           "remoteok": remoteok, "arbeitnow": arbeitnow,
+           "linkedin": _layered("linkedin", linkedin_jobs, jobs_stable.linkedin_guest_jobs),
+           "naukri": _layered("naukri", jobs_stable.naukri_json_jobs, naukri_jobs),
+           "indeed": _layered("indeed", jobs_stable.indeed_json_jobs, indeed_jobs),
+           **jobs_india.SOURCES, **jobs_india2.SOURCES, **jobs_remote.SOURCES, **jobs_global.SOURCES,
+           "glassdoor": _layered("glassdoor", jobs_stable.glassdoor_json_jobs, jobs_india2.glassdoor_jobs),
+           "companies": jobs_structured.discover}  # any company's own Workday/Greenhouse/Lever/Ashby/Oracle board, found by search
 BOARDS = {"linkedin", "naukri", "indeed"}  # the logged-in agent Chrome: take posted_within, sort and page
 INDIA = set(jobs_india.SOURCES) | set(jobs_india2.SOURCES)  # foundit, shine, hirist, iimjobs, apna: plain HTTP, same options
 REMOTE = set(jobs_remote.SOURCES) | set(jobs_global.SOURCES)  # remote and global startup boards: most ignore page and posted_within (filtered here)
@@ -763,6 +832,35 @@ async def search(query: str, location: str = "", sources: list | None = None, li
                 block += f"\n(source: {_ATTRIBUTION[name]})"
             parts.append(f"== {name} ==\n{block}")
     return f"sources: {', '.join(notes)}\n\n" + "\n\n".join(parts)
+
+
+def _money(v, cur: str) -> str:
+    if v in (None, ""):
+        return "?"
+    v = float(v)
+    if cur == "INR":
+        return f"₹{v / 100000:.1f}L"
+    return f"{cur + ' ' if cur and cur != 'USD' else '$'}{v / 1000:,.0f}k"
+
+
+async def salary(company: str, role: str) -> str:
+    """What `role` earns at `company`: levels.fyi (total compensation, mostly US/global tech) and AmbitionBox (India CTC),
+    each with its sample size, read from the sites' embedded data."""
+    runs = await asyncio.gather(jobs_stable.levelsfyi_salary(company, role), jobs_stable.ambitionbox_salary(company, role),
+                                return_exceptions=True)
+    out = []
+    for name, r in zip(("levels.fyi", "AmbitionBox"), runs):
+        if isinstance(r, Exception):
+            out.append(f"{name}: no data ({str(r)[:100]})")
+            continue
+        cur = "USD" if name == "levels.fyi" else r.get("currency", "")  # levels.fyi stores amounts in USD whatever the location
+        pct = r.get("percentiles") or {}
+        spread = pct.get("tc") if isinstance(pct.get("tc"), dict) else pct
+        band = " · ".join(f"{k} {_money(spread.get(k), cur)}" for k in ("p10", "p25", "p50", "p75", "p90") if isinstance(spread, dict) and spread.get(k))
+        out.append(f"{name}: {r.get('company') or company} · {r.get('role') or role} · {r.get('location', '')} · median "
+                   f"{_money(r.get('median'), cur)} a year · {r.get('count', 0)} salaries" + (f" · {band}" if band else "")
+                   + (f" · as of {str(r['as_of'])[:10]}" if r.get("as_of") else ""))
+    return "\n".join(out)
 
 
 async def company_search(company: str, query: str = "", location: str = "", limit: int = 20, posted_within: int = 0) -> str:

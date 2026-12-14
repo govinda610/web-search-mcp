@@ -599,6 +599,8 @@ async def jobs_search(
     follow: Annotated[bool, Field(description=(
         "url on a LinkedIn/Naukri/Indeed/other aggregator job: also find the company's OWN posting (its Workday/Greenhouse/Lever/"
         "Ashby page, with the full description, requisition number and apply link) and read it."))] = False,
+    salary: Annotated[bool, Field(description=(
+        "With company and query (the role): what that role earns there, from levels.fyi and AmbitionBox, with sample sizes."))] = False,
     company: Annotated[str, Field(description=(
         "One company's own board instead of a search: a name (\"Nvidia\", \"Capgemini\") or its careers URL (any Workday site "
         "https://x.wd5.myworkdayjobs.com/Site, Greenhouse, Lever, Ashby...). query then filters its jobs; empty = newest."))] = "",
@@ -611,6 +613,8 @@ async def jobs_search(
     try:
         if url:
             return await jobs.job_detail(url, 6000, start, follow)
+        if company and salary:
+            return await jobs.salary(company, query or "software engineer")
         if company:
             return await jobs.company_search(company, query, location, num_results, posted_within)
         if not query:

@@ -53,6 +53,7 @@ HELP = """ws: web tools. Run with the bash tool, e.g. bash: ws search "query". L
   ws prices PRODUCT [--country US] [--history]   prices across stores, or price history
   ws jobs QUERY [--in PLACE] [--sources linkedin,naukri,...] [--days 1]   jobs, newest first; boards: ws help jobs_search
   ws jobs --url JOB_URL [--follow]      one job in full; --follow also finds the company's own posting
+  ws jobs ROLE --company NAME --salary  what the role pays there (levels.fyi, AmbitionBox)
   ws browse open URL | state | click N | type N TEXT | read ...   the logged-in browser (ws help browse)
   ws tools | ws help TOOL | ws find "need"   list tools, one tool's card, search
   ws call TOOL '{"arg": "value"}'       run any tool (browser, media...)
@@ -245,6 +246,9 @@ def request_for(command: str, rest: list[str]) -> tuple[str, dict]:
         words, o = parse([w for w in rest if w != "--follow"], {"--in": "location", "--sources": "sources", "--days": "posted_within",
                                                                 "-n": "num_results", "--url": "url", "--company": "company",
                                                                 "--page": "page", "--start": "start"})
+        if "--salary" in rest:
+            words = [w for w in words if w != "--salary"]
+            o["salary"] = True
         if isinstance(o.get("sources"), str):
             o["sources"] = [x.strip() for x in o["sources"].split(",") if x.strip()]
         for key in ("posted_within", "page", "start"):

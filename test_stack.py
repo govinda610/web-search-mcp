@@ -1886,11 +1886,16 @@ async def jobs_boards_tests():
         jobs.chrome.render = fake([{"title": "Old", "company": "A", "location": "X", "posted": "3+ weeks ago", "url": "https://www.naukri.com/job-listings-old"},
                                    {"title": "Hours", "company": "B", "location": "X", "posted": "5 hours ago", "url": "https://www.naukri.com/job-listings-h"},
                                    {"title": "New", "company": "C", "location": "X", "posted": "Just now", "url": "https://www.naukri.com/job-listings-n"}])
-        out = await jobs.search("data scientist", "Bangalore", ["naukri"], 10, posted_within=2, sort="date", page=2)
+        layered = jobs.SOURCES["naukri"]
+        jobs.SOURCES["naukri"] = jobs.naukri_jobs  # this test fakes the page reader; the structured one is tested in jobs_sources
+        try:
+            out = await jobs.search("data scientist", "Bangalore", ["naukri"], 10, posted_within=2, sort="date", page=2)
+        finally:
+            jobs.SOURCES["naukri"] = layered
         titles = [ln.split(" · ")[0] for ln in out.splitlines() if " · " in ln]
         ok("jobs boards: search keeps only fresh rows, newest first, and says what it dropped",
            titles == ["New", "Hours"] and "1 older than 2d dropped" in out.splitlines()[0], out[:200])
-        ok("jobs boards: search passes the page to the board", "-2?" in seen[-1], seen[-1])
+        ok("jobs boards: search passes the page to the board", any("-2?" in u for u in seen[-3:]), seen[-3:])
         ok("jobs boards: every source is known", {"linkedin", "naukri", "indeed"} <= set(jobs.SOURCES) and jobs.BOARDS == {"linkedin", "naukri", "indeed"})
     finally:
         jobs.chrome.render = real_render
@@ -2102,12 +2107,14 @@ async def jobs_sources_tests():
         import jobs_india2_check
         import jobs_india_check
         import jobs_remote_check
+        import jobs_stable_check
     finally:
         sys.path.pop(0)
     for label, check in (("foundit, Shine, Hirist, iimjobs, Apna: URLs, rows, details", jobs_india_check.jobs_india_tests),
                          ("We Work Remotely, Working Nomads, Jobicy: rows, location rule, details", jobs_remote_check.jobs_remote_tests),
                          ("Glassdoor (signed-in Chrome): URL scheme, rows, ages, details", jobs_india2_check.jobs_india2_tests),
-                         ("YC, Work at a Startup, Remote Rocketship, 4 Day Week, Built In, Wellfound", jobs_global_check.jobs_global_tests)):
+                         ("YC, Work at a Startup, Remote Rocketship, 4 Day Week, Built In, Wellfound", jobs_global_check.jobs_global_tests),
+                         ("structured readers: LinkedIn guest, Indeed/Naukri/Glassdoor JSON, levels.fyi, AmbitionBox", jobs_stable_check.jobs_stable_tests)):
         try:
             await check()
             ok(f"jobs sources: {label}", True)
