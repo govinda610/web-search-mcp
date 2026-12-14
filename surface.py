@@ -539,4 +539,9 @@ def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged too
             params = {k: v for k, v in locals().items() if k not in ("action", "ctx", "steps")}
             if action == "batch":
                 return await _batch(steps or [], ctx)
-            return await _act(action, params, ctx)
+            out = await _act(action, params, ctx)
+            if action == "open" and isinstance(out, str) and params.get("url"):
+                import hints
+                tip = hints.for_url(params["url"], {"jobs_search"} if "jobs_search" in s.ENABLED else set())
+                out = f"{out}\n{tip}" if tip.startswith("Tip: jobs_search") else out
+            return out

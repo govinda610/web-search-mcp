@@ -35,8 +35,19 @@ def for_query(query: str, enabled: set, skip: tuple = ()) -> str:
     return ""
 
 
+_JOB_PAGE = re.compile(
+    r"linkedin\.com/jobs|naukri\.com/|indeed\.[a-z.]+/(?:viewjob|jobs|rc/clk|m/)|glassdoor\.[a-z.]+/(?:job|Job)|foundit\.in/|"
+    r"shine\.com/jobs|hirist\.|iimjobs\.com|apna\.co/job|myworkdayjobs\.com|greenhouse\.io|jobs\.lever\.co|jobs\.ashbyhq\.com|"
+    r"smartrecruiters\.com|workable\.com|oraclecloud\.com/hcmUI|reed\.co\.uk/jobs|dice\.com/job|seek\.com\.au/job|"
+    r"jobstreet\.com/job|bayt\.com/.*/jobs?/|jobup\.ch/.*/jobs|hellowork\.com/.*/emplois|wellfound\.com/(?:jobs|company)|"
+    r"weworkremotely\.com/remote-jobs|ycombinator\.com/(?:jobs|companies/.+/jobs)", re.I)
+
+
 def for_url(url: str, enabled: set) -> str:
-    """A tip for a fetched URL, or "": a store's product page."""
+    """A tip for a fetched or opened URL, or "": a job board page or a store's product page."""
+    if "jobs_search" in enabled and _JOB_PAGE.search(url):
+        return ('Tip: jobs_search(url="<this job link>") reads a job in full (description, skills, salary, apply link) in one '
+                'call; jobs_search(query, location, sources=[...]) lists a board\'s jobs without clicking through pages.')
     parsed = urlparse(url)
     if not _SHOP_HOST.search(parsed.netloc + "."):
         return ""
