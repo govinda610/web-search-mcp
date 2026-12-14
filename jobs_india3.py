@@ -161,6 +161,9 @@ async def unstop_jobs(query: str, location: str = "", limit: int = 25, posted_wi
                               (r.get("approved_date") or r.get("updated_at") or "")[:10], remote,
                               salary=salary, jtype=detail.get("timing", ""),
                               skills=[str(s.get("skill") or s.get("skill_name") or "") for s in skills]))
+    words = {w for w in re.findall(r"[a-z]+", query.lower()) if len(w) > 2}
+    if words:  # its keyword match is loose (sales and CRM roles for "data scientist"): keep rows that name the role
+        rows = [r for r in rows if words & set(re.findall(r"[a-z]+", (r["title"] + " " + " ".join(r.get("skills") or [])).lower()))]
     if location:  # the site's own search ignores its location filter, so the place is checked here
         wanted = set(re.findall(r"[a-z]+", location.lower()))
         rows = [r for r in rows if r["remote"] or wanted & set(re.findall(r"[a-z]+", r["location"].lower()))]
@@ -298,14 +301,14 @@ async def internshala_internships(query: str, location: str = "", limit: int = 2
 
 
 _INTERN_JS = """() => {
-  const q = s => { const e = document.querySelector(s); return e ? (e.innerText || '').trim() : ''; };
-  return JSON.stringify({h1: q('h1'), text: document.body ? document.body.innerText : ''});
+  const h1 = document.querySelector('h1');
+  return JSON.stringify({h1: h1 ? h1.innerText.trim() : '', text: document.body ? document.body.innerText : ''});
 }"""
 
 
 def _internshala_has_job(data: dict) -> bool:
     """Whether a read Internshala page carries a posting (the expired ones show the home page instead)."""
-    return bool(re.search(r"About the (job|internship)|Job Description", data.get("text") or ""))
+    return bool(re.search(r"About the (job|internship)", data.get("text") or ""))
 
 
 async def internshala_detail(url: str) -> dict | None:
@@ -335,30 +338,34 @@ async def internshala_detail(url: str) -> dict | None:
     lines = [ln.strip() for ln in (data.get("text") or "").splitlines() if ln.strip()]
     h1 = data.get("h1") or ""
     title = h1.replace(" - Internship", "").strip()
-    at = max((i for i, ln in enumerate(lines) if h1 and h1 in ln), default=-1)
-    body = lines[at + 1:] if at >= 0 else lines
-    body = [ln for ln in body if ln not in ("Actively hiring",)]
-    if body and body[0] == title:  # the page repeats the title under the heading
-        body = body[1:]
-    company = body[0] if body else ""
-    place = ""
-    for ln in body[1:]:
-        if re.match(r"(START DATE|DURATION|STIPEND|CTC|SALARY|EXPERIENCE|APPLY BY|Posted)\b", ln):
-            break
-        place = ln
-        break
-    labels = ("START DATE", "DURATION", "STIPEND", "CTC (ANNUAL)", "SALARY", "EXPERIENCE", "APPLY BY", "Posted")
-    facts = [f"{ln}: {body[i + 1]}" for i, ln in enumerate(body[:-1]) if ln in labels]
-    facts += [ln for ln in body if re.match(r"Posted .* ago", ln)]
+    labels = ("START DATE", "DURATION", "STIPEND", "CTC (ANNUAL)", "SALARY", "EXPERIENCE", "APPLY BY")
+    first_label = next((i for i, ln in enumerate(lines) if ln in labels), len(lines))
+    facts = []
+    i = first_label
+    while i < len(lines) - 1 and len(facts) < 8:
+        if lines[i] in labels and lines[i + 1] not in labels:
+            facts.append(f"{lines[i]}: {lines[i + 1]}")
+            i += 2
+        else:
+            i += 1
+    head = [ln for ln in lines[max(0, first_label - 3):first_label] if ln]
+    if head and head[0] == title:  # the page repeats the title under the heading
+        head = head[1:]
+    company = head[0] if head else ""
+    place = head[1] if len(head) > 1 else ""
+    facts += [ln for ln in lines if re.match(r"Posted .* ago", ln)]
     desc = ""
-    for marker in ("About the internship", "About the job", "Job Description"):
-        if marker in body:
-            desc = "\n".join(body[body.index(marker) + 1:])
+    for marker in ("About the internship", "About the job"):
+        if marker in lines:
+            start = lines.index(marker) + 1
+            stop = next((j for j in range(start, len(lines))
+                         if lines[j] in ("Skill(s) required", "Who can apply", "Other requirements")), len(lines))
+            desc = "\n".join(lines[start:stop])
             break
     skills = []
-    if "Skill(s) required" in body:
-        i = body.index("Skill(s) required") + 1
-        for ln in body[i:]:
+    if "Skill(s) required" in lines:
+        i = lines.index("Skill(s) required") + 1
+        for ln in lines[i:]:
             if re.match(r"(Earn certifications|Learn |Who can apply|Other requirements|About |Number of openings|Salary)", ln):
                 break
             skills.append(ln)
