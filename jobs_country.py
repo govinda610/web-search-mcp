@@ -6,9 +6,11 @@ serves it to any logged-out visitor:
  - reed.co.uk (reed): __NEXT_DATA__ of https://www.reed.co.uk/jobs/<slug>-jobs[-in-<place>] — title, employer,
    location, salary range and display date on every row. Detail reader: the job page's own __NEXT_DATA__.
  - sg.jobstreet.com (jobstreet) and seek.com.au (seek): window.SEEK_REDUX_DATA in the server-state script of
-   https://<host>/<slug>-jobs[-in-<place>] (results.results.jobs[]: title, companyName, listingDate, locations,
-   salaryLabel, teaser); one parser for both. Jobstreet answers plain HTTP; Seek needs fetch.fetch's browser
-   (plain requests get a wall). Job URL /job/<id>. Detail reader: the job page's own SEEK_REDUX_DATA.
+   https://<host>/<slug>-jobs[?where=<place>|?location=<place>] (results.results.jobs[]: title, companyName,
+   listingDate, locations, salaryLabel, teaser); one parser for both. Both answer plain HTTP through the fetch
+   ladder (seek walls bare requests sometimes). Job URL /job/<id>. Detail reader: the job page's own
+   SEEK_REDUX_DATA. An -in-<place> URL-path suffix makes both fall back to an unfiltered list — use the
+   query parameter.
  - dice.com (dice): plain HTTP; the result rows sit in the React Server Components stream
    (self.__next_f.push([1,"..."]) chunks) — chunks are joined and job objects brace-matched out
    (detailsPageUrl, companyName, postedDate, salary, employmentType, jobLocation). Detail reader: the same
@@ -123,10 +125,10 @@ async def reed_jobs(query: str, location: str = "", limit: int = 25, posted_with
                     page: int = 1) -> list:
     """reed.co.uk results page (25 jobs a page, its default order is newest first). posted_within days is not a
     Reed URL parameter, so rows keep their display dates and the caller filters."""
+    import jobs
     path = f"{_slug(query)}-jobs" + (f"-in-{_slug(location)}" if location else "")
     url = f"https://www.reed.co.uk/jobs/{path}" + (f"?pn={max(1, page)}" if page > 1 else "")
     rows = _reed_rows(_next_data(await _get(url, "reed.co.uk")))
-    import jobs
     out = []
     for j in rows:
         jd = j.get("jobDetail", {})
@@ -139,18 +141,11 @@ async def reed_jobs(query: str, location: str = "", limit: int = 25, posted_with
 
 
 async def reed_detail(url: str) -> dict | None:
-    """A reed.co.uk job page (/jobs/<title>/<id>) from its __NEXT_DATA__ job record."""
-    import jobs
-    if not re.match(r"https?://(?:www\.)?reed\.co\.uk/jobs/[^/]+", url) or url.rstrip("/").endswith("-jobs"):
+    """A reed.co.uk job page (/jobs/<title>/<id>): its schema.org JobPosting. None for any other URL."""
+    import jobs_structured
+    if not re.match(r"https?://(?:www\.)?reed\.co\.uk/jobs/[^/]+/\d+", url):
         return None
-    data = _next_data(await _get(url, "reed.co.uk"))
-    j = ((data.get("props", {}).get("pageProps", {}) or {}).get("jobDetails", {})
-         or (data.get("props", {}).get("pageProps", {}) or {}).get("job", {}))
-    if not j:
-        return None
-    return _detail(url, j.get("jobTitle"), j.get("ouName"), j.get("displayLocationName"),
-                   [j.get("salaryDescription") or "", j.get("jobTypeName") or ""], j.get("skills") or [],
-                   j.get("jobDescription") or "", apply_url=j.get("externalUrl") or "")
+    return jobs_structured.jobposting(await _get(url, "reed.co.uk"))
 
 
 # ---------------------------------------------------------------- jobstreet + seek (SEEK_REDUX_DATA)
@@ -177,9 +172,10 @@ def _seek_host(site: str) -> str:
 
 async def _seek_jobs(site: str, query: str, location: str, limit: int, posted_within: int, sort: str, page: int) -> list:
     import jobs
-    path = f"{_slug(query)}-jobs" + (f"-in-{_slug(location)}" if location else "")
-    url = f"https://{_seek_host(site)}/{path}"
+    url = f"https://{_seek_host(site)}/{_slug(query)}-jobs"
     params = []
+    if location:
+        params.append(f"where={location.replace(' ', '+')}" if site == "seek" else f"location={location.replace(' ', '+')}")
     if page > 1:
         params.append(f"page={max(1, page)}")
     if sort == "date":
@@ -213,17 +209,20 @@ async def seek_jobs(query: str, location: str = "", limit: int = 25, posted_with
 
 
 async def _seek_detail(site: str, url: str) -> dict | None:
-    import jobs
+    """A Seek/Jobstreet job page (/<host>/job/<id>): jobdetails.result.job of its SEEK_REDUX_DATA."""
     if f"{_seek_host(site)}/job/" not in url:
         return None
-    d = _seek_redux(await _page(url, site)).get("jobdetails", {})
-    j = d.get("job", {}) if isinstance(d, dict) else {}
-    if not j:
+    page_html = await _page(url, site)
+    result = (_seek_redux(page_html).get("jobdetails", {}) or {}).get("result", {}) or {}
+    j = result.get("job", {}) if isinstance(result.get("job"), dict) else {}
+    if not j.get("title"):
         return None
-    places = ", ".join(loc.get("label", "") for loc in (j.get("locations") or []) if isinstance(loc, dict))
-    return _detail(url, j.get("title"), j.get("companyName"), places,
-                   [j.get("salaryLabel") or "", j.get("workType") or ""], [],
-                   j.get("teaser") or (j.get("content") or {}).get("html", ""))
+    adv = j.get("advertiser") if isinstance(j.get("advertiser"), dict) else {}
+    loc = j.get("location") if isinstance(j.get("location"), dict) else {}
+    sal = j.get("salary") if isinstance(j.get("salary"), dict) else {}
+    wts = j.get("workTypes") if isinstance(j.get("workTypes"), dict) else {}
+    return _detail(url, j.get("title"), adv.get("name"), loc.get("label", ""),
+                   [sal.get("label") or "", wts.get("label") or ""], [], j.get("content") or "")
 
 
 async def jobstreet_detail(url: str) -> dict | None:
@@ -303,7 +302,6 @@ async def dice_jobs(query: str, location: str = "", limit: int = 25, posted_with
 
 
 async def dice_detail(url: str) -> dict | None:
-    import jobs
     if "dice.com/job-detail/" not in url:
         return None
     rows = _dice_rows(await _get(url, "dice.com"))
@@ -339,7 +337,8 @@ async def bayt_jobs(query: str, location: str = "", limit: int = 25, posted_with
         link = re.search(r'<a data-automation-is_aggregated[^>]*href="([^"]+)"[^>]*title="([^"]*)"', blob)
         if not link:
             continue
-        company = re.search(r'href="/en/company/[^"]*"[^>]*>([^<]+)</a>', blob)
+        company = re.search(r'job-company-location-wrapper">\s*<div><a[^>]*>([^<]+)</a>', blob) or \
+            re.search(r'<a class="t-default"[^>]*href="/en/company/[^"]*"[^>]*>([^<]+)</a>', blob)
         place = re.search(r'jb-label-location.*?</dt>', blob, re.S)
         places = ", ".join(re.findall(r"<span>([^<]+)</span>", place.group(0))) if place else ""
         date = re.search(r'data-automation-jobActiveDate="(\d+)"', blob)
@@ -352,7 +351,6 @@ async def bayt_jobs(query: str, location: str = "", limit: int = 25, posted_with
 
 async def bayt_detail(url: str) -> dict | None:
     """A bayt.com job page (/en/uae/jobs/<slug>/): HTML only — title h1, the header facts and the description."""
-    import jobs
     if not re.match(r"https?://(?:www\.)?bayt\.com/en/[a-z-]+/jobs/", url) or url.rstrip("/").endswith("-jobs"):
         return None
     html_text = await _page(url, "bayt.com")
@@ -399,23 +397,32 @@ async def hellowork_jobs(query: str, location: str = "", limit: int = 25, posted
 
 
 async def hellowork_detail(url: str) -> dict | None:
-    """A hellowork.com job page (/fr-fr/emplois/<id>.html): HTML only — title, company, tags, description."""
-    import jobs
+    """A hellowork.com job page (/fr-fr/emplois/<id>.html): its schema.org JobPosting, in a script tag whose
+    type attribute is HTML-escaped (application/ld&#x2B;json) — unescaped and parsed here."""
+    import html as htmllib
+    import json
     if not re.match(r"https?://(?:www\.)?hellowork\.com/fr-fr/emplois/\d+\.html", url):
         return None
     html_text = await _page(url, "hellowork.com")
-    title = re.search(r"<h1[^>]*>(.*?)</h1>", html_text, re.S)
-    if not title:
+    d = None
+    for m in re.finditer(r'<script[^>]*ld(?:\+|&#x2B;)json[^>]*>(.*?)</script>', html_text, re.S | re.I):
+        try:
+            candidate = json.loads(htmllib.unescape(m.group(1)))
+        except ValueError:
+            continue
+        if isinstance(candidate, dict) and candidate.get("@type") == "JobPosting":
+            d = candidate
+            break
+    if not d:
         return None
-    company = re.search(r'data-cy="companyName"[^>]*>([^<]+)<', html_text) or \
-        re.search(r'<h2[^>]*>([^<]+)</h2>', html_text)
-    tags = [t.strip() for t in re.findall(r'data-cy="(?:contractCard|localisationCard|contractTag)"\s*>\s*([^<]+)',
-                                          html_text)]
-    desc = re.search(r'<h2[^>]*>Description[^<]*</h2>(.*?)<h2', html_text, re.S) or \
-        re.search(r'<h2[^>]*>Description[^<]*</h2>(.*)', html_text, re.S)
-    other = tags[1] if len(tags) > 1 else ""
-    return _detail(url, title.group(1), company.group(1) if company else "", other,
-                   [t for t in tags if t != other][:6], [], desc.group(1) if desc else "")
+    org = d.get("hiringOrganization") if isinstance(d.get("hiringOrganization"), dict) else {}
+    place = d.get("jobLocation") if isinstance(d.get("jobLocation"), dict) else {}
+    addr = place.get("address", place) if isinstance(place, dict) else {}
+    loc = ", ".join(str(addr.get(k, "")) for k in ("addressLocality", "addressRegion", "addressCountry")
+                    if addr.get(k))
+    return _detail(url, d.get("title"), org.get("name"), loc,
+                   [d.get("employmentType") or "", d.get("datePosted") or ""],
+                   d.get("skills"), d.get("description"))
 
 
 SOURCES = {"jobup": jobup_jobs, "reed": reed_jobs, "jobstreet": jobstreet_jobs, "seek": seek_jobs,

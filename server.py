@@ -582,12 +582,13 @@ async def reviews(
 async def jobs_search(
     query: Annotated[str, Field(description='Role keywords: "machine learning engineer", "LLM", "python". Not needed with url.')] = "",
     location: Annotated[str, Field(description='City/region filter: "Bangalore", "India". Empty = everywhere.')] = "",
-    sources: Annotated[list[Literal[tuple(jobs.SOURCES)]] | None, Field(description=(  # type: ignore[valid-type]
+    sources: Annotated[list[Literal[(*jobs.SOURCES, *jobs.GROUPS)]] | None, Field(description=(  # type: ignore[valid-type]
         "Default: ats, hn, remotive, himalayas, remoteok, arbeitnow (keyless). ats = 130+ companies' own Greenhouse/Lever/"
-        "Ashby/SmartRecruiters/Workable/Workday boards. Opt-in: linkedin, naukri, indeed (read in the agent Chrome; fresh "
-        "listings with salary, experience, skills), glassdoor (Chrome, ratings + salary estimates); India: foundit, shine, hirist, "
-        "iimjobs, apna; remote and startups: weworkremotely, workingnomads, jobicy, remoterocketship, wellfound, ycombinator, "
-        "workatastartup (YC), builtin, fourdayweek."))] = None,
+        "Ashby/SmartRecruiters/Workable/Workday/Oracle boards; companies = find more such boards for this role by search. "
+        "Opt-in: linkedin, naukri, indeed, glassdoor (fresh listings with salary, experience, skills); India: foundit, shine, "
+        "hirist, iimjobs, apna; remote and startups: weworkremotely, workingnomads, jobicy, remoterocketship, wellfound, "
+        "ycombinator, workatastartup (YC), builtin, fourdayweek; countries: jobup (ch), reed (uk), dice (us), jobstreet (sg), "
+        "seek (au), bayt (ae), hellowork (fr). Groups: india, remote, startups, or a country code (uk, us, ae, sg, ch, au, fr)."))] = None,
     num_results: Annotated[int, Field(description="Max jobs per source.", ge=1, le=50)] = 20,
     posted_within: Annotated[int, Field(description="Only jobs posted in the last N days (1 = the last 24 hours). 0 = any age.", ge=0, le=30)] = 0,
     sort: Annotated[Literal["date", "relevance"], Field(description="linkedin/naukri/indeed: newest first, or the site's relevance order.")] = "date",
