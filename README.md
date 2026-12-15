@@ -596,13 +596,14 @@ rate-limits is slowed by the pauses, not tricked; `num_results` goes to 2000.
 
 ### Job boards, company career sites and applying
 `jobs_search` covers these sources (`sources=[...]`; the default set is the keyless public ones). A group name works too:
-`india`, `internships`, `remote`, `startups`, or a country code (`uk`, `us`, `ae`, `sg`, `ch`, `au`, `fr`).
+`india`, `internships`, `freelance`, `remote`, `startups`, or a country code (`uk`, `us`, `ae`, `sg`, `ch`, `au`, `fr`).
 
 | Kind | Sources | How it is read |
 |---|---|---|
 | Big boards | `linkedin`, `naukri`, `indeed`, `glassdoor` | the data the site itself loads first (LinkedIn's guest job API, Naukri's search JSON, Indeed's embedded results, Glassdoor's page data), the page layout as a fallback; LinkedIn tries the signed-in view first. Rows carry salary, experience, skills, type and posted age |
 | Indian boards | `foundit`, `shine`, `hirist`, `iimjobs`, `apna`, `timesjobs`, `unstop`, `internshala`, `internshala_internships` | public JSON APIs and page data, no login |
 | Country boards | `reed` (UK), `dice` (US), `bayt` (UAE), `jobstreet` (Singapore), `seek` (Australia), `jobup` (Switzerland), `hellowork` (France) | public APIs and page data; Bayt and HelloWork from the page cards (nothing structured there) |
+| Freelance and contract | `upwork`, `freelancer`, `truelancer`, `alignerr` (paid AI-expert work); `guru` by name | Freelancer's REST API (the role is matched to its skills), Truelancer and Alignerr page data, Upwork's job tiles (no structured data there); rows carry the budget or hourly rate. Sites whose own search is loose keep only gigs that name the role |
 | Remote boards | `weworkremotely`, `workingnomads`, `jobicy`, `remotive`, `himalayas`, `remoteok`, `arbeitnow` | public feeds |
 | Startups and global | `ycombinator`, `workatastartup` (YC), `wellfound`, `remoterocketship`, `builtin`, `fourdayweek` | public pages and JSON |
 | Companies' own boards | `ats` (130+ companies on Workday, Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Oracle Cloud HCM), `companies` (finds more such boards for the role by web search and remembers them in `state/jobs-companies-found.json`), `hn` | the applicant systems' public APIs |
@@ -611,7 +612,8 @@ Why the order "API, then embedded JSON, then page layout": a site's redesign cha
 rarely. Readers that depend on the layout are the fallback, and `jobs.health` catches them when they break. Not covered (with
 the reason in the module docstrings): Cutshort, Instahyre and AmbitionBox jobs (nothing without a login or a bot check),
 Freshersworld, NCS (encrypted API), StepStone/Totaljobs/CV-Library, the German Federal Employment Agency (down when tested),
-Japan's boards (bot walls), InfoJobs Italy (closed), Canada's Job Bank and Eluta.
+Japan's boards (bot walls), InfoJobs Italy (closed), Canada's Job Bank and Eluta; Toptal (no public listings: it matches
+screened freelancers to clients), Braintrust, Contra, Turing, Mercor, Arc.dev and Topcoder (login or app-only listings).
 
 **Salaries:** `jobs_search(company="Flipkart", query="data scientist", salary=true)` (or `ws jobs "data scientist" --company
 Flipkart --salary`) gives levels.fyi total compensation (in USD, mostly tech) and AmbitionBox India CTC, each with its median,

@@ -377,7 +377,7 @@ SYSTEM = {
             "social posts, transcripts, the user's own mail and chats). A bash tool runs commands on the user's "
             f"{_MACHINE} (python3, curl, ls ~/Downloads/books, scripts and loops) for whatever the web tools don't cover. "
             + JOB + ROUTES.format(media="media_search", news="news_search", papers="paper_search", web="web_search",
-                                       jobs='jobs_search (query, location, sources such as ["india"], ["remote"] or a '
+                                       jobs='jobs_search (query, location, sources such as ["india"], ["remote"], ["freelance"] or a '
                                             'country code; url= reads one job)')
             + QUERIES + SAVE.format(download='call("download", {"target": MD5_OR_MAGNET_OR_URL})') + ANSWER),
     "bash-ws": (f"You work in a bash shell on the user's {_MACHINE}, in a scratch folder. `ws` is your web toolbox (ws help "
@@ -386,7 +386,7 @@ SYSTEM = {
                 "command, e.g. a loop of ws download calls. " + JOB
                 + ROUTES.format(media='ws media "NAME" --category C', news='ws news "query"',
                                 papers='ws papers "query"', web='ws search "query"',
-                                jobs='ws jobs "role" --in PLACE --sources india|remote|startups|uk|us (ws jobs --url '
+                                jobs='ws jobs "role" --in PLACE --sources india|remote|freelance|startups|uk|us (ws jobs --url '
                                      'LINK reads one job)')
                 + 'Read a page with ws fetch URL; ws find "need" lists more tools. ' + QUERIES
                 + SAVE.format(download="ws download TARGET") + ANSWER),
