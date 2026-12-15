@@ -38,4 +38,8 @@ Results, work folders and the fetched truths live in `state/eval-arms` (`ARMS_DI
 
 - Compare tokens within a model: providers report them differently (Claude bridge: nearly all as cache reads).
 - `ours` counts calls of our tools (MCP tool, `ws`, `tools.mcp__web_search`); `raw_http` counts curl/requests in bash.
-- Gemini through Antigravity answers from its own Google search when MCP tools are offered: report it apart.
+- Gemini through the Antigravity bridge (pi-agy-provider): its `mcp` arm is not a fair MCP test. The bridge declares
+  only a fixed list of core pi tools by name (read, bash, write, codemode...); other MCP tools sit behind a generic
+  `call_mcp_tool` it must discover, while agy's own `search_web`/`read_url_content` stay declared. It never called our
+  tools in that arm. Its `cli` and `code` arms are fair (bash and codemode are named). `NO_GEMINI=1` leaves it out;
+  testing Gemini with MCP properly needs the agy CLI on its own, with the server in ~/.gemini/config/mcp_config.json.
