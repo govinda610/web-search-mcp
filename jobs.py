@@ -22,6 +22,7 @@ import chrome
 import fetch
 import jobs_company
 import jobs_country
+import jobs_freelance
 import solver
 import jobs_global
 import jobs_india
@@ -701,7 +702,7 @@ async def job_detail(url: str, max_chars: int = 6000, start: int = 0, follow: bo
     return text + await _follow_note(url, d, max_chars) if follow and not start else text
 
 
-_DETAIL_HOSTS: dict = {**jobs_india.DETAIL, **jobs_india2.DETAIL, **jobs_india3.DETAIL, **jobs_global.DETAIL, **jobs_country.DETAIL, "weworkremotely.com": jobs_remote.weworkremotely_detail}  # host suffix -> reader(url) -> dict|None
+_DETAIL_HOSTS: dict = {**jobs_india.DETAIL, **jobs_india2.DETAIL, **jobs_india3.DETAIL, **jobs_global.DETAIL, **jobs_country.DETAIL, **jobs_freelance.DETAIL, "weworkremotely.com": jobs_remote.weworkremotely_detail}  # host suffix -> reader(url) -> dict|None
 
 
 async def _follow_note(url: str, d: dict, max_chars: int) -> str:
@@ -829,6 +830,15 @@ def _layered(name: str, first, second):
     return read
 
 
+def _role_only(reader):
+    """A board whose own search returns any gig (Guru answers "data scientist" with translation work): its rows that
+    name the role."""
+    async def read(query, location="", limit=25, **opts):
+        return _on_topic(await reader(query, location, limit, **opts), query) if query else await reader(query, location, limit, **opts)
+    read.__name__ = reader.__name__
+    return read
+
+
 SOURCES = {"ats": ats_search, "hn": hn_hiring, "remotive": remotive, "himalayas": himalayas,
            "remoteok": remoteok, "arbeitnow": arbeitnow,
            "linkedin": _layered("linkedin", linkedin_jobs, jobs_stable.linkedin_guest_jobs),
@@ -836,14 +846,17 @@ SOURCES = {"ats": ats_search, "hn": hn_hiring, "remotive": remotive, "himalayas"
            "indeed": _layered("indeed", jobs_stable.indeed_json_jobs, indeed_jobs),
            **jobs_india.SOURCES, **jobs_india2.SOURCES, **jobs_india3.SOURCES, **jobs_remote.SOURCES, **jobs_global.SOURCES, **jobs_country.SOURCES,
            "glassdoor": _layered("glassdoor", jobs_stable.glassdoor_json_jobs, jobs_india2.glassdoor_jobs),
-           "companies": jobs_structured.discover}  # any company's own Workday/Greenhouse/Lever/Ashby/Oracle board, found by search
+           "companies": jobs_structured.discover,
+           **jobs_freelance.SOURCES,
+           **{n: _role_only(jobs_freelance.SOURCES[n]) for n in ("guru", "truelancer", "alignerr")}}  # loose or no search  # any company's own Workday/Greenhouse/Lever/Ashby/Oracle board, found by search
 BOARDS = {"linkedin", "naukri", "indeed"}  # the logged-in agent Chrome: take posted_within, sort and page
 INDIA = set(jobs_india.SOURCES) | set(jobs_india2.SOURCES) | set(jobs_india3.SOURCES)  # foundit, shine, hirist, iimjobs, apna: plain HTTP, same options
-REMOTE = set(jobs_remote.SOURCES) | set(jobs_global.SOURCES) | set(jobs_country.SOURCES)  # remote and global startup boards: most ignore page and posted_within (filtered here)
+REMOTE = set(jobs_remote.SOURCES) | set(jobs_global.SOURCES) | set(jobs_country.SOURCES) | set(jobs_freelance.SOURCES)  # remote and global startup boards: most ignore page and posted_within (filtered here)
 OPTIONED = BOARDS | INDIA | REMOTE  # the sources that get posted_within, sort and page, and are re-sorted by age
 GROUPS = {**jobs_country.COUNTRY,  # a country code or group name stands for its boards
           "india": ["linkedin", "naukri", "indeed", "glassdoor", *jobs_india.SOURCES, "timesjobs", "unstop", "internshala"],
           "internships": ["internshala_internships", "unstop"],
+          "freelance": jobs_freelance.FREELANCE,
           "remote": [*jobs_remote.SOURCES, "remotive", "himalayas", "remoteok", "hn"],
           "startups": [*jobs_global.SOURCES, "ats", "companies"]}
 DEFAULT = ["ats", "hn", "remotive", "himalayas", "remoteok", "arbeitnow"]  # keyless; Chrome is opt-in
