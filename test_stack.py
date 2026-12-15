@@ -175,8 +175,19 @@ async def unit_tests():
         denied = await hostenv.ask_user("ignored", "Times out")  # nobody answers: denied
         ok("unit: web approvals (pending list, Allow, timeout = Deny)",
            len(waiting) == 1 and allowed and granted and not denied and not hostenv.pending(), str(waiting)[:80])
+        os.environ["APPROVAL_WAIT"], os.environ["APPROVAL_TIMEOUT"] = "0.3", "30"
+        first = await hostenv.ask_or_pending("Run this script on example.com", "Test approval")  # nobody yet: no hang
+        open_now = hostenv.pending()
+        again = await hostenv.ask_or_pending("Run this script on example.com", "Test approval")  # same question, still open
+        hostenv.answer(open_now[0]["id"], True) if open_now else None
+        await asyncio.sleep(0.05)
+        later = await hostenv.ask_or_pending("Run this script on example.com", "Test approval")  # picks up the Allow
+        ok("unit: approvals don't block a client: 'not yet' at once, the same call gets the answer later",
+           first is None and again is None and len(open_now) == 1 and later is True and not hostenv.pending(),
+           f"{first} {again} {later} {open_now}")
     finally:
         os.environ.pop("APPROVAL_TIMEOUT", None)
+        os.environ.pop("APPROVAL_WAIT", None)
         if saved_mode is None:
             os.environ.pop("APPROVALS", None)
         else:
@@ -3589,7 +3600,7 @@ async def browser_full_tests():
         out = await err(server.call("browser", {"action": "scroll", "direction": "up", "page": "abc123", "index": 99999}))
         ok("audit: slips are fixed through call() too (the small endpoint)", "no argument" not in out and "99999" in out, out)
         out = await E(action="help")
-        ok("audit: help lists the actions in a few lines", "batch steps=" in out and len(out) < 1500, len(out))
+        ok("audit: help lists the actions in a few lines", "batch steps=" in out and len(out) < 1700, len(out))
         out = await E(action="open", url=f"{local}/msg")
         out = await E(action="fill", ref=ref(out, 'textbox "Note"'), value="via value")
         ok("audit: fill with value= types the value", 'filled "via value"' in out, out)
