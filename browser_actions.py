@@ -155,12 +155,18 @@ async def _ask_user(text: str) -> bool | None:
     return await hostenv.ask_or_pending(text, "Browser action needs your approval")
 
 
-async def gate(tool: str, action: str, consequential: bool, force: bool = False, **log) -> str:
+async def gate(tool: str, action: str, consequential: bool, force: bool = False, words: set | None = None, **log) -> str:
     """"" when the action may go ahead, else the text to return to the agent. force: ask even under
-    BROWSER_CONFIRM=never (scripts have their own switch, BROWSER_EVAL)."""
+    BROWSER_CONFIRM=never (scripts have their own switch, BROWSER_EVAL). words: what made it consequential; when they
+    are only delete/remove and the page shows no sign of a signed-in user, it goes ahead (see ACCOUNT_ONLY)."""
     mode = os.environ.get("BROWSER_CONFIRM", "consequential").lower()
     if not force and (mode == "never" or (mode != "always" and not consequential)):
         return ""
+    if not force and mode != "always" and words and words <= ACCOUNT_ONLY and not _BIG_DELETE.search(action):
+        log["signed_in"] = await signed_in_here()
+        if not log["signed_in"]:
+            audit(tool, "allowed", gated=False, action=action, reason="signed out: nothing of the user's to delete", **log)
+            return ""
     site = urlparse(S.page.url).hostname or S.page.url
     answer = await _ask_user(f"Allow this on {site}?\n\n{action}")
     if answer:
@@ -773,6 +779,56 @@ def consequential_text(*texts) -> bool:
     return any(CONSEQUENTIAL.search(t or "") for t in texts)
 
 
+def consequential_words(*texts) -> set:
+    return {m.group(1).lower() for t in texts for m in CONSEQUENTIAL.finditer(t or "")}
+
+
+# Words that can only touch the user's own things (their data on that site). Signed out, a "Remove" or "Delete" acts on
+# a page's own widgets or on nothing of theirs, so it needn't wait for the user. Money, sending, posting and submitting
+# stay gated everywhere: they reach out (or spend) whether or not anyone is signed in.
+ACCOUNT_ONLY = {"delete", "remove"}
+_BIG_DELETE = re.compile(r"account|profile|workspace|repositor|project|organi[sz]ation|team|\ball\b|everything|permanent", re.I)
+_SIGNED_IN_JS = """() => {
+  const words = /\\b(log ?out|sign ?out|my account|your account|account settings)\\b/i;
+  for (const el of document.querySelectorAll('a, button, [role=button], [role=menuitem]')) {
+    const t = (el.innerText || el.getAttribute('aria-label') || '').trim();
+    if ((t.length < 40 && words.test(t)) || /log_?out|sign_?out/i.test(el.getAttribute('href') || '')) return 'logout control';
+  }
+  for (const store of [localStorage, sessionStorage]) {
+    try { for (let i = 0; i < store.length; i++) if (/token|auth|jwt|session|credential/i.test(store.key(i))) return 'stored token'; }
+    catch (e) {}
+  }
+  return '';
+}"""
+_AUTH_COOKIE = re.compile(r"sess|auth|token|login|logged|remember|li_at|c_user|ds_user|_at$", re.I)
+_BOT_COOKIE = re.compile(r"^(__cf_bm|cf_clearance|_cfuvid|__cflb|ak_bmsc|bm_|incap_|visid_incap|nlbi_|reese84|datadome|"
+                         r"awsalb|_dd_s)", re.I)  # bot checks and load balancers: set for every visitor
+
+
+async def signed_in_here() -> str:
+    """Why the page looks like it belongs to a signed-in user, or "" when nothing suggests it. Any doubt (an error) counts
+    as signed in. Signs: a token-bearing link (an emailed 'manage' link acts as you), a log-out control or account link,
+    a token in the page's storage, a persistent cookie the server set (httpOnly, not a bot-check cookie) or one named
+    like a login (nauk_at, auth_token). Deliberately broad: a miss lets a Delete through on the user's account, a
+    false alarm only asks. Trackers' cookies (optimizelyEndUserId) are written by scripts, so they aren't httpOnly."""
+    try:
+        url = S.page.url
+        if re.search(r"[?&](token|key|auth|code|sig|signature|hash)=|[?&][^=&]+=[A-Za-z0-9_-]{24,}", url, re.I):
+            return "a token in the address"
+        why = await S.page.evaluate(_SIGNED_IN_JS)
+        if why:
+            return why
+        cookies = (await S.cdp.send("Network.getCookies", {"urls": [url]})).get("cookies", [])
+        for c in cookies:
+            name = c.get("name", "")
+            if (c.get("expires") or -1) > time.time() and (
+                    (c.get("httpOnly") and not _BOT_COOKIE.search(name)) or _AUTH_COOKIE.search(name)):
+                return f"a cookie the site keeps ({name})"
+        return ""
+    except Exception:  # noqa: BLE001 - can't tell: treat it as the user's page
+        return "unknown"
+
+
 # Runs with this = the element, scrolled into view: what covers its middle (a cookie banner, a modal), or null.
 COVER = """const r = this.getBoundingClientRect(); if (!r.width || !r.height) return null;
 const x = r.left + r.width / 2, y = r.top + r.height / 2;
@@ -1363,8 +1419,10 @@ async def click(ref, double: bool = False, right: bool = False, modifiers: str =
             d, sess, oid = await _at(x, y)
             label = _point_label(d, x, y)
             info.update(point=[round(x), round(y)], name=_clean(d["text"], 60))
-            flagged = consequential_text(d["text"], d["submit"] if d["isSubmit"] else "") or d["tag"] == "IFRAME"
-            declined = await gate("browser_click", f"click {label}", flagged, point=[round(x), round(y)])
+            texts = (d["text"], d["submit"] if d["isSubmit"] else "")
+            flagged = consequential_text(*texts) or d["tag"] == "IFRAME"
+            declined = await gate("browser_click", f"click {label}", flagged,
+                                  words=None if d["tag"] == "IFRAME" else consequential_words(*texts), point=[round(x), round(y)])
             if declined:
                 return declined
             await chrome.pace(urlparse(S.page.url).hostname or "")
@@ -1373,9 +1431,10 @@ async def click(ref, double: bool = False, right: bool = False, modifiers: str =
         e, sess, oid, note = await target(ref)
         d = await describe(sess, oid)
         _note(info, e)
-        flagged = e["role"] in CLICKABLE and consequential_text(e["name"], d["text"], d["submit"] if d["isSubmit"] else "")
+        texts = (e["name"], d["text"], d["submit"] if d["isSubmit"] else "")
+        flagged = e["role"] in CLICKABLE and consequential_text(*texts)
         declined = await gate("browser_click", f"{'open in a new tab' if new_tab else 'click'} {what(e)}", flagged,
-                              ref=e["ref"], name=_clean(e["name"], 60))
+                              words=consequential_words(*texts), ref=e["ref"], name=_clean(e["name"], 60))
         if declined:
             return declined
         if new_tab:  # a link opened in a tab of its own, so the current page stays as it is
