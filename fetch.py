@@ -252,6 +252,36 @@ def _listing_text(html: str) -> str:
     return "\n".join(lines)
 
 
+def _key(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", text.lower())[:40]
+
+
+def _drops_cards(html: str, markdown: str) -> bool:
+    """True when the page is a run of repeated cards (5+ elements with the same tag and class, each with real text:
+    quotes, search results, job or product rows) and the article view left out 30% or more of them. trafilatura keeps
+    the 'main content' and drops repeated blocks as boilerplate: quotes.toscrape.com/tag/love/ came back with 5 of 10."""
+    from collections import defaultdict
+
+    from lxml import etree, html as lhtml
+    try:
+        doc = lhtml.fromstring(html)
+    except (etree.ParserError, ValueError):
+        return False
+    groups: dict = defaultdict(list)
+    for el in doc.iter():
+        cls = el.get("class") if isinstance(el.tag, str) else None
+        if cls and el.tag not in ("script", "style", "a", "span") and "comment" not in cls.lower():
+            text = re.sub(r"\s+", " ", el.text_content()).strip()
+            if len(text) >= 30:
+                groups[(el.tag, cls.strip())].append(_key(text))
+    cards = max((g for g in groups.values() if len(g) >= 5), key=lambda g: sum(map(len, g)), default=[])
+    if not cards:
+        return False
+    shown = re.sub(r"[^a-z0-9]+", "", markdown.lower())
+    missing = sum(k not in shown for k in cards)
+    return missing >= 0.3 * len(cards)
+
+
 def to_text(url: str, content_type: str, body: bytes) -> str:
     if is_pdf(content_type, body):
         return ocr.pdf_text(body)  # text layer per page; scanned pages OCRed, labelled
@@ -265,8 +295,8 @@ def to_text(url: str, content_type: str, body: bytes) -> str:
         html = body.decode("utf-8", errors="replace")
         listing = _listing_text(html)
         shown = len(_PRICE.findall(listing))
-        if shown >= 10 and shown >= 10 * len(_PRICE.findall(markdown or "")):
-            # a shop or catalogue listing: the article extractor drops product cards as boilerplate
+        if (shown >= 10 and shown >= 10 * len(_PRICE.findall(markdown or ""))) or _drops_cards(html, markdown or ""):
+            # a listing (shop, quotes, results): the article extractor drops repeated cards as boilerplate
             front = (markdown or "").split("\n---", 1)[0] + "\n---\n" if (markdown or "").startswith("---") else ""
             return front + listing
         return markdown or strip_html(html)

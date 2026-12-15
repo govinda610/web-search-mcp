@@ -415,6 +415,14 @@ async def paper_tests():
 
 
 async def fetch_tests():
+    card = ('<div class="quote"><span class="text">“{0} is a quotation long enough to count as a card of its own.”</span>'
+            '<small>by Author {0}</small></div>')
+    page = ("<html><body><h1>Quotes</h1><p>" + "An intro paragraph that reads like an article. " * 30 + "</p>"
+            + "".join(card.format(f"Q{n}") for n in range(10)) + "</body></html>")
+    article = "# Quotes\n\n" + "An intro paragraph. " * 30 + "\n\n" + "“Q0 is a quotation long enough to count as a card of its own.”"
+    ok("fetch: a listing whose cards the article view dropped is noticed; an article that keeps them is not",
+       fetch._drops_cards(page, article) and not fetch._drops_cards(page, article + "".join(
+           f"\n\n“Q{n} is a quotation long enough to count as a card of its own.”" for n in range(1, 10))))
     r = await server.fetch_page("https://example.com")
     ok("fetch: example.com", r.startswith("(via curl_cffi)") and "Example Domain" in r, r[:40])
     r = await server.fetch_page("https://example.com")
