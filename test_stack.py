@@ -101,6 +101,33 @@ def _reset():
 
 
 async def unit_tests():
+    import browser_actions as ba
+    real_signed, real_ask, real_mode = ba.signed_in_here, ba._ask_user, os.environ.pop("BROWSER_CONFIRM", None)
+    asked = []
+
+    async def ask(text):
+        asked.append(text)
+        return False
+    ba._ask_user, ba.S.page = ask, type("P", (), {"url": "https://shop.example/basket", "is_closed": lambda self: False})()
+    try:
+        async def signed_out():
+            return ""
+        ba.signed_in_here = signed_out
+        removed = await ba.gate("browser_click", 'click [3] button "Remove"', True, words=ba.consequential_words("Remove"))
+        bought = await ba.gate("browser_click", 'click [4] button "Buy now"', True, words=ba.consequential_words("Buy now"))
+        both = await ba.gate("browser_click", 'click [5] button "Remove and send"', True,
+                             words=ba.consequential_words("Remove and send"))
+
+        async def signed():
+            return "a cookie the site keeps (session)"
+        ba.signed_in_here = signed
+        mine = await ba.gate("browser_click", 'click [6] button "Delete"', True, words=ba.consequential_words("Delete"))
+        ok("unit: Delete/Remove go ahead signed out; signed in, and for Buy or Send anywhere, the user is asked",
+           removed == "" and "declined" in bought and "declined" in both and "declined" in mine and len(asked) == 3, str(asked))
+    finally:
+        ba.signed_in_here, ba._ask_user, ba.S.page = real_signed, real_ask, None
+        if real_mode is not None:
+            os.environ["BROWSER_CONFIRM"] = real_mode
     cases = {"Red Dead Redemption apk": "software", "gta v fitgirl repack": "games", "the bear s03e02": "tv",
              "atomic habits epub": "books", "ubuntu torrent": "torrents", "red dead redemption": "",
              "best apple product": ""}
@@ -1149,6 +1176,11 @@ async def browser_tests():
         return answer["allow"]
     real_ask, real_pace = ba._ask_user, chrome.PACE
     ba._ask_user, chrome.PACE = fake_dialog, (0.1, 0.3)
+    real_signed_in = ba.signed_in_here
+
+    async def the_users_site():  # the fixture pages stand for the user's own signed-in sites
+        return "test fixture"
+    ba.signed_in_here = the_users_site
     old_env = {k: os.environ.get(k) for k in ("BROWSER_CONFIRM", "FETCH_ALLOW_PRIVATE")}
     os.environ["BROWSER_CONFIRM"] = "consequential"
     servers = []
@@ -1337,6 +1369,7 @@ async def browser_tests():
             srv.shutdown()
         await ba.close()
         ba._ask_user, chrome.PACE = real_ask, real_pace
+        ba.signed_in_here = real_signed_in
         for key, value in old_env.items():
             if value is None:
                 os.environ.pop(key, None)
@@ -3355,6 +3388,11 @@ async def browser_full_tests():
     hits: dict = {}
     real_ask, real_pace = ba._ask_user, chrome.PACE
     ba._ask_user, chrome.PACE = fake_dialog, (0.1, 0.3)
+    real_signed_in = ba.signed_in_here
+
+    async def the_users_site():  # the fixture pages stand for the user's own signed-in sites
+        return "test fixture"
+    ba.signed_in_here = the_users_site
     old_env = {k: os.environ.get(k) for k in ("BROWSER_CONFIRM", "FETCH_ALLOW_PRIVATE", "BROWSER_EVAL")}
     os.environ.update(BROWSER_CONFIRM="consequential", FETCH_ALLOW_PRIVATE="1")
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
@@ -3875,6 +3913,7 @@ async def browser_full_tests():
         srv.shutdown()
         await ba.close()
         ba._ask_user, chrome.PACE = real_ask, real_pace
+        ba.signed_in_here = real_signed_in
         for key, value in old_env.items():
             if value is None:
                 os.environ.pop(key, None)
