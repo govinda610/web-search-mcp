@@ -10,6 +10,7 @@ or "bash-ws" (one bash tool that only runs `ws ...`). Guards: duplicate-call pol
 """
 import argparse
 import asyncio
+import functools
 import contextlib
 import json
 import os
@@ -280,6 +281,15 @@ class WsBash:
 _MACHINE = "Mac" if sys.platform == "darwin" else "Linux server"
 
 
+@functools.cache
+def _ws_help(ws_path: str) -> str:
+    """`ws help`: printed locally, no server call."""
+    try:
+        return subprocess.run([ws_path, "help"], capture_output=True, text=True, timeout=10, check=False).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 class Shell:
     """The `bash` tool: a real shell (bash -c) in the run's work folder, with ws on PATH. The agent can write and
     run scripts, loop over many items and look at what it saved. Keys and passwords from .env are left out of its
@@ -345,7 +355,8 @@ ROUTES = ("Pick the tool by what is wanted. A file to get (app, APK, game, film,
           "{media} with a category (software, games, movies, tv, books, anime, music, torrents) and only the "
           "item's name; when the user names a system or a file type, also pass platform (windows, mac, linux, "
           "android, ios, playstation, xbox, switch), format (epub, pdf, cbz, flac, mkv, apk, ...) or a size limit "
-          "(min_size_mb, max_size_mb). News: {news}. Research papers: {papers}. Anything else: {web}. ")
+          "(min_size_mb, max_size_mb). News: {news}. Research papers: {papers}. Jobs (boards, companies' own sites, "
+          "salaries): {jobs}. Anything else: {web}. ")
 QUERIES = ("Write search queries, don't paste the question: use the real names of things, drop filler words "
            "(that, which, runs on, please, can you), and keep the platform or version when it matters. If results "
            "are off-topic or empty, search again with different words (the official name, a synonym, fewer words) "
@@ -365,14 +376,18 @@ SYSTEM = {
             'call("paper_search", {"query": ...}). Use find for anything else (prices, reviews, jobs, live data, '
             "social posts, transcripts, the user's own mail and chats). A bash tool runs commands on the user's "
             f"{_MACHINE} (python3, curl, ls ~/Downloads/books, scripts and loops) for whatever the web tools don't cover. "
-            + JOB + ROUTES.format(media="media_search", news="news_search", papers="paper_search", web="web_search")
+            + JOB + ROUTES.format(media="media_search", news="news_search", papers="paper_search", web="web_search",
+                                       jobs='jobs_search (query, location, sources such as ["india"], ["remote"] or a '
+                                            'country code; url= reads one job)')
             + QUERIES + SAVE.format(download='call("download", {"target": MD5_OR_MAGNET_OR_URL})') + ANSWER),
     "bash-ws": (f"You work in a bash shell on the user's {_MACHINE}, in a scratch folder. `ws` is your web toolbox (ws help "
                 "lists its commands; ws TOOL_NAME '{json}' runs any tool). You can also write and run code (python3, "
                 "curl, loops), check what was saved (ls ~/Downloads/books ~/Downloads/media) and do many items in one "
                 "command, e.g. a loop of ws download calls. " + JOB
                 + ROUTES.format(media='ws media "NAME" --category C', news='ws news "query"',
-                                papers='ws papers "query"', web='ws search "query"')
+                                papers='ws papers "query"', web='ws search "query"',
+                                jobs='ws jobs "role" --in PLACE --sources india|remote|startups|uk|us (ws jobs --url '
+                                     'LINK reads one job)')
                 + 'Read a page with ws fetch URL; ws find "need" lists more tools. ' + QUERIES
                 + SAVE.format(download="ws download TARGET") + ANSWER),
 }
@@ -615,6 +630,8 @@ async def run(question: str, cfg: dict, stop: asyncio.Event | None = None, paren
     budget = int(cfg["max_steps"]) or 10**9  # 0: no step limit (Stop ends the run)
     limit_note = f" You have at most {budget} steps." if budget < 10**9 else ""
     system = SYSTEM[cfg["mode"]] + f" Today is {date.today()}." + limit_note
+    if cfg["mode"] == "bash-ws":  # the commands, as an MCP client sees its tool list (~500 tokens)
+        system += "\n\n" + _ws_help(cfg["ws_path"])
     earlier = conversation(parent) if parent else []
     if parent and not earlier:  # never quietly start over: the user believes the model has the earlier turns
         yield emit(type="error", message=f"This chat's earlier messages (run {parent}) could not be found, so "

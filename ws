@@ -107,8 +107,26 @@ def call_tool(name: str, arguments: dict) -> tuple[str, bool]:
     return text, bool(result.get("isError"))
 
 
+_POINTERS = (  # the server's tips name MCP calls; in a shell the same thing is a ws command
+    (re.compile(r'jobs_search\(url=[^)]*\)'), "ws jobs --url LINK"),
+    (re.compile(r'jobs_search\(query[^)]*\)'), 'ws jobs "ROLE" --in PLACE --days 1'),
+    (re.compile(r'prices\(query=[^)]*\)'), 'ws prices "MODEL"'),
+    (re.compile(r'reviews\(kind="([^"|]+)[^)]*\)'), r'ws reviews \1 "NAME"'),
+    (re.compile(r'live_data\([^)]*\)'), "ws live KIND QUERY"),
+    (re.compile(r'knowledge_search\([^)]*\)'), 'ws knowledge "QUERY" --sites a,b'),
+)
+
+
+def shell_words(text: str) -> str:
+    """The text with the server's MCP-style pointers ("Tip: jobs_search(url=...)") written as ws commands."""
+    for pattern, command in _POINTERS:
+        text = pattern.sub(command, text)
+    return text
+
+
 def print_capped(text: str):
     """Print text; if too long print the head plus one notice line and save everything to a file."""
+    text = shell_words(text)
     if len(text) <= MAX_CHARS:
         print(text)
         return
