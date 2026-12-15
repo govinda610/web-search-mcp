@@ -149,10 +149,10 @@ def audit(tool: str, outcome: str, **fields) -> None:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
-async def _ask_user(text: str) -> bool:
+async def _ask_user(text: str) -> bool | None:
     """Allow/Deny from the user: a native dialog on a Mac, an approval on the search page on a server (see
-    hostenv.ask_user). Denies on timeout and on any error."""
-    return await hostenv.ask_user(text, "Browser action needs your approval")
+    hostenv.ask_or_pending). None = not answered yet (the question stays open); denies on any error."""
+    return await hostenv.ask_or_pending(text, "Browser action needs your approval")
 
 
 async def gate(tool: str, action: str, consequential: bool, force: bool = False, **log) -> str:
@@ -162,9 +162,17 @@ async def gate(tool: str, action: str, consequential: bool, force: bool = False,
     if not force and (mode == "never" or (mode != "always" and not consequential)):
         return ""
     site = urlparse(S.page.url).hostname or S.page.url
-    if await _ask_user(f"Allow this on {site}?\n\n{action}"):
+    answer = await _ask_user(f"Allow this on {site}?\n\n{action}")
+    if answer:
         audit(tool, "allowed", gated=True, action=action, **log)
         return ""
+    if answer is None:
+        audit(tool, "pending", gated=True, action=action, **log)
+        return ("NOT DONE: this needs the user's approval and they haven't answered yet (they were asked "
+                + ("in a dialog on the Mac" if hostenv.IS_MAC and hostenv._approval_mode() == "dialog" else "on the search page")
+                + "). Nothing ran. Carry on without it (read, state and network show the page), or tell the user what "
+                "you are waiting for; once they allow it, the same call with exactly the same arguments goes through. "
+                f"Waiting for: {action[:200]}")
     audit(tool, "declined", gated=True, action=action, **log)
     return f"The user declined: {action}"
 

@@ -154,6 +154,32 @@ async def ask_user(text: str, title: str = "Browser action needs your approval",
     return await _web(title, text, timeout or int(os.environ.get("APPROVAL_TIMEOUT", "180")))
 
 
+_ASKED: dict[str, dict] = {}  # question -> its running ask_user task, kept after a short wait so a repeat finds the answer
+
+
+async def ask_or_pending(text: str, title: str = "Browser action needs your approval") -> bool | None:
+    """Like ask_user, but waits only APPROVAL_WAIT seconds (30): True = allowed, False = denied, None = nobody has
+    answered yet. The question stays open (dialog or search page) for its full timeout, and asking the same
+    question again returns that answer, so an agent whose client can't wait minutes (or nobody is there) gets a
+    reply instead of a hang. An answer is kept for 10 minutes; an allowed one is used once."""
+    now = time.time()
+    for key in [k for k, v in _ASKED.items() if v.get("answered") and now - v["answered"] > 600]:
+        del _ASKED[key]
+    key = f"{title}\n{text}"
+    item = _ASKED.get(key)
+    if item is None:
+        item = _ASKED[key] = {"task": asyncio.ensure_future(ask_user(text, title))}
+        item["task"].add_done_callback(lambda _t, it=item: it.__setitem__("answered", time.time()))
+    try:
+        allowed = await asyncio.wait_for(asyncio.shield(item["task"]), float(os.environ.get("APPROVAL_WAIT", "30")))
+    except TimeoutError:
+        return None
+    except Exception:  # noqa: BLE001 - no answer means no approval
+        allowed = False
+    _ASKED.pop(key, None)
+    return bool(allowed)
+
+
 # ---------------------------------------------------------------- displays and browsers
 
 def _display_alive(n: str) -> bool:
