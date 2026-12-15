@@ -76,6 +76,29 @@ def _words(text: str) -> set:
     return set(re.findall(r"[a-z0-9]+", _norm(text)))
 
 
+_GENERIC = {"engineer", "engineering", "developer", "senior", "sr", "junior", "jr", "lead", "staff", "principal", "manager",
+            "head", "associate", "intern", "remote", "job", "jobs", "role", "the", "and", "of", "in", "for", "i", "ii", "iii"}
+_SHORT = {"ml": {"machine", "learning"}, "ai": {"artificial", "intelligence"}, "ds": {"data", "science", "scientist"},
+          "nlp": {"natural", "language"}, "swe": {"software"}, "sde": {"software"}}
+
+
+def _on_topic(rows: list, query: str) -> list:
+    """Rows whose title names the role. For boards whose own search is loose (Remotive and Himalayas answer "machine
+    learning engineer" with office assistants and marketing directors): the title must hold one of the query's specific
+    words ("machine", "learning"), not just "engineer"; "ML Engineer" counts as machine learning."""
+    words = _words(query)
+    specific = (words - _GENERIC) or words
+    if not specific:
+        return rows
+    kept = []
+    for r in rows:
+        title = _words(r["title"])
+        title |= {w for short, full in _SHORT.items() if short in title for w in full}
+        if specific & title:
+            kept.append(r)
+    return kept
+
+
 def _remote(location: str, text: str = "") -> bool:
     return bool(re.search(r"\bremote\b|\bwork from home\b|\bwfh\b", _norm(location + " " + text)))
 
@@ -334,8 +357,8 @@ async def hn_hiring(query: str = "", location: str = "", limit: int = 30, month:
 
 async def remotive(query: str, location: str = "", limit: int = 20) -> list:
     d = (await http(f"https://remotive.com/api/remote-jobs?search={quote(query)}&limit={limit}")).json()
-    return [_job("remotive", j.get("title"), j.get("company_name"), j.get("candidate_required_location", ""),
-                 j.get("url", ""), (j.get("publication_date") or "")[:10], True) for j in d.get("jobs", [])]
+    return _on_topic([_job("remotive", j.get("title"), j.get("company_name"), j.get("candidate_required_location", ""),
+                           j.get("url", ""), (j.get("publication_date") or "")[:10], True) for j in d.get("jobs", [])], query)
 
 
 async def himalayas(query: str, location: str = "", limit: int = 20) -> list:
@@ -346,12 +369,12 @@ async def himalayas(query: str, location: str = "", limit: int = 20) -> list:
         date = time.strftime("%Y-%m-%d", time.gmtime(j["pubDate"])) if j.get("pubDate") else ""
         loc = ", ".join(j.get("locationRestrictions") or []) or "Worldwide"
         out.append(_job("himalayas", j.get("title"), j.get("companyName"), loc, url, date, True))
-    return out
+    return _on_topic(out, query)
 
 
 async def remoteok(query: str, location: str = "", limit: int = 20) -> list:
     d = (await http("https://remoteok.com/api")).json()
-    words, out = _words(query), []
+    words, out = (_words(query) - _GENERIC) or _words(query), []  # the role's specific words, not just "engineer"
     for j in d[1:] if isinstance(d, list) else []:  # first element is the legal notice
         title = j.get("position", "")
         tags = " ".join(j.get("tags", []) if isinstance(j.get("tags"), list) else [])
@@ -366,7 +389,7 @@ async def remoteok(query: str, location: str = "", limit: int = 20) -> list:
 
 async def arbeitnow(query: str, location: str = "", limit: int = 20) -> list:
     d = (await http("https://www.arbeitnow.com/api/job-board-api")).json()
-    words, out = _words(query), []
+    words, out = (_words(query) - _GENERIC) or _words(query), []  # the role's specific words, not just "engineer"
     for j in d.get("data", []):
         title = j.get("title", "")
         tags = " ".join(j.get("tags", []) if isinstance(j.get("tags"), list) else [])

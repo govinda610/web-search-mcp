@@ -1834,6 +1834,10 @@ async def jobs_tests():
 async def jobs_boards_tests():
     """Offline: the Chrome job boards' URLs, row parsing, freshness and detail parsing, on fixtures (the live check is
     jobs.health, run by jobs_tests and capability.py)."""
+    rows = [jobs._job("x", title, "c", "", f"https://x/{n}", "", True) for n, title in enumerate(
+        ("Remote Office Assistant", "ML Engineer", "Senior Backend Engineer", "Manager, Machine Learning Engineering"))]
+    ok("jobs boards: a loose board's rows must name the role, not just 'engineer'; ML counts as machine learning",
+       [r["title"] for r in jobs._on_topic(rows, "machine learning engineer")] == ["ML Engineer", "Manager, Machine Learning Engineering"])
     import jobs
 
     # how old a posting is, in the words each board uses
