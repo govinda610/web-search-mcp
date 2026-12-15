@@ -1894,6 +1894,23 @@ async def jobs_boards_tests():
        jobs.results_page("https://www.naukri.com/data-scientist-jobs-in-bangalore") == ("naukri", "data scientist", "bangalore")
        and jobs.results_page("https://in.indeed.com/jobs?q=data+scientist&l=Pune") == ("indeed", "data scientist", "Pune")
        and jobs.results_page("https://www.naukri.com/job-listings-x-123") is None)
+    import alerts
+    import jobs_interviews
+    role, place, boards = alerts._jobs_query("data scientist, Bangalore, uk naukri")
+    try:
+        alerts._jobs_query("x, y, nosuchboard")
+        rejected = False
+    except ValueError:
+        rejected = True
+    ok("jobs boards: a jobs watch reads 'role, place, sources' and expands groups; an unknown board is refused",
+       (role, place) == ("data scientist", "Bangalore") and boards == ["reed", "naukri"] and rejected, str(boards))
+    one = '{\\"countHelpful\\":0,\\"difficulty\\":\\"DIFFICULT\\",\\"jobTitle\\":{\\"text\\":\\"Data Scientist\\"},' \
+          '\\"outcome\\":\\"NO_OFFER\\",\\"processDescription\\":\\"Two rounds\\\\nML system design\\",' \
+          '\\"userQuestions\\":[{\\"question\\":\\"Explain RoPE\\"}]}'
+    items = jobs_interviews._glassdoor_items(f'self.__next_f.push([1,"x {one} y"])')
+    ok("jobs boards: Glassdoor's interview objects come out of its escaped script stream",
+       len(items) == 1 and items[0]["processDescription"] == "Two rounds\nML system design"
+       and items[0]["userQuestions"][0]["question"] == "Explain RoPE", str(items)[:120])
     ok("jobs boards: a loose board's rows must name the role, not just 'engineer'; ML counts as machine learning",
        [r["title"] for r in jobs._on_topic(rows, "machine learning engineer")] == ["ML Engineer", "Manager, Machine Learning Engineering", "Generative AI Engineer"])
 

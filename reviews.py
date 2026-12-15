@@ -660,17 +660,37 @@ _GLASSDOOR_JS = """() => JSON.stringify([...document.querySelectorAll('[data-tes
   cons: c.querySelector('[data-test=review-text-CONS]')?.innerText || ''})))"""
 
 
-async def glassdoor(query: str, limit: int) -> list[dict]:
-    _, page, text = await _render("https://www.glassdoor.com/Search/results.htm?keyword=" + quote(query))
+def glassdoor_employer(query: str, page: str) -> tuple | None:
+    """(name, employer id) of the first company on a Glassdoor search page whose name matches query."""
+    employers = re.findall(r"/Overview/Working-at-([^\"/]+)-EI_IE(\d+)\.", page)
+    employers = [(slug.replace("-", " "), eid) for slug, eid in employers if _matches(query, slug.replace("-", " "))]
+    return employers[0] if employers else None
+
+
+async def glassdoor_search(query: str) -> str:
+    """Glassdoor's company search page (HTML), its bot check passed once when it shows one."""
+    search = "https://www.glassdoor.com/Search/results.htm?keyword=" + quote(query)
+    _, page, text = await _render(search)
+    if "Humans only" in text[:300]:  # its bot check, shown to datacenter addresses: passed once in the Chrome, then again
+        import solver
+        if await solver.solve(search):
+            _, page, text = await _render(search)
+        if "Humans only" in text[:300]:
+            raise ValueError("Glassdoor showed its 'Humans only' bot check and it didn't clear (it blocks datacenter "
+                             "addresses); the AmbitionBox result covers Indian employers, or try from the Mac server")
     if re.search(r"sign in (?:to|now)|log in to (?:view|continue)", text, re.IGNORECASE) and len(text) < 5000:
         raise chrome.LoginRequired(
             "Not logged in to glassdoor.com. A tab is open at its login page in the agent Chrome: ask the "
-            "user to log in there, then call reviews again.")
-    employers = re.findall(r"/Overview/Working-at-([^\"/]+)-EI_IE(\d+)\.", page)
-    employers = [(slug.replace("-", " "), eid) for slug, eid in employers if _matches(query, slug.replace("-", " "))]
-    if not employers:
+            "user to log in there, then call again.")
+    return page
+
+
+async def glassdoor(query: str, limit: int) -> list[dict]:
+    page = await glassdoor_search(query)
+    found = glassdoor_employer(query, page)
+    if not found:
         return []
-    name, eid = employers[0]
+    name, eid = found
     slug = name.replace(" ", "-")
     url = f"https://www.glassdoor.co.in/Reviews/{slug}-Reviews-E{eid}.htm"
     # the review page shows a short "Humans only" check first; a longer settle lets Chrome pass it

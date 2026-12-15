@@ -601,6 +601,9 @@ async def jobs_search(
     follow: Annotated[bool, Field(description=(
         "url on a LinkedIn/Naukri/Indeed/other aggregator job: also find the company's OWN posting (its Workday/Greenhouse/Lever/"
         "Ashby page, with the full description, requisition number and apply link) and read it."))] = False,
+    interviews: Annotated[bool, Field(description=(
+        "With company (and query = the role): how interviews go there, rounds, questions asked, difficulty and results, "
+        "from AmbitionBox and Glassdoor."))] = False,
     salary: Annotated[bool, Field(description=(
         "With company and query (the role): what that role earns there, from levels.fyi and AmbitionBox, with sample sizes."))] = False,
     company: Annotated[str, Field(description=(
@@ -615,6 +618,8 @@ async def jobs_search(
     try:
         if url:
             return await jobs.job_detail(url, 6000, start, follow)
+        if company and interviews:
+            return await jobs.interviews(company, query)
         if company and salary:
             return await jobs.salary(company, query or "software engineer")
         if company:
@@ -1539,7 +1544,8 @@ async def alerts_subscribe(
     kind: Annotated[Literal[tuple(alerts_mod.KINDS)], Field(description=(
         'rss: query is the feed URL. hn: words; new Hacker News stories matching them. hn_hiring: role words; '
         'new comments in the month\'s "Who is hiring" thread. ats_jobs: "role words" or "role words, location" '
-        'across the public ATS job boards. reddit: "r/subreddit" for its new posts, or words ("r/subreddit words") '
+        'across the public ATS job boards. jobs: "role, place, sources" for new postings on job boards (sources: boards or '
+        'groups such as "linkedin naukri", "india", "uk", "remote", "freelance"; default linkedin naukri indeed). reddit: "r/subreddit" for its new posts, or words ("r/subreddit words") '
         'for new matching posts. github_releases: "owner/repo". page: a URL, optionally followed by words that '
         'limit the watch to paragraphs containing them. search: a web search; its new results.'))],
     query: Annotated[str, Field(description="What to watch, in the form the kind describes.")],

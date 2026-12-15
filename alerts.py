@@ -50,7 +50,7 @@ from store import STATE
 _UA = "web-search-mcp/1.0 (+https://github.com/govinda610/web-search-mcp)"
 log = logging.getLogger(__name__)
 
-KINDS = ("rss", "hn", "hn_hiring", "ats_jobs", "reddit", "github_releases", "page", "search")
+KINDS = ("rss", "hn", "hn_hiring", "ats_jobs", "jobs", "reddit", "github_releases", "page", "search")
 HEALTH = "health"  # the kind on alerts raised by the service watcher (watcher_id 0: there is no watcher row)
 MIN_INTERVAL, MAX_INTERVAL, DEFAULT_INTERVAL = 0.5, 168, 6  # hours
 FETCH_LIMIT = 100  # items per check
@@ -145,6 +145,8 @@ def _check_query(kind: str, query: str) -> None:
         raise ValueError("query is required")
     if kind in ("rss", "page") and not re.match(r"https?://\S+$", query.split()[0]):
         raise ValueError(f"{kind} needs an http(s) URL" + (" (optionally followed by filter words)" if kind == "page" else ""))
+    if kind == "jobs":
+        _jobs_query(query)
     if kind == "github_releases" and not re.fullmatch(r"[\w.-]+/[\w.-]+", query):
         raise ValueError("github_releases needs a repository as owner/repo")
 
@@ -257,6 +259,33 @@ async def _ats_jobs(w: dict) -> list[dict]:
              "date": j["date"]} for j in await jobs.ats_search(role.strip(), location.strip(), FETCH_LIMIT) if j["url"]]
 
 
+def _jobs_query(query: str) -> tuple[str, str, list]:
+    """'role, place, sources' -> (role, place, board names); sources are boards or groups (india, uk, remote...),
+    space or comma separated after the second comma. Default: linkedin, naukri, indeed."""
+    role, _, rest = query.partition(",")
+    place, _, srcs = rest.partition(",")
+    names = re.findall(r"[\w-]+", srcs) or ["linkedin", "naukri", "indeed"]
+    boards = list(dict.fromkeys(b for n in names for b in jobs.GROUPS.get(n, [n])))
+    unknown = [b for b in boards if b not in jobs.SOURCES]
+    if unknown:
+        raise ValueError(f"unknown job sources {unknown}; boards: {', '.join(jobs.SOURCES)}; groups: {', '.join(jobs.GROUPS)}")
+    return role.strip(), place.strip(), boards
+
+
+async def _jobs(w: dict) -> list[dict]:
+    """Postings from the last 3 days on the chosen boards, newest first; a new one is a job not seen before."""
+    role, place, boards = _jobs_query(w["query"])
+    opts = {"posted_within": 3, "sort": "date", "page": 1}
+    runs = await asyncio.gather(*(jobs.SOURCES[b](role, place, 15, **opts) if b in jobs.OPTIONED
+                                  else jobs.SOURCES[b](role, place, 15) for b in boards), return_exceptions=True)
+    rows = [j for run in runs if isinstance(run, list) for j in jobs._fresh(run, 3)]
+    if not rows and any(isinstance(r, Exception) for r in runs):
+        raise next(r for r in runs if isinstance(r, Exception))
+    return [{"key": j["url"], "title": f"{j['title']} · {j['company']}", "url": j["url"],
+             "summary": " · ".join(x for x in (j["source"], j["location"], j.get("salary", ""), j["date"]) if x),
+             "date": j["date"]} for j in rows if j["url"]]
+
+
 async def _reddit(w: dict) -> list[dict]:
     """A subreddit's new posts (Arctic Shift archive, newest first: no browser needed), or new posts
     matching words (the search routes: agent Chrome, then the archive inside one subreddit)."""
@@ -294,7 +323,7 @@ async def _page(w: dict) -> list[dict]:
              "url": url, "summary": result[:2000], "date": ""}]
 
 
-FETCHERS = {"rss": _rss, "hn": _hn, "hn_hiring": _hn_hiring, "ats_jobs": _ats_jobs, "reddit": _reddit,
+FETCHERS = {"rss": _rss, "hn": _hn, "hn_hiring": _hn_hiring, "ats_jobs": _ats_jobs, "jobs": _jobs, "reddit": _reddit,
             "github_releases": _github_releases, "page": _page, "search": _search}
 
 

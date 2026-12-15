@@ -28,6 +28,7 @@ import jobs_global
 import jobs_india
 import jobs_india2
 import jobs_india3
+import jobs_interviews
 import jobs_remote
 import jobs_stable
 import jobs_structured
@@ -822,6 +823,8 @@ def _layered(name: str, first, second):
                 problems.append(f"{type(e).__name__}: {e}"[:120])
                 continue
             if rows:
+                for row in rows:  # one board name, whichever reader answered
+                    row["source"] = name
                 return rows
         if problems:
             raise RuntimeError(f"{name}: " + "; ".join(problems))
@@ -924,6 +927,34 @@ async def salary(company: str, role: str) -> str:
                    f"{_money(r.get('median'), cur)} a year · {r.get('count', 0)} salaries" + (f" · {band}" if band else "")
                    + (f" · as of {str(r['as_of'])[:10]}" if r.get("as_of") else ""))
     return "\n".join(out)
+
+
+async def interviews(company: str, role: str = "") -> str:
+    """How interviews go at company (for role): each candidate's rounds, questions, difficulty and result from
+    AmbitionBox and Glassdoor, plus the HR questions and, for a role, questions asked for it at other companies."""
+    runs = await asyncio.gather(jobs_interviews.ambitionbox(company, role), jobs_interviews.glassdoor(company, role),
+                                return_exceptions=True)
+    out = []
+    for name, r in zip(("AmbitionBox", "Glassdoor"), runs):
+        if isinstance(r, Exception):
+            out.append(f"== {name} ==\nno data ({type(r).__name__}: {str(r)[:160]})")
+            continue
+        lines = [f"== {name} == {r['total'] or '?'} interviews on file · {r['url']}"]
+        for e in r["experiences"]:
+            head = " · ".join(x for x in (e["role"], e["when"] or e["posted"], e["difficulty"], e["result"], e["duration"]) if x)
+            lines.append(f"- {head}")
+            if e.get("text"):
+                lines.append("  " + e["text"].replace("\n", " / ")[:500])
+            for rnd in e.get("rounds", []):
+                bits = [rnd["round"]] + ([rnd["details"]] if rnd["details"] else []) + [f"Q: {q}" for q in rnd["questions"]]
+                lines.append("  " + " — ".join(bits)[:400])
+            lines += [f"  Q: {q[:200]}" for q in e.get("questions", [])]
+        if r["hr"]:
+            lines.append("HR questions: " + " | ".join(q[:120] for q in r["hr"]))
+        if r["role_bank"]:
+            lines.append(f"Asked for {role} at other companies: " + " | ".join(f"{q[:140]} ({c})" for q, c in r["role_bank"]))
+        out.append("\n".join(lines))
+    return "\n\n".join(out)
 
 
 async def company_search(company: str, query: str = "", location: str = "", limit: int = 20, posted_within: int = 0) -> str:
