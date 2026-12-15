@@ -54,10 +54,11 @@ HELP = """ws: web tools. Run with the bash tool, e.g. bash: ws search "query". L
   ws jobs QUERY [--in PLACE] [--sources linkedin,naukri,...] [--days 1]   jobs, newest first; boards: ws help jobs_search
   ws jobs --url JOB_URL [--follow]      one job in full; --follow also finds the company's own posting
   ws jobs ROLE --company NAME --salary  what the role pays there (levels.fyi, AmbitionBox)
+  ws jobs ROLE --company NAME --interviews   interview rounds and questions there (AmbitionBox, Glassdoor)
   ws browse open URL | state | click N | type N TEXT | read ...   the logged-in browser (ws help browse)
   ws tools | ws help TOOL | ws find "need"   list tools, one tool's card, search
   ws call TOOL '{"arg": "value"}'       run any tool (browser, media...)
-Quote special characters. Page output ending "start=N": use --start N."""
+Quote special characters. Page output ending "start=N": use --start N. Screenshots are saved as files (path printed)."""
 
 def die(message: str):
     print(f"ws: {message}", file=sys.stderr)
@@ -103,8 +104,29 @@ def call_tool(name: str, arguments: dict) -> tuple[str, bool]:
     if "error" in reply:
         return reply["error"].get("message", str(reply["error"])), True
     result = reply["result"]
-    text = "\n".join(part.get("text", "") for part in result.get("content", []))
-    return text, bool(result.get("isError"))
+    parts = []
+    for part in result.get("content", []):
+        if part.get("type") == "image" and part.get("data"):  # a screenshot: saved here, since the server's copy may be on another machine
+            parts.append(f"[image saved: {save_image(part['data'], part.get('mimeType', 'image/png'))} — open it with your file/image reader]")
+        else:
+            parts.append(part.get("text", ""))
+    return "\n".join(parts), bool(result.get("isError"))
+
+
+def save_image(data: str, mime: str) -> Path:
+    """A base64 image from the server, written to WS_OUT_DIR (never overwriting another call's file)."""
+    import base64
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    ext = {"image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif"}.get(mime, "png")
+    number = len(list(OUT_DIR.glob("img-*"))) + 1
+    while True:
+        path = OUT_DIR / f"img-{number:04d}.{ext}"
+        try:
+            with open(path, "xb") as out:
+                out.write(base64.b64decode(data))
+            return path.resolve()
+        except FileExistsError:
+            number += 1
 
 
 _POINTERS = (  # the server's tips name MCP calls; in a shell the same thing is a ws command
@@ -194,7 +216,7 @@ BROWSE = {"open": ("browser", ["url"], "open"), "state": ("browser", [], "state"
           "dialog": ("browser", ["value"], "dialog"), "network": ("browser", ["text"], "network"),
           "request": ("browser", ["value"], "request"), "console": ("browser", ["value"], "console"),
           "eval": ("browser", ["code"], "eval"), "cdp": ("browser", ["value", "code"], "cdp"),
-          "inject": ("browser", ["code"], "inject"), "rewrite": ("browser", ["code"], "rewrite"), "shot": ("browser", [], "screenshot"),
+          "inject": ("browser", ["code"], "inject"), "rewrite": ("browser", ["code"], "rewrite"), "shot": ("browser", [], "screenshot"), "screenshot": ("browser", [], "screenshot"),
           "pdf": ("browser", [], "pdf"), "device": ("browser", ["value"], "device"),
           "solve": ("browser", [], "solve"), "login": ("browser", ["value"], "login"),
           "block": ("browser", ["value"], "block"), "emulate": ("browser", ["value"], "emulate"),
@@ -264,6 +286,9 @@ def request_for(command: str, rest: list[str]) -> tuple[str, dict]:
         words, o = parse([w for w in rest if w != "--follow"], {"--in": "location", "--sources": "sources", "--days": "posted_within",
                                                                 "-n": "num_results", "--url": "url", "--company": "company",
                                                                 "--page": "page", "--start": "start"})
+        if "--interviews" in rest:
+            words = [w for w in words if w != "--interviews"]
+            o["interviews"] = True
         if "--salary" in rest:
             words = [w for w in words if w != "--salary"]
             o["salary"] = True

@@ -127,6 +127,7 @@ async def main():
             return saved("seek_job.html")
         return saved("hw_job.html")
     jobs_country._get = fake_get2
+    jobs_country._page = fake_get2  # every detail reader reads the saved page, never the live site
     d = await jobs_country.reed_detail("https://www.reed.co.uk/jobs/data-scientist/57246865")
     assert d and d["title"] == "Data Scientist" and len(d["desc"]) > 300, d and d["title"]
     d = await jobs_country.seek_detail("https://www.seek.com.au/job/96469406")
