@@ -16,7 +16,7 @@ import re
 import time
 from datetime import date
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlparse
 
 import chrome
 import fetch
@@ -78,14 +78,16 @@ def _words(text: str) -> set:
 
 _GENERIC = {"engineer", "engineering", "developer", "senior", "sr", "junior", "jr", "lead", "staff", "principal", "manager",
             "head", "associate", "intern", "remote", "job", "jobs", "role", "the", "and", "of", "in", "for", "i", "ii", "iii"}
-_SHORT = {"ml": {"machine", "learning"}, "ai": {"artificial", "intelligence"}, "ds": {"data", "science", "scientist"},
-          "nlp": {"natural", "language"}, "swe": {"software"}, "sde": {"software"}}
+_SHORT = {"ds": {"data", "science", "scientist"}, "swe": {"software"}, "sde": {"software"}}
+_AI = {"machine", "learning", "ml", "ai", "artificial", "intelligence", "llm", "llms", "genai", "generative", "deep", "nlp",
+       "mlops", "vision", "agentic"}  # one family: an "AI Engineer" answers a "machine learning engineer" search
 
 
 def _on_topic(rows: list, query: str) -> list:
     """Rows whose title names the role. For boards whose own search is loose (Remotive and Himalayas answer "machine
     learning engineer" with office assistants and marketing directors): the title must hold one of the query's specific
-    words ("machine", "learning"), not just "engineer"; "ML Engineer" counts as machine learning."""
+    words ("machine", "learning"), not just "engineer"; ML, AI, LLM and GenAI titles count as one family. Not used on
+    LinkedIn, Naukri or Indeed, whose own search rightly returns related roles."""
     words = _words(query)
     specific = (words - _GENERIC) or words
     if not specific:
@@ -94,7 +96,7 @@ def _on_topic(rows: list, query: str) -> list:
     for r in rows:
         title = _words(r["title"])
         title |= {w for short, full in _SHORT.items() if short in title for w in full}
-        if specific & title:
+        if specific & title or (specific & _AI and title & _AI):
             kept.append(r)
     return kept
 
@@ -626,6 +628,20 @@ def parse_linkedin_detail(text: str) -> dict:
     return out
 
 
+def results_page(url: str) -> tuple | None:
+    """(board, query, location) when url is a LinkedIn, Naukri or Indeed search-results page rather than one job."""
+    p = urlparse(url)
+    host, q = p.netloc.lower(), parse_qs(p.query)
+    if "linkedin.com" in host and p.path.startswith("/jobs/search"):
+        return "linkedin", (q.get("keywords") or [""])[0], (q.get("location") or [""])[0]
+    if "indeed." in host and p.path.rstrip("/") == "/jobs" and q.get("q"):
+        return "indeed", q["q"][0], (q.get("l") or [""])[0]
+    m = re.fullmatch(r"/([a-z0-9-]+?)-jobs(?:-in-([a-z0-9-]+))?/?", p.path) if "naukri.com" in host else None
+    if m and not p.path.startswith("/job-listings"):
+        return "naukri", m.group(1).replace("-", " "), (m.group(2) or "").replace("-", " ")
+    return None
+
+
 async def job_detail(url: str, max_chars: int = 6000, start: int = 0, follow: bool = False) -> str:
     """One job in full from its URL: title, company, place, salary, experience, posted, applicants, skills and the
     whole description. LinkedIn, Naukri and Indeed pages are read in the logged-in agent Chrome with a reader built for
@@ -633,6 +649,10 @@ async def job_detail(url: str, max_chars: int = 6000, start: int = 0, follow: bo
     Recruitee) comes from that system's own API, complete; any other URL goes through the normal page reader. follow=True
     on an aggregator job also finds the company's own posting and reads that too."""
     host = (re.match(r"https?://([^/]+)", url) or [None, ""])[1].lower().removeprefix("www.")
+    if listing := results_page(url):  # a board's search results, not one job: list them (the page itself is a JS shell)
+        board, query, location = listing
+        return f"(a {board} results page: its jobs, newest first; open one with jobs_search(url=<its link>))\n" + \
+            await search(query, location, [board], 15)
     if (d := await jobs_company.ats_detail(url)) is not None:
         d["url"] = url
         return _detail_text(d, max_chars, start)

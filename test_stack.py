@@ -1836,9 +1836,14 @@ async def jobs_boards_tests():
     jobs.health, run by jobs_tests and capability.py)."""
     import jobs
     rows = [jobs._job("x", title, "c", "", f"https://x/{n}", "", True) for n, title in enumerate(
-        ("Remote Office Assistant", "ML Engineer", "Senior Backend Engineer", "Manager, Machine Learning Engineering"))]
+        ("Remote Office Assistant", "ML Engineer", "Senior Backend Engineer", "Manager, Machine Learning Engineering",
+         "Generative AI Engineer"))]
+    ok("jobs boards: a board's search-results URL is recognised (listed, not read as one job); a job URL is not",
+       jobs.results_page("https://www.naukri.com/data-scientist-jobs-in-bangalore") == ("naukri", "data scientist", "bangalore")
+       and jobs.results_page("https://in.indeed.com/jobs?q=data+scientist&l=Pune") == ("indeed", "data scientist", "Pune")
+       and jobs.results_page("https://www.naukri.com/job-listings-x-123") is None)
     ok("jobs boards: a loose board's rows must name the role, not just 'engineer'; ML counts as machine learning",
-       [r["title"] for r in jobs._on_topic(rows, "machine learning engineer")] == ["ML Engineer", "Manager, Machine Learning Engineering"])
+       [r["title"] for r in jobs._on_topic(rows, "machine learning engineer")] == ["ML Engineer", "Manager, Machine Learning Engineering", "Generative AI Engineer"])
 
     # how old a posting is, in the words each board uses
     ages = {"8 minutes ago": 0.13, "Just now": 0, "Few hours ago": 3, "1 day ago": 24, "3+ weeks ago": 504,
