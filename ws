@@ -51,7 +51,7 @@ HELP = """ws: web tools. Run with the bash tool, e.g. bash: ws search "query". L
   ws telegram_files '{"action":"bots"}'                                  Telegram book bots (bots, ask, click, find)
   ws transcript URL [--episode words]   text of a video or podcast episode
   ws prices PRODUCT [--country US] [--history]   prices across stores, or price history
-  ws jobs QUERY [--in PLACE] [--sources linkedin,naukri,...] [--days 1]   jobs, newest first; boards: ws help jobs_search
+  ws jobs QUERY [--in PLACE] [--sources linkedin,naukri,...] [--days 1]   jobs, newest first; boards and groups (india, remote, freelance, aitraining, experts, bounties, nontech): ws help jobs_search
   ws jobs --url JOB_URL [--follow]      one job in full; --follow also finds the company's own posting
   ws jobs ROLE --company NAME --salary  what the role pays there (levels.fyi, AmbitionBox)
   ws jobs SERVICE --salary              freelance rates: Topmate 1:1-call prices, AI-training hourly pay

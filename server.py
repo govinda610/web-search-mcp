@@ -590,7 +590,8 @@ async def jobs_search(
         "ycombinator, workatastartup (YC), builtin, fourdayweek; countries: jobup (ch), reed (uk), dice (us), jobstreet (sg), "
         "seek (au), bayt (ae), hellowork (fr); freelance and contract: upwork, freelancer, guru, truelancer, alignerr; AI-training work: aitraining "
         "(65 platforms), micro1, handshake, mindrift, braintrust, mercor; expert-network projects: maven; competitions "
-        "and bounties: kaggle, opire. Groups: india, internships, freelance, aitraining, experts, bounties, remote, startups, or a country code (uk, us, ae, sg, ch, au, fr)."))] = None,
+        "and bounties: kaggle, opire; India's non-tech boards: urbanpro (tutoring categories and rates), proz (translation "
+        "jobs). Groups: india, internships, freelance, aitraining, experts, bounties, nontech, remote, startups, or a country code (uk, us, ae, sg, ch, au, fr)."))] = None,
     num_results: Annotated[int, Field(description="Max jobs per source.", ge=1, le=50)] = 20,
     posted_within: Annotated[int, Field(description="Only jobs posted in the last N days (1 = the last 24 hours). 0 = any age.", ge=0, le=30)] = 0,
     sort: Annotated[Literal["date", "relevance"], Field(description="linkedin/naukri/indeed: newest first, or the site's relevance order.")] = "date",
