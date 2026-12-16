@@ -596,7 +596,7 @@ rate-limits is slowed by the pauses, not tricked; `num_results` goes to 2000.
 
 ### Job boards, company career sites and applying
 `jobs_search` covers these sources (`sources=[...]`; the default set is the keyless public ones). A group name works too:
-`india`, `internships`, `freelance`, `remote`, `startups`, or a country code (`uk`, `us`, `ae`, `sg`, `ch`, `au`, `fr`).
+`india`, `internships`, `freelance`, `aitraining`, `experts`, `bounties`, `remote`, `startups`, or a country code (`uk`, `us`, `ae`, `sg`, `ch`, `au`, `fr`).
 
 | Kind | Sources | How it is read |
 |---|---|---|
@@ -604,6 +604,9 @@ rate-limits is slowed by the pauses, not tricked; `num_results` goes to 2000.
 | Indian boards | `foundit`, `shine`, `hirist`, `iimjobs`, `apna`, `timesjobs`, `unstop`, `internshala`, `internshala_internships` | public JSON APIs and page data, no login |
 | Country boards | `reed` (UK), `dice` (US), `bayt` (UAE), `jobstreet` (Singapore), `seek` (Australia), `jobup` (Switzerland), `hellowork` (France) | public APIs and page data; Bayt and HelloWork from the page cards (nothing structured there) |
 | Freelance and contract | `upwork`, `freelancer`, `truelancer`, `alignerr` (paid AI-expert work); `guru` by name | Freelancer's REST API (the role is matched to its skills), Truelancer and Alignerr page data, Upwork's job tiles (no structured data there); rows carry the budget or hourly rate. Sites whose own search is loose keep only gigs that name the role |
+| AI-training work | `aitraining` (open roles on 65 platforms: Mercor, micro1, Handshake AI, Alignerr, Turing, Outlier, Invisible/Meridial, Mindrift, Braintrust...), and `micro1`, `handshake`, `mindrift`, `braintrust`, `mercor` for one platform | aitraining.jobs's public read-only MCP server (the platforms' own boards, read hourly; CC BY 4.0, no key), so we don't crawl those sites. Rows carry the advertised hourly pay; a place narrows to roles open in that country |
+| Expert-network projects | `maven` | Maven's public Open Projects feed (RSS). GLG, AlphaSights and Guidepoint publish no open projects: their work comes by invitation |
+| Competitions and bounties | `kaggle` (official API; needs your Kaggle token: `KAGGLE_API_TOKEN` or `~/.kaggle/access_token`), `opire` (public bounty API) | Algora is not a source: it stopped open-source bounties in 2025-26 and now lists only completed ones |
 | Remote boards | `weworkremotely`, `workingnomads`, `jobicy`, `remotive`, `himalayas`, `remoteok`, `arbeitnow` | public feeds |
 | Startups and global | `ycombinator`, `workatastartup` (YC), `wellfound`, `remoterocketship`, `builtin`, `fourdayweek` | public pages and JSON |
 | Companies' own boards | `ats` (130+ companies on Workday, Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Oracle Cloud HCM), `companies` (finds more such boards for the role by web search and remembers them in `state/jobs-companies-found.json`), `hn` | the applicant systems' public APIs |
@@ -617,7 +620,10 @@ screened freelancers to clients), Braintrust, Contra, Turing, Mercor, Arc.dev an
 
 **Salaries:** `jobs_search(company="Flipkart", query="data scientist", salary=true)` (or `ws jobs "data scientist" --company
 Flipkart --salary`) gives levels.fyi total compensation (in USD, mostly tech) and AmbitionBox India CTC, each with its median,
-percentiles and number of salaries.
+percentiles and number of salaries. Without a company (`ws jobs "data science mentor" --salary`): what independent
+work pays: Topmate's real 1:1-call prices in India for the matching service (median, middle half, calls, experts) and
+AI-training hourly pay by kind of work. Contra (0% commission) has no public job list; its official MCP server
+(OAuth) is the way to read and draft there.
 
 **Interviews:** `jobs_search(company="Flipkart", query="data scientist", interviews=true)` (or `ws jobs "data scientist"
 --company Flipkart --interviews`) gives candidates' write-ups from AmbitionBox and Glassdoor: rounds, questions asked,

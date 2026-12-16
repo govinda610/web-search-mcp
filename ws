@@ -54,6 +54,7 @@ HELP = """ws: web tools. Run with the bash tool, e.g. bash: ws search "query". L
   ws jobs QUERY [--in PLACE] [--sources linkedin,naukri,...] [--days 1]   jobs, newest first; boards: ws help jobs_search
   ws jobs --url JOB_URL [--follow]      one job in full; --follow also finds the company's own posting
   ws jobs ROLE --company NAME --salary  what the role pays there (levels.fyi, AmbitionBox)
+  ws jobs SERVICE --salary              freelance rates: Topmate 1:1-call prices, AI-training hourly pay
   ws jobs ROLE --company NAME --interviews   interview rounds and questions there (AmbitionBox, Glassdoor)
   ws browse open URL | state | click N | type N TEXT | read ...   the logged-in browser (ws help browse)
   ws tools | ws help TOOL | ws find "need"   list tools, one tool's card, search

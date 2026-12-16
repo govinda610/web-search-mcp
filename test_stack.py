@@ -2182,6 +2182,7 @@ async def jobs_sources_tests():
     sys.path.insert(0, str(Path(__file__).parent / "tests_data"))
     try:
         import jobs_country_check
+        import jobs_work_check
         import jobs_freelance_check
         import jobs_global_check
         import jobs_india3_check
@@ -2198,7 +2199,8 @@ async def jobs_sources_tests():
                          ("structured readers: LinkedIn guest, Indeed/Naukri/Glassdoor JSON, levels.fyi, AmbitionBox", jobs_stable_check.jobs_stable_tests),
                          ("country boards: jobup, Reed, JobStreet, Seek, Dice, Bayt, HelloWork", jobs_country_check.jobs_country_tests),
                          ("TimesJobs, Unstop, Internshala jobs and internships", jobs_india3_check.jobs_india3_tests),
-                         ("freelance: Upwork, Freelancer, Guru, Truelancer, Alignerr", jobs_freelance_check.jobs_freelance_tests)):
+                         ("freelance: Upwork, Freelancer, Guru, Truelancer, Alignerr", jobs_freelance_check.jobs_freelance_tests),
+                         ("AI-training feed, Maven projects, Kaggle, Opire", jobs_work_check.jobs_work_tests)):
         try:
             await check()
             ok(f"jobs sources: {label}", True)
