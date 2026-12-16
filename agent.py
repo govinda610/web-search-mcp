@@ -386,7 +386,7 @@ SYSTEM = {
                 "command, e.g. a loop of ws download calls. " + JOB
                 + ROUTES.format(media='ws media "NAME" --category C', news='ws news "query"',
                                 papers='ws papers "query"', web='ws search "query"',
-                                jobs='ws jobs "role" --in PLACE --sources india|remote|freelance|startups|uk|us (ws jobs --url '
+                                jobs='ws jobs "role" --in PLACE --sources india|remote|freelance|aitraining|experts|bounties|uk|us (ws jobs --url '
                                      'LINK reads one job)')
                 + 'Read a page with ws fetch URL; ws find "need" lists more tools. ' + QUERIES
                 + SAVE.format(download="ws download TARGET") + ANSWER),

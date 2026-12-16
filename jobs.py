@@ -31,6 +31,7 @@ import jobs_india3
 import jobs_interviews
 import jobs_remote
 import jobs_stable
+import jobs_work
 import jobs_structured
 import store
 from net import http
@@ -850,7 +851,7 @@ SOURCES = {"ats": ats_search, "hn": hn_hiring, "remotive": remotive, "himalayas"
            **jobs_india.SOURCES, **jobs_india2.SOURCES, **jobs_india3.SOURCES, **jobs_remote.SOURCES, **jobs_global.SOURCES, **jobs_country.SOURCES,
            "glassdoor": _layered("glassdoor", jobs_stable.glassdoor_json_jobs, jobs_india2.glassdoor_jobs),
            "companies": jobs_structured.discover,
-           **jobs_freelance.SOURCES,
+           **jobs_freelance.SOURCES, **jobs_work.SOURCES,
            **{n: _role_only(jobs_freelance.SOURCES[n]) for n in ("guru", "truelancer", "alignerr")}}  # loose or no search  # any company's own Workday/Greenhouse/Lever/Ashby/Oracle board, found by search
 BOARDS = {"linkedin", "naukri", "indeed"}  # the logged-in agent Chrome: take posted_within, sort and page
 INDIA = set(jobs_india.SOURCES) | set(jobs_india2.SOURCES) | set(jobs_india3.SOURCES)  # foundit, shine, hirist, iimjobs, apna: plain HTTP, same options
@@ -860,6 +861,9 @@ GROUPS = {**jobs_country.COUNTRY,  # a country code or group name stands for its
           "india": ["linkedin", "naukri", "indeed", "glassdoor", *jobs_india.SOURCES, "timesjobs", "unstop", "internshala"],
           "internships": ["internshala_internships", "unstop"],
           "freelance": jobs_freelance.FREELANCE,
+          "aitraining": ["aitraining"],  # 65 AI-training platforms in one feed (micro1, handshake... are filters of it)
+          "experts": ["maven"],  # expert networks that publish open projects; GLG, AlphaSights, Guidepoint don't
+          "bounties": ["kaggle", "opire"],
           "remote": [*jobs_remote.SOURCES, "remotive", "himalayas", "remoteok", "hn"],
           "startups": [*jobs_global.SOURCES, "ats", "companies"]}
 DEFAULT = ["ats", "hn", "remotive", "himalayas", "remoteok", "arbeitnow"]  # keyless; Chrome is opt-in
@@ -926,6 +930,25 @@ async def salary(company: str, role: str) -> str:
         out.append(f"{name}: {r.get('company') or company} · {r.get('role') or role} · {r.get('location', '')} · median "
                    f"{_money(r.get('median'), cur)} a year · {r.get('count', 0)} salaries" + (f" · {band}" if band else "")
                    + (f" · as of {str(r['as_of'])[:10]}" if r.get("as_of") else ""))
+    return "\n".join(out)
+
+
+async def freelance_rates(role: str) -> str:
+    """What independent work pays, without a company: Topmate's real 1:1-call prices in India for the matching
+    services, and AI-training pay by kind of work (aitraining.jobs, live)."""
+    runs = await asyncio.gather(jobs_work.topmate_rates(role), jobs_work.ai_training_pay(), return_exceptions=True)
+    out = []
+    if isinstance(runs[0], Exception):
+        out.append(f"Topmate: no data ({type(runs[0]).__name__}: {str(runs[0])[:120]})")
+    else:
+        for r in runs[0]:
+            if "names" in r:
+                out.append("Topmate services with data: " + "; ".join(r["names"]))
+                continue
+            out.append(f"Topmate (India, paid 1:1 calls, {r['period']}): {r['service']} · median ₹{r['median']} a call · middle "
+                       f"half ₹{r['low']}–₹{r['high']} · {r['calls']} calls, {r['experts']} experts · {r['url']}")
+    out.append(f"AI-training work (aitraining.jobs): no data ({str(runs[1])[:120]})" if isinstance(runs[1], Exception)
+               else "\n".join(runs[1]))
     return "\n".join(out)
 
 

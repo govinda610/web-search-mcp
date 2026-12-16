@@ -588,8 +588,9 @@ async def jobs_search(
         "Opt-in: linkedin, naukri, indeed, glassdoor (fresh listings with salary, experience, skills); India: foundit, shine, "
         "hirist, iimjobs, apna, timesjobs, unstop, internshala, internshala_internships; remote and startups: weworkremotely, workingnomads, jobicy, remoterocketship, wellfound, "
         "ycombinator, workatastartup (YC), builtin, fourdayweek; countries: jobup (ch), reed (uk), dice (us), jobstreet (sg), "
-        "seek (au), bayt (ae), hellowork (fr); freelance and contract: upwork, freelancer, guru, truelancer, alignerr (AI "
-        "expert work). Groups: india, internships, freelance, remote, startups, or a country code (uk, us, ae, sg, ch, au, fr)."))] = None,
+        "seek (au), bayt (ae), hellowork (fr); freelance and contract: upwork, freelancer, guru, truelancer, alignerr; AI-training work: aitraining "
+        "(65 platforms), micro1, handshake, mindrift, braintrust, mercor; expert-network projects: maven; competitions "
+        "and bounties: kaggle, opire. Groups: india, internships, freelance, aitraining, experts, bounties, remote, startups, or a country code (uk, us, ae, sg, ch, au, fr)."))] = None,
     num_results: Annotated[int, Field(description="Max jobs per source.", ge=1, le=50)] = 20,
     posted_within: Annotated[int, Field(description="Only jobs posted in the last N days (1 = the last 24 hours). 0 = any age.", ge=0, le=30)] = 0,
     sort: Annotated[Literal["date", "relevance"], Field(description="linkedin/naukri/indeed: newest first, or the site's relevance order.")] = "date",
@@ -605,7 +606,9 @@ async def jobs_search(
         "With company (and query = the role): how interviews go there, rounds, questions asked, difficulty and results, "
         "from AmbitionBox and Glassdoor."))] = False,
     salary: Annotated[bool, Field(description=(
-        "With company and query (the role): what that role earns there, from levels.fyi and AmbitionBox, with sample sizes."))] = False,
+        "With company and query (the role): what that role earns there, from levels.fyi and AmbitionBox, with sample sizes. "
+        "Without company: what independent work pays (Topmate 1:1-call prices in India for the query's service, "
+        "AI-training hourly pay by kind of work)."))] = False,
     company: Annotated[str, Field(description=(
         "One company's own board instead of a search: a name (\"Nvidia\", \"Capgemini\") or its careers URL (any Workday site "
         "https://x.wd5.myworkdayjobs.com/Site, Greenhouse, Lever, Ashby...). query then filters its jobs; empty = newest."))] = "",
@@ -620,6 +623,8 @@ async def jobs_search(
             return await jobs.job_detail(url, 6000, start, follow)
         if company and interviews:
             return await jobs.interviews(company, query)
+        if salary and not company:
+            return await jobs.freelance_rates(query)
         if company and salary:
             return await jobs.salary(company, query or "software engineer")
         if company:
