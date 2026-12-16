@@ -167,7 +167,9 @@ async def topmate_rates(query: str) -> list:
     sets = [d for x in _ld(catalog.body.decode("utf-8", "ignore")) if x.get("@type") == "DataCatalog"
             for d in x.get("dataset") or []]
     words = jobs._words(query.replace("scientist", "science")) - jobs._GENERIC - {"what", "cost", "costs", "call"}
-    chosen = [d for d in sets if words & jobs._words(d.get("name", ""))] or sets
+    score = {d["url"]: len(words & jobs._words(d.get("name", ""))) for d in sets}
+    best = max(score.values(), default=0)
+    chosen = [d for d in sets if best and score[d["url"]] == best] or sets  # "data science mentor": not every mentor
     rows = []
     for d in chosen[:3]:
         page = await fetch.fetch(d["url"], 40, interactive=False, deadline=90)
