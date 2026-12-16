@@ -29,6 +29,7 @@ import jobs_india
 import jobs_india2
 import jobs_india3
 import jobs_interviews
+import jobs_nontech
 import jobs_remote
 import jobs_stable
 import jobs_work
@@ -851,7 +852,7 @@ SOURCES = {"ats": ats_search, "hn": hn_hiring, "remotive": remotive, "himalayas"
            **jobs_india.SOURCES, **jobs_india2.SOURCES, **jobs_india3.SOURCES, **jobs_remote.SOURCES, **jobs_global.SOURCES, **jobs_country.SOURCES,
            "glassdoor": _layered("glassdoor", jobs_stable.glassdoor_json_jobs, jobs_india2.glassdoor_jobs),
            "companies": jobs_structured.discover,
-           **jobs_freelance.SOURCES, **jobs_work.SOURCES,
+           **jobs_freelance.SOURCES, **jobs_work.SOURCES, **jobs_nontech.SOURCES,
            **{n: _role_only(jobs_freelance.SOURCES[n]) for n in ("guru", "truelancer", "alignerr")}}  # loose or no search  # any company's own Workday/Greenhouse/Lever/Ashby/Oracle board, found by search
 BOARDS = {"linkedin", "naukri", "indeed"}  # the logged-in agent Chrome: take posted_within, sort and page
 INDIA = set(jobs_india.SOURCES) | set(jobs_india2.SOURCES) | set(jobs_india3.SOURCES)  # foundit, shine, hirist, iimjobs, apna: plain HTTP, same options
@@ -861,7 +862,9 @@ GROUPS = {**jobs_country.COUNTRY,  # a country code or group name stands for its
           "india": ["linkedin", "naukri", "indeed", "glassdoor", *jobs_india.SOURCES, "timesjobs", "unstop", "internshala"],
           "internships": ["internshala_internships", "unstop"],
           "freelance": jobs_freelance.FREELANCE,
-          "aitraining": ["aitraining"],  # 65 AI-training platforms in one feed (micro1, handshake... are filters of it)
+          "aitraining": ["aitraining", "himalayas_aitraining"],  # 65 AI-training platforms in one feed (micro1,
+          # handshake... are its filters) plus the Himalayas AI-training category board
+          "nontech": ["urbanpro", "proz"],  # India's tutoring and translation boards
           "experts": ["maven"],  # expert networks that publish open projects; GLG, AlphaSights, Guidepoint don't
           "bounties": ["kaggle", "opire"],
           "remote": [*jobs_remote.SOURCES, "remotive", "himalayas", "remoteok", "hn"],

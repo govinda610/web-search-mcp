@@ -596,7 +596,7 @@ rate-limits is slowed by the pauses, not tricked; `num_results` goes to 2000.
 
 ### Job boards, company career sites and applying
 `jobs_search` covers these sources (`sources=[...]`; the default set is the keyless public ones). A group name works too:
-`india`, `internships`, `freelance`, `aitraining`, `experts`, `bounties`, `remote`, `startups`, or a country code (`uk`, `us`, `ae`, `sg`, `ch`, `au`, `fr`).
+`india`, `internships`, `freelance`, `aitraining`, `experts`, `bounties`, `nontech`, `remote`, `startups`, or a country code (`uk`, `us`, `ae`, `sg`, `ch`, `au`, `fr`).
 
 | Kind | Sources | How it is read |
 |---|---|---|
@@ -605,6 +605,7 @@ rate-limits is slowed by the pauses, not tricked; `num_results` goes to 2000.
 | Country boards | `reed` (UK), `dice` (US), `bayt` (UAE), `jobstreet` (Singapore), `seek` (Australia), `jobup` (Switzerland), `hellowork` (France) | public APIs and page data; Bayt and HelloWork from the page cards (nothing structured there) |
 | Freelance and contract | `upwork`, `freelancer`, `truelancer`, `alignerr` (paid AI-expert work); `guru` by name | Freelancer's REST API (the role is matched to its skills), Truelancer and Alignerr page data, Upwork's job tiles (no structured data there); rows carry the budget or hourly rate. Sites whose own search is loose keep only gigs that name the role |
 | AI-training work | `aitraining` (open roles on 65 platforms: Mercor, micro1, Handshake AI, Alignerr, Turing, Outlier, Invisible/Meridial, Mindrift, Braintrust...), and `micro1`, `handshake`, `mindrift`, `braintrust`, `mercor` for one platform | aitraining.jobs's public read-only MCP server (the platforms' own boards, read hourly; CC BY 4.0, no key), so we don't crawl those sites. Rows carry the advertised hourly pay; a place narrows to roles open in that country |
+| India's non-tech boards | `urbanpro` (tutoring and training categories with their indicative monthly earnings per subject and city), `proz` (translation and interpreting jobs: title, language pair, field, deadline) | UrbanPro's category pages (jobs.urbanpro.com) and ProZ.com's public job list. TeacherOn needs a tutor login, Superprof's bot wall holds, Pepper Content and Gengo have no public listing (a form and a dashboard) |
 | Expert-network projects | `maven` | Maven's public Open Projects feed (RSS). GLG, AlphaSights and Guidepoint publish no open projects: their work comes by invitation |
 | Competitions and bounties | `kaggle` (official API; needs your Kaggle token: `KAGGLE_API_TOKEN` or `~/.kaggle/access_token`), `opire` (public bounty API) | Algora is not a source: it stopped open-source bounties in 2025-26 and now lists only completed ones |
 | Remote boards | `weworkremotely`, `workingnomads`, `jobicy`, `remotive`, `himalayas`, `remoteok`, `arbeitnow` | public feeds |
