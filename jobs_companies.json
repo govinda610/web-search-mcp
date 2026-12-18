@@ -183,6 +183,10 @@
   "ats": "greenhouse",
   "slug": "gitlab"
  },
+ "Glean": {
+  "ats": "greenhouse",
+  "slug": "gleanwork"
+ },
  "Groww": {
   "ats": "greenhouse",
   "slug": "groww"
@@ -279,6 +283,10 @@
   "ats": "greenhouse",
   "slug": "mongodb"
  },
+ "Morgan Stanley": {
+  "ats": "workday",
+  "slug": "ms/wd5/External"
+ },
  "Mozilla": {
   "ats": "greenhouse",
   "slug": "mozilla"
@@ -371,6 +379,10 @@
   "ats": "ashby",
   "slug": "posthog"
  },
+ "Postman": {
+  "ats": "workday",
+  "slug": "postman/wd108/careers"
+ },
  "Prefect": {
   "ats": "ashby",
   "slug": "prefect"
@@ -402,6 +414,10 @@
  "Roboflow": {
   "ats": "ashby",
   "slug": "roboflow"
+ },
+ "Rubrik": {
+  "ats": "greenhouse",
+  "slug": "rubrik"
  },
  "Runway": {
   "ats": "ashby",
@@ -451,6 +467,10 @@
   "ats": "ashby",
   "slug": "speak"
  },
+ "Sprinklr": {
+  "ats": "workday",
+  "slug": "sprinklr/wd1/careers"
+ },
  "Stability AI": {
   "ats": "greenhouse",
   "slug": "stabilityai"
@@ -498,6 +518,10 @@
  "Vercel": {
   "ats": "greenhouse",
   "slug": "vercel"
+ },
+ "Visa": {
+  "ats": "workday",
+  "slug": "visa/wd5/Visa"
  },
  "Waymo": {
   "ats": "greenhouse",
