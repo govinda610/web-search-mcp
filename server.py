@@ -585,7 +585,9 @@ async def jobs_search(
     sources: Annotated[list[Literal[(*jobs.SOURCES, *jobs.GROUPS)]] | None, Field(description=(  # type: ignore[valid-type]
         "Default: ats, hn, remotive, himalayas, remoteok, arbeitnow (keyless). ats = 130+ companies' own Greenhouse/Lever/"
         "Ashby/SmartRecruiters/Workable/Workday/Oracle boards; companies = find more such boards for this role by search. "
-        "Opt-in: linkedin, naukri, indeed, glassdoor (fresh listings with salary, experience, skills); India: foundit, shine, "
+        "Opt-in: linkedin, naukri, indeed, glassdoor (fresh listings with salary, experience, skills); linkedin_guest "
+        "(LinkedIn signed out, for scheduled scans: never touches the account); freehire (jobs from company career boards, "
+        "keyless); India: foundit, shine, instahyre, "
         "hirist, iimjobs, apna, timesjobs, unstop, internshala, internshala_internships; remote and startups: weworkremotely, workingnomads, jobicy, remoterocketship, wellfound, "
         "ycombinator, workatastartup (YC), builtin, fourdayweek; countries: jobup (ch), reed (uk), dice (us), jobstreet (sg), "
         "seek (au), bayt (ae), hellowork (fr); freelance and contract: upwork, freelancer, guru, truelancer, alignerr; AI-training work: aitraining "

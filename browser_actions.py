@@ -2259,6 +2259,13 @@ async def handoff(message: str) -> str:
         host = urlparse(page.url).hostname or ""
         asked = (f"The agent needs your help in the agent Chrome (tab {S.cur}, {host}):\n\n{message.strip()[:300]}\n\n"
                  "Do it there, then click Allow when you are done (Deny if you can't).")
+        if os.environ.get("HANDOFF_MODE", "").lower() == "return":  # the calling agent asks its person in its own chat
+            S.checked_url = ""
+            view = os.environ.get("HANDOFF_VIEW_URL", "")
+            where = f" Their view of the browser: {view}" if view else ""
+            return (f"[handoff] Ask the user to do this in the agent Chrome (tab {S.cur}, {host}): "
+                    f"{message.strip()[:300]}.{where} Wait for their reply, then call browser(action='state') "
+                    "before the next step.")
         done = await hostenv.ask_user(asked, "Browser handoff", timeout=int(os.environ.get("HANDOFF_TIMEOUT", "600")))
         S.checked_url = ""  # the page may be somewhere else now
         if not done:

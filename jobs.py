@@ -22,12 +22,14 @@ import chrome
 import fetch
 import jobs_company
 import jobs_country
+import jobs_freehire
 import jobs_freelance
 import solver
 import jobs_global
 import jobs_india
 import jobs_india2
 import jobs_india3
+import jobs_india4
 import jobs_interviews
 import jobs_nontech
 import jobs_remote
@@ -847,9 +849,10 @@ def _role_only(reader):
 SOURCES = {"ats": ats_search, "hn": hn_hiring, "remotive": remotive, "himalayas": himalayas,
            "remoteok": remoteok, "arbeitnow": arbeitnow,
            "linkedin": _layered("linkedin", linkedin_jobs, jobs_stable.linkedin_guest_jobs),
+           "linkedin_guest": jobs_stable.linkedin_guest_jobs,  # logged out, for unattended scans: never the person's account
            "naukri": _layered("naukri", jobs_stable.naukri_json_jobs, naukri_jobs),
            "indeed": _layered("indeed", jobs_stable.indeed_json_jobs, indeed_jobs),
-           **jobs_india.SOURCES, **jobs_india2.SOURCES, **jobs_india3.SOURCES, **jobs_remote.SOURCES, **jobs_global.SOURCES, **jobs_country.SOURCES,
+           **jobs_india.SOURCES, **jobs_india2.SOURCES, **jobs_india3.SOURCES, **jobs_india4.SOURCES, **jobs_freehire.SOURCES, **jobs_remote.SOURCES, **jobs_global.SOURCES, **jobs_country.SOURCES,
            "glassdoor": _layered("glassdoor", jobs_stable.glassdoor_json_jobs, jobs_india2.glassdoor_jobs),
            "companies": jobs_structured.discover,
            **jobs_freelance.SOURCES, **jobs_work.SOURCES, **jobs_nontech.SOURCES,
@@ -857,9 +860,9 @@ SOURCES = {"ats": ats_search, "hn": hn_hiring, "remotive": remotive, "himalayas"
 BOARDS = {"linkedin", "naukri", "indeed"}  # the logged-in agent Chrome: take posted_within, sort and page
 INDIA = set(jobs_india.SOURCES) | set(jobs_india2.SOURCES) | set(jobs_india3.SOURCES)  # foundit, shine, hirist, iimjobs, apna: plain HTTP, same options
 REMOTE = set(jobs_remote.SOURCES) | set(jobs_global.SOURCES) | set(jobs_country.SOURCES) | set(jobs_freelance.SOURCES)  # remote and global startup boards: most ignore page and posted_within (filtered here)
-OPTIONED = BOARDS | INDIA | REMOTE  # the sources that get posted_within, sort and page, and are re-sorted by age
+OPTIONED = BOARDS | INDIA | REMOTE | {"linkedin_guest"}  # the sources that get posted_within, sort and page, and are re-sorted by age
 GROUPS = {**jobs_country.COUNTRY,  # a country code or group name stands for its boards
-          "india": ["linkedin", "naukri", "indeed", "glassdoor", *jobs_india.SOURCES, "timesjobs", "unstop", "internshala"],
+          "india": ["linkedin", "naukri", "indeed", "glassdoor", "instahyre", *jobs_india.SOURCES, "timesjobs", "unstop", "internshala"],
           "internships": ["internshala_internships", "unstop"],
           "freelance": jobs_freelance.FREELANCE,
           "aitraining": ["aitraining", "himalayas_aitraining"],  # 65 AI-training platforms in one feed (micro1,
@@ -871,7 +874,7 @@ GROUPS = {**jobs_country.COUNTRY,  # a country code or group name stands for its
           "startups": [*jobs_global.SOURCES, "ats", "companies"]}
 DEFAULT = ["ats", "hn", "remotive", "himalayas", "remoteok", "arbeitnow"]  # keyless; Chrome is opt-in
 _ATTRIBUTION = {"remoteok": "Remote OK (remoteok.com) — please link back to remoteok.com",
-                "remotive": "Remotive (remotive.com)", **jobs_remote.ATTRIBUTION}
+                "remotive": "Remotive (remotive.com)", "freehire": "freehire (freehire.me)", **jobs_remote.ATTRIBUTION}
 
 
 async def search(query: str, location: str = "", sources: list | None = None, limit: int = 20,
