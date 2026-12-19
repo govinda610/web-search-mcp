@@ -58,8 +58,9 @@ async def http(url: str, json_body: dict | None = None, timeout: int = 12, form:
     """GET (or POST json_body/form) with a Chrome fingerprint (or `impersonate`). Every hop, redirects
     included, must be a public address (fetch.check_url) unless trusted (a service the operator configured,
     e.g. PROWLARR_URL). Falls back to Tor when the connection itself fails, which is what an ISP block looks
-    like; a slow site is not retried. A bot wall (403/429/503 or a challenge page) is solved once in the agent
-    Chrome and retried. save_to streams the body into that file and returns a Download instead of a response."""
+    like; a slow site is not retried. A bot wall (403/429/503 or a challenge page) tries configured EGRESS_PROXY
+    exits first, then is solved once in the agent Chrome and retried. save_to streams the body into that file and
+    returns a Download instead of a response."""
     host = urlparse(url).hostname or ""
     await _polite(host)
     routes = egress.order(host)
@@ -75,13 +76,30 @@ async def http(url: str, json_body: dict | None = None, timeout: int = 12, form:
                 raise
             error = e  # connection cut before any HTTP: try the next route
             continue
-        if proxy:
-            egress.learn(host, proxy)
         body = getattr(r, "content", b"")  # a streamed Download keeps its body on disk
+        challenging = bool(body and fetch.is_challenge(body))
+        if proxy:
+            if r.status_code < 400 and not challenging:
+                egress.learn(host, proxy)
+            elif r.status_code in (403, 429, 503) or challenging:
+                egress.forget(host)
+        elif not trusted and (r.status_code in (403, 429, 503) or challenging):
+            for alt in egress.configured():
+                try:
+                    r2 = await _request(url, json_body, form, cookies, headers, impersonate, alt,
+                                        timeout * 2, save_to, trusted)
+                except fetch.FetchError:
+                    raise
+                except Exception:
+                    continue
+                b2 = getattr(r2, "content", b"")
+                if r2.status_code < 400 and not (b2 and fetch.is_challenge(b2)):
+                    egress.learn(host, alt)
+                    return r2
         # A bot wall is a web page. A JSON API's 401/403/429 is its answer (a quota, a bad key): solving that in
         # the browser only opens a tab for nothing.
         page = "html" in r.headers.get("content-type", "").lower()
-        walled = (r.status_code in fetch.RETRYABLE and page) or (body and fetch.is_challenge(body))
+        walled = (r.status_code in fetch.RETRYABLE and page) or challenging
         if (walled and not proxy and not _solved and impersonate and not trusted and solver.enabled()
                 and await solver.solve(url)):
             return await http(url, json_body, timeout, form, cookies, headers, impersonate, save_to, trusted, True)
