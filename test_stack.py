@@ -2368,6 +2368,50 @@ async def social_lists_tests():
     ok("social lists: every offline test ran in a few seconds", time.monotonic() - t < 30, f"{time.monotonic() - t:.1f}s")
 
 
+async def ws_cli_tests():
+    """Offline: the ws CLI turns commands into the right tool arguments, and the server's MCP-style tips into ws commands."""
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("ws_cli", str(Path(__file__).with_name("ws")))
+    spec = importlib.util.spec_from_loader("ws_cli", loader)
+    ws = importlib.util.module_from_spec(spec)
+    loader.exec_module(ws)
+    tips = {"No watchers. watch(action='add', kind, query) adds one.":
+            """No watchers. ws watch '{"action": "add", "kind": "KIND", "query": "QUERY"}' adds one.""",
+            "run browser(action='state', text=...) first": "run ws browse state --find TEXT first",
+            'why: browser(action="console", value="error")': "why: ws browse console error",
+            "browser(action='screenshot', full=True)": "ws browse shot --full",
+            "setup(action='connect', source=ID) starts one": """ws setup '{"action": "connect", "source": "ID"}' starts one""",
+            "find(need) searches the tools": 'ws find "NEED" searches the tools',
+            'Tip: jobs_search(url="<this job link>")': "Tip: ws jobs --url LINK",
+            "def download(timeout=3): page.download(x=1) a.find(need)": "def download(timeout=3): page.download(x=1) a.find(need)",
+            "--- page text ---\nweb_search(query='x')\n--- end page text ---": "--- page text ---\nweb_search(query='x')\n--- end page text ---"}
+    bad = {tip: ws.shell_words(tip) for tip, want in tips.items() if ws.shell_words(tip) != want}
+    ok("ws cli: server tips become ws commands; page text and code are left alone", not bad, bad)
+    commands = {("search", "python release --days week --sites python.org,docs.python.org -n 2"):
+                ("web_search", {"query": "python release", "recency": "week", "include_domains": ["python.org", "docs.python.org"], "num_results": 2}),
+                ("fetch", "https://x.org --method chrome --as-of 2019"): ("fetch_page", {"url": "https://x.org", "method": "chrome", "as_of": "2019"}),
+                ("images", "red panda -n 3"): ("image_search", {"query": "red panda", "num_results": 3}),
+                ("deep", "is uv ready"): ("deep_research", {"question": "is uv ready"}),
+                ("youtube", "https://youtu.be/x"): ("transcript", {"url": "https://youtu.be/x"}),
+                ("browse", "upload 9 ~/cv.pdf"): ("browser", {"action": "upload", "ref": "9", "path": "~/cv.pdf"}),
+                ("browse", 'procedure run apply {"name":"Ada"}'): ("browser", {"action": "procedure", "value": "run apply", "code": '{"name":"Ada"}'}),
+                ("browse", "procedure list"): ("browser", {"action": "procedure", "value": "list"}),
+                ("jobs", "ml engineer --in Pune --days 1 --sources naukri,linkedin"):
+                ("jobs_search", {"query": "ml engineer", "location": "Pune", "posted_within": 1, "sources": ["naukri", "linkedin"]})}
+    wrong = {}
+    for (command, line), (tool, want) in commands.items():
+        got_tool, got = ws.request_for(command, line.split(" ") if "{" not in line else [*line.split(" ")[:3], line.split(" ", 3)[3]])
+        got = {k: v for k, v in got.items() if k != "max_chars"}
+        if got_tool != tool or got != want:
+            wrong[f"{command} {line}"] = (got_tool, got)
+    ok("ws cli: commands map to the right tool and arguments", not wrong, wrong)
+    import server
+    args, note = server._drop_unknown("web_search", {"query": "x", "bogus": 1, "language": "en"})
+    ok("ws cli: a direct call names arguments the tool doesn't take, keeps the hidden ones",
+       args == {"query": "x", "language": "en"} and "ignored bogus" in note and "language" not in note.split("takes")[1], (args, note))
+
+
 async def agent_ease_tests():
     """Offline: page facts from a store page and a seller profile, routing tips, and the fetch time budget."""
     import hints
@@ -3946,7 +3990,7 @@ async def main():
     _reset()
     groups = (unit_tests, telegram_files_tests, agent_tests, search_tests, paper_tests, fetch_tests, reddit_tests, social_tests, download_tests, discover_tests,
               llm_tests, research_tests, degradation_tests, media_tests, media_quality_tests, data_tests, usage_test,
-              browser_tests, browser_full_tests, jobs_boards_tests, jobs_company_tests, jobs_sources_tests, social_lists_tests, agent_ease_tests, browser_protocol_tests, egress_tests, solver_click_tests, mirror_sweep_tests, transport_stdio, transport_http, accounts_tests, personal_tests, chat_tests, toolsearch_tests, jobs_tests, shopping_tests,
+              browser_tests, browser_full_tests, jobs_boards_tests, jobs_company_tests, jobs_sources_tests, social_lists_tests, agent_ease_tests, ws_cli_tests, browser_protocol_tests, egress_tests, solver_click_tests, mirror_sweep_tests, transport_stdio, transport_http, accounts_tests, personal_tests, chat_tests, toolsearch_tests, jobs_tests, shopping_tests,
               ocr_tests, alerts_tests, genuine_tests, searchquality_tests)
     only = [a for a in sys.argv[1:] if not a.startswith("--")]  # e.g. `uv run test_stack.py media_tests`
     for group in [g for g in groups if not only or g.__name__ in only]:

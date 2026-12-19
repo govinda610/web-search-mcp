@@ -38,17 +38,19 @@ MAX_CHARS = int(os.environ.get("WS_MAX_CHARS", "6000"))
 OUT_DIR = Path(os.environ.get("WS_OUT_DIR") or (f"/tmp/ws-{os.getuid()}" if hasattr(os, "getuid") else "/tmp/ws"))
 
 HELP = """ws: web tools. Run with the bash tool, e.g. bash: ws search "query". Long output is saved to a file; the notice says where.
-  ws search QUERY [-n 5]                web search
-  ws fetch URL [--start N] [--query Q]  read a page; Q returns only matching passages
+  ws search QUERY [-n 5] [--days d] [--sites a.com,b.org]   web search; d = day|week|month|year
+  ws fetch URL [--start N] [--query Q] [--method chrome] [--as-of 2019]   read a page; Q returns only matching passages
   ws news QUERY [-n 5] [--days d]       recent news; d = day|week|month|year
   ws papers QUERY | ws paper-fetch ID   research papers; read one (arXiv id, DOI)
+  ws images QUERY [-n 10]               pictures: page, image and thumbnail URLs
+  ws deep QUESTION                      multi-round cited research report (slow, minutes)
   ws knowledge QUERY [--sites a,b]      wikipedia github stackoverflow hackernews...
   ws media NAME [--category c] [--platform p] [--format f]   files: software games movies tv books...; p = android mac...
   ws live KIND QUERY                    stock currency crypto weather flights sports economy
   ws reviews KIND QUERY                 ratings: product place film tv book game app employer
-  ws social URL                         reddit, x, bluesky, telegram, @handle, r/subreddit
+  ws social URL [-n 10]                 reddit, x, bluesky, telegram, instagram, @handle, r/subreddit, whole lists
   ws download TARGET [--format mp3]     save a book (md5 / Z-Library key), torrent (magnet) video (URL) or Telegram file (tg:...)
-  ws telegram_files '{"action":"bots"}'                                  Telegram book bots (bots, ask, click, find)
+  ws telegram_files '{"action":"bots"}'   Telegram book bots (bots, ask, click, find)
   ws transcript URL [--episode words]   text of a video or podcast episode
   ws prices PRODUCT [--country US] [--history]   prices across stores, or price history
   ws jobs QUERY [--in PLACE] [--sources linkedin,naukri,...] [--days 1]   jobs, newest first; boards and groups (india, remote, freelance, aitraining, experts, bounties, nontech): ws help jobs_search
@@ -57,8 +59,9 @@ HELP = """ws: web tools. Run with the bash tool, e.g. bash: ws search "query". L
   ws jobs SERVICE --salary              freelance rates: Topmate 1:1-call prices, AI-training hourly pay
   ws jobs ROLE --company NAME --interviews   interview rounds and questions there (AmbitionBox, Glassdoor)
   ws browse open URL | state | click N | type N TEXT | read ...   the logged-in browser (ws help browse)
-  ws tools | ws help TOOL | ws find "need"   list tools, one tool's card, search
-  ws call TOOL '{"arg": "value"}'       run any tool (browser, media...)
+  ws tools | ws help TOOL | ws find "need"   list tools, one tool's card (its arguments), search
+  ws TOOL '{"arg": "value"}'            any tool by name with JSON arguments (same as ws call TOOL '{...}'), e.g.
+      crawl_site, page_history, watch, setup, personal, server_status, telegram_files, browser
 Quote special characters. Page output ending "start=N": use --start N. Screenshots are saved as files (path printed)."""
 
 def die(message: str):
@@ -140,11 +143,109 @@ _POINTERS = (  # the server's tips name MCP calls; in a shell the same thing is 
 )
 
 
-def shell_words(text: str) -> str:
-    """The text with the server's MCP-style pointers ("Tip: jobs_search(url=...)") written as ws commands."""
+_TOOL_NAMES = ("web_search", "news_search", "image_search", "knowledge_search", "live_data", "reviews", "jobs_search",
+               "paper_search", "paper_fetch", "fetch_page", "crawl_site", "page_history", "social_fetch", "deep_research",
+               "media_search", "server_status", "download", "transcript", "prices", "watch", "setup", "personal",
+               "telegram_files", "browser")
+_CALL = re.compile(r"(?<![\w.$])(?<!def )(" + "|".join(_TOOL_NAMES) + r")\(([^()\n]+)\)")
+_FENCE = re.compile(r"--- page text ---.*?--- end page text ---", re.S)  # a page's own words are never rewritten
+_BROWSE_FLAGS = {"text": "--find", "start": "--start", "query": "-q"}
+_BROWSE_BOOLS = {"enter": "--enter", "slowly": "--slowly", "annotate": "--annotate", "full": "--full", "force": "--force",
+                 "new_tab": "--new-tab", "all": "--all", "isolated": "--isolated"}
+
+
+def _split_top(inner: str) -> list[str]:
+    """'a=1, b=[2, 3], c="x, y"' -> ['a=1', 'b=[2, 3]', 'c="x, y"']"""
+    parts, depth, quote, cur = [], 0, "", ""
+    for ch in inner:
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(cur.strip())
+            cur = ""
+            continue
+        cur += ch
+    return [x for x in [*parts, cur.strip()] if x]
+
+
+def _loose_args(inner: str) -> dict | None:
+    """The k=v list of a tip like setup(action='connect', source=ID); None when it isn't one."""
+    args = {}
+    for part in _split_top(inner):
+        key, eq, value = part.partition("=")
+        key, value = key.strip(), value.strip()
+        if not re.fullmatch(r"[a-z_]+", key):
+            return None
+        if not eq or value in ("...", "…"):
+            args[key] = key.upper()  # a placeholder the agent fills in
+        elif value in ("[...]", "[…]"):
+            args[key] = ["..."]
+        elif value[:1] in "'\"" and value[-1:] == value[:1]:
+            args[key] = value[1:-1]
+        elif value in ("True", "true", "False", "false"):
+            args[key] = value.lower() == "true"
+        elif re.fullmatch(r"-?\d+", value):
+            args[key] = int(value)
+        else:
+            try:
+                args[key] = json.loads(value.replace("'", '"'))
+            except ValueError:
+                args[key] = value  # ID, N, URL, <model>: kept as written
+    return args or None
+
+
+def _shell(word) -> str:
+    word = str(word)
+    return word if re.fullmatch(r"[\w./:@%+=,-]+", word) else '"' + word.replace('"', '\\"') + '"'
+
+
+def _as_ws(match: re.Match) -> str:
+    tool, args = match.group(1), _loose_args(match.group(2))
+    if args is None:
+        return match.group(0)
+    browse_of = {action: sub for sub, (_, _, action) in reversed(list(BROWSE.items()))}  # screenshot -> shot
+    if tool == "browser" and args.get("action") in browse_of:
+        sub = browse_of[args.pop("action")]
+        names, words = BROWSE[sub][1], [sub]
+        for name in names:
+            if name in args:
+                words.append(_shell(args.pop(name)))
+        for key in list(args):
+            if key in _BROWSE_FLAGS and not isinstance(args[key], bool):
+                words += [_BROWSE_FLAGS[key], _shell(args.pop(key))]
+            elif key in _BROWSE_BOOLS and args[key] is True:
+                words.append(_BROWSE_BOOLS[key])
+                args.pop(key)
+        if not args:
+            return "ws browse " + " ".join(words)
+        args = {"action": BROWSE[sub][2], **args}
+    blob = json.dumps(args, ensure_ascii=False).replace("'", "'\\''")
+    prefix = "ws " if "_" in tool or tool in TOOL_WORDS else "ws call "
+    return f"{prefix}{tool} '{blob}'"
+
+
+def _rewrite(text: str) -> str:
     for pattern, command in _POINTERS:
         text = pattern.sub(command, text)
-    return text
+    text = _CALL.sub(_as_ws, text)
+    text = re.sub(r"(?<![\w.])find\(need\)", 'ws find "NEED"', text)
+    return re.sub(r"(?<![\w.])call\(tool, args\)", "ws call TOOL '{JSON}'", text)
+
+
+def shell_words(text: str) -> str:
+    """The text with the server's MCP-style pointers ("Tip: jobs_search(url=...)", "browser(action='state')") written
+    as ws commands. Page text between the server's fences is left exactly as the page had it."""
+    out, last = [], 0
+    for fence in _FENCE.finditer(text):
+        out += [_rewrite(text[last:fence.start()]), fence.group(0)]
+        last = fence.end()
+    return "".join(out) + _rewrite(text[last:])
 
 
 def print_capped(text: str):
@@ -201,7 +302,7 @@ TOOL_OF = {"search": "web_search", "fetch": "fetch_page", "news": "news_search",
            "paper-fetch": "paper_fetch", "knowledge": "knowledge_search", "live": "live_data", "reviews": "reviews",
            "social": "social_fetch", "media": "media_search", "youtube": "transcript", "transcript": "transcript",
            "download": "download", "prices": "prices", "jobs": "jobs_search", "deep": "deep_research",
-           "browse": "browser_open"}  # `ws help search` shows web_search's card
+           "browse": "browser", "images": "image_search"}  # `ws help search` shows web_search's card
 WINDOWED = {"web_search", "fetch_page", "paper_fetch"}  # tools with a max_chars argument
 # ws browse SUBCOMMAND ...: the browser tools; the words after the subcommand fill these arguments in order
 # `ws browse SUBCOMMAND ...`: every action of the merged browser tool; words fill arguments in order
@@ -223,7 +324,9 @@ BROWSE = {"open": ("browser", ["url"], "open"), "state": ("browser", [], "state"
           "block": ("browser", ["value"], "block"), "emulate": ("browser", ["value"], "emulate"),
           "handoff": ("browser", ["text"], "handoff"),
           "logins": ("browser", [], "logins"), "close": ("browser", [], "close"),
-          "downloads": ("browser", [], "downloads")}  # forms and batch: ws call browser '{"action": "batch", ...}'
+          "downloads": ("browser", [], "downloads"), "upload": ("browser", ["ref", "path"], "upload"),
+          "procedure": ("browser", ["value", "code"], "procedure"), "help": ("browser", [], "help")}
+# forms and batch take lists of objects: ws call browser '{"action": "form", "fields": [...]}'
 
 
 BROWSE_HELP = """ws browse open URL | state [--find WORD | -q TOPIC] | read [-q QUERY] | click REF [--new-tab] [--force] | hover REF | X Y
@@ -232,8 +335,10 @@ BROWSE_HELP = """ws browse open URL | state [--find WORD | -q TOPIC] | read [-q 
   | tabs | new-tab URL [--isolated] | switch T | close-tab [T] | dialog accept|dismiss | network [--all] | request N
   | block [ads images media fonts HOST|off] | emulate "tz=.. lang=.. geo=LAT,LON"|off | handoff "what the user does"
   | console [LEVEL] | eval CODE | cdp METHOD [JSON] | inject CODE|off | rewrite JSON|off | shot [--annotate|--full] | pdf | device mobile|desktop | solve
-  | login [SITE] | logins | downloads | close     REF = the [number] from open/state.
-Several fields at once, or several steps: ws call browser '{"action": "form"|"batch", ...}'. Close the tab when done."""
+  | upload REF PATH | login [SITE] | logins | downloads | close | help     REF = the [number] from open/state.
+  | procedure list | procedure "save NAME" ['{"params": {...}}'] | procedure "run NAME" ['{"param": "value"}'] | procedure "show NAME" | procedure start
+Several fields at once, or several steps: ws call browser '{"action": "form", "fields": [{"ref": 3, "value": "Ada"}]}'
+  or '{"action": "batch", "steps": [{"action": "type", "ref": 5, "text": "..."}, ...]}'. Close the tab when done."""
 
 
 TOOL_WORDS = {"download", "transcript", "prices", "watch", "setup", "personal", "browser", "find"}  # one-word tool names
@@ -243,10 +348,13 @@ def request_for(command: str, rest: list[str]) -> tuple[str, dict]:
     """Turn `ws COMMAND ...` into (tool name, arguments). Exits with a usage message when words are missing."""
     # A query may be given unquoted: "ws search how tall is Everest" works (words are joined).
     if command == "search":
-        words, o = parse(rest, {"-n": "num_results"})
+        words, o = parse(rest, {"-n": "num_results", "--days": "recency", "--sites": "include_domains"})
+        if "include_domains" in o:
+            o["include_domains"] = [s.strip() for s in o["include_domains"].split(",") if s.strip()]
         tool, args, needed = "web_search", {"query": " ".join(words), "max_chars": budget(), **o}, bool(words)
     elif command == "fetch":
-        words, o = parse(rest, {"--start": "start", "--query": "query", "-q": "query"})
+        words, o = parse(rest, {"--start": "start", "--query": "query", "-q": "query", "--method": "method",
+                                "--as-of": "as_of", "--extract": "extract"})
         if len(words) > 1:  # an unquoted multi-word --query: the URL is the first word, the rest belongs to the query
             o["query"] = (o.get("query", "") + " " + " ".join(words[1:])).strip()
         tool, args, needed = "fetch_page", {"url": words[0] if words else "", "max_chars": budget(), **o}, bool(words)
@@ -275,7 +383,13 @@ def request_for(command: str, rest: list[str]) -> tuple[str, dict]:
     elif command == "download":
         words, o = parse(rest, {"--format": "format", "--dir": "save_dir"})
         tool, args, needed = "download", {"target": " ".join(words), **o}, bool(words)
-    elif command == "transcript":
+    elif command == "images":
+        words, o = parse(rest, {"-n": "num_results"})
+        tool, args, needed = "image_search", {"query": " ".join(words), **o}, bool(words)
+    elif command == "deep":
+        words, o = parse(rest, {"--depth": "depth"})
+        tool, args, needed = "deep_research", {"question": " ".join(words), **o}, bool(words)
+    elif command in ("transcript", "youtube"):
         words, o = parse(rest, {"--episode": "episode", "--start": "start", "--lang": "lang"})
         tool, args, needed = "transcript", {"url": words[0] if words else "", **o}, bool(words)
     elif command == "prices":
@@ -335,6 +449,10 @@ def request_for(command: str, rest: list[str]) -> tuple[str, dict]:
                           ("--isolated", "isolated")):
             if flag in words:
                 args[arg] = True
+        if action == "procedure":  # `ws browse procedure run apply-form '{"name": "Ada"}'`
+            code = words[-1] if len(words) > 1 and words[-1].lstrip().startswith("{") else ""
+            args = {"action": action, "value": " ".join(words[:-1] if code else words), **({"code": code} if code else {}), **o}
+            words = []
         if len(words) > len(names) and names:  # unquoted text: the rest belongs to the last argument
             args[names[-1]] = " ".join(w for w in words[len(names) - 1:] if not w.startswith("--"))
         if len(words) > len(names) and not names:  # e.g. `ws browse read some question`: it is the query
@@ -351,7 +469,7 @@ def request_for(command: str, rest: list[str]) -> tuple[str, dict]:
             args["x"], args["y"] = float(args.get("x", 0)), float(args.get("y", 0))
         optional = {"scroll": {"amount"}, "login": {"value"}, "console": {"value"}, "network": {"text"},
                     "close_tab": {"value"}, "block": {"value"}, "cdp": {"code"}, "inject": {"code"},
-                    "rewrite": {"code"}}.get(action, set())
+                    "rewrite": {"code"}, "procedure": {"code"}}.get(action, set())
         if action == "scroll" and "query" in args:  # `ws browse scroll -q "phrase"` scrolls to the phrase
             args["text"] = args.pop("query")
         needed = all(n in args and args[n] != "" for n in names if n not in optional)

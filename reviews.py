@@ -77,7 +77,8 @@ def _review(text: str, stars=None, label: str = "", scale: int = 5) -> dict:
 
 def _result(source: str, title: str, url: str, rating="", count="", info="", reviews=None) -> dict:
     reviews = (reviews or [])[:4]
-    result = {"source": source, "title": _clean(title, 180), "url": url, "rating": str(rating or ""),
+    rating = re.sub(r"^(\d+\.\d{3,})", lambda m: f"{float(m.group(1)):.2f}", str(rating or ""))  # API floats
+    result = {"source": source, "title": _clean(title, 180), "url": url, "rating": rating,
               "count": str(count or ""), "info": _clean(info, 500), "reviews": reviews}
     if suspicion := genuine.review_set_flag(reviews):
         result["suspicion"] = suspicion
@@ -649,7 +650,7 @@ async def google_play(query: str, limit: int) -> list[dict]:
         reviews.append(_review(match.group(1), stars[-1] if stars else None))
         if len(reviews) >= limit:
             break
-    return [_result("google_play", node.get("name") or query, url, agg.get("ratingValue", ""),
+    return [_result("google_play", node.get("name") or query, url, f"{agg['ratingValue']}/5" if agg.get("ratingValue") else "",
                     _n(agg.get("ratingCount"), "ratings"), node.get("description", ""), reviews)]
 
 

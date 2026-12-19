@@ -499,7 +499,7 @@ _HINTS = {"x": "For X, try a post URL (x.com/<user>/status/<id>) or fetch_page o
           "tumblr": "For Tumblr, fetch_page on the blog's RSS feed.",
           "mastodon": "For Mastodon, fetch_page on the post URL.",
           "discord": "For Discord, open the channel in the agent Chrome first.",
-          "youtube": "For YouTube, a private playlist needs the agent Chrome signed in to YouTube; a single video is youtube_transcript."}
+          "youtube": "For YouTube, a private playlist needs the agent Chrome signed in to YouTube; a single video is transcript(url=...)."}
 
 
 async def _read(network: str, parts: list[str], url: str, limit: int) -> str:
