@@ -80,6 +80,22 @@ same sites), and the grader re-fetches the live facts that can change (PyPI vers
 - **Also recorded**: input/output/cache tokens, turns, tool calls, seconds, how many calls went to our tools
   (`ours`) versus raw `curl`/python in bash (`raw_http`), and the timeouts.
 
+### Grader fixes made during this pass (all re-graded; every run is judged by the same rule)
+
+| problem found | fix |
+|---|---|
+| Two rubrics asked the judge to confirm links "appear in the tool results", but the judge only sees the final answer, so correct answers failed | grounding is checked mechanically (`corpus_has`); rubrics judge content only |
+| The `d_longdoc` rubric demanded "the value may be a date", which the prompt never asked for | rubric asks only for the quoted substance; the prompt is unchanged (all 21 runs used it) |
+| `d_ghrelease` wanted `2026-05-14`; agents wrote "May 14, 2026" | either form accepted |
+| `d_ghjson` expected MIT; `psf/requests` is Apache-2.0 (the agents were right) | either accepted, the truth is Apache-2.0 |
+| PyPI truth was frozen on 15 Dec; packages released since (ruff 0.17.7 → 0.17.8), so live, correct answers failed | a version passes if it was the newest stable release at any moment between the run's start (minus a day) and grading, from PyPI's own upload times |
+| The star check compared only the 6 repositories of an older task, not the 10 this task names, and used the anonymous GitHub API (60 calls/hour, spent by the agents) | the task's own list, through the authenticated `gh` CLI, cached 6 hours |
+| MiniMax sends tool arguments as a JSON string; the parser crashed | strings are parsed |
+| The judge's cache kept verdicts made under old rubrics | cleared for the changed tasks |
+
+Lesson for whoever extends this: **grade a few runs of every new task before trusting a batch**. Four of the twelve
+new tasks had a check that failed correct answers; all four were caught that way.
+
 ## 6. Statistics (`evals/arms/analyze2.py`)
 
 - **Cells**: one (task, model, arm, rotation). Each cell is run **3 times** (repeats), so within-cell variance
