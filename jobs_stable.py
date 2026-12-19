@@ -48,6 +48,86 @@ def check_wall(text: str) -> None:
         raise RuntimeError("bot check (blocked): the page was a wall, not the results")
 
 
+_SECURITY_CHECK_TITLE = re.compile(r"just a moment|security checkpoint|attention required", re.IGNORECASE)
+_WALL_STATUS = re.compile(r"HTTP (?:403|429|503)\b")
+
+
+async def chrome_page(url: str, wait: float = 25, json_url: str = ""):
+    """The HTML of url (or the JSON of json_url fetched from inside url) in its own background tab of the agent
+    Chrome, once a security check on it (Cloudflare's "Just a moment", Vercel's checkpoint) has cleared, waiting up
+    to `wait` seconds. Raises the blocked error when it does not clear, so a board is never read as empty. The tab is
+    closed afterwards."""
+    import jobs
+
+    await chrome.pace(urlparse(url).hostname or "")
+    async with jobs._chrome_lock, chrome._tab_slots, chrome.browser() as b:
+        page = await chrome.open_tab(b)
+        try:
+            await chrome.goto(page, url, 45)
+            html = await _until_clear(page, wait)
+            if not json_url:
+                return html
+            result = await page.evaluate(
+                "async u => { const r = await fetch(u); return {status: r.status, text: await r.text()}; }", json_url
+            )
+            if result["status"] >= 400:
+                check_wall(result["text"])
+                raise RuntimeError(f"HTTP {result['status']}")
+            try:
+                return json.loads(result["text"])
+            except ValueError:
+                check_wall(result["text"])
+                raise
+        finally:
+            with contextlib.suppress(Exception):
+                await page.close()
+
+
+async def _until_clear(page, wait: float) -> str:
+    deadline = time.monotonic() + wait
+    while True:
+        with contextlib.suppress(Exception):  # a page still navigating has no stable content yet
+            html = await page.content()
+            if not (_SECURITY_CHECK_TITLE.search(await page.title()) or fetch.is_challenge(html.encode("utf-8", "ignore"))):
+                return html
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"bot check (blocked): a security check on {urlparse(page.url).hostname} did not clear in {wait:g} s")
+        await asyncio.sleep(1)
+
+
+def _is_wall_error(exc: RuntimeError) -> bool:
+    return str(exc).startswith("bot check") or bool(_WALL_STATUS.match(str(exc)))
+
+
+async def html_or_chrome(url: str, timeout: int = 25) -> str:
+    """A search page's HTML: plain HTTP, or when the board walls plain requests (a bot check on the page, or HTTP
+    403/429/503), the page as read by chrome_page."""
+    try:
+        text = (await http(url, timeout=timeout)).text
+        check_wall(text)
+        return text
+    except RuntimeError as e:
+        if not _is_wall_error(e):
+            raise
+    return await chrome_page(url)
+
+
+async def json_or_chrome(api_url: str, page_url: str, timeout: int = 25, wait: float = 25):
+    """A board's JSON API response: plain HTTP first, or when walled (HTTP 403/429/503 or a bot check instead of
+    JSON), open page_url in the agent Chrome, wait for any security check to clear, and fetch api_url there."""
+    try:
+        r = await http(api_url, timeout=timeout)
+        try:
+            return r.json()
+        except ValueError:
+            check_wall(r.text)
+            raise
+    except RuntimeError as e:
+        if not _is_wall_error(e):
+            raise
+    return await chrome_page(page_url, wait=wait, json_url=api_url)
+
+
 # ---------------------------------------------------------------- LinkedIn guest HTML (ids in data-entity-urn)
 
 def _element(html_text: str, class_name: str) -> str:
