@@ -1204,7 +1204,7 @@ async def media_search(
 ) -> str:
     """Find books, comics, magazines, manga, anime, films, TV, games, audiobooks, music, podcasts,
     software and subtitles across many sources. Returns what it is (format, episodes, status) and where
-    to get it: torrents with magnet and seeders (media_download), books with an md5 (book_download),
+    to get it: torrents with magnet and seeders, books with an md5 (both saved with download(target=...)),
     install commands for packages and app stores, or direct links."""
     catalog, found, notes = await media.search(query, category, num_results, sites, platform, format,
                                                min_size_mb, max_size_mb)
@@ -1353,12 +1353,12 @@ async def _media_download_now(url: str, format: str = "mp4", max_height: int = 1
 
 ACTS = ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=True)  # clicks, typing, forms
 MOVES = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True)  # navigation, scrolling
-Ref = Annotated[str | int, Field(description="The number in [brackets] from browser_open/browser_state, e.g. 52 "
+Ref = Annotated[str | int, Field(description="The number in [brackets] from browser open/state, e.g. 52 "
                                              "(inside an iframe: f1e12). Refs die when the page navigates.")]
 
 
 class FormField(BaseModel):
-    ref: str | int = Field(default="", description="Element number from browser_state.")
+    ref: str | int = Field(default="", description="Element number from browser(action='state').")
     label: str = Field(default="", description="Instead of ref: the field's label or name, e.g. Email.",
                        validation_alias=AliasChoices("label", "name", "field"))
     value: str | int | float | bool = Field(description="Text to type, option to select, or true/false for a checkbox.")
@@ -1685,7 +1685,8 @@ async def call(
     allowed = [*registered.parameters.get("properties", {}), *HIDDEN_PARAMS.get(tool, [])]
     unknown = sorted(set(args) - set(allowed))
     if unknown:
-        raise ToolError(f"{tool} has no argument {', '.join(unknown)}. Arguments: {', '.join(allowed)}. "
+        shown = [a for a in allowed if a not in HIDDEN_PARAMS.get(tool, [])]  # the hidden ones work but aren't offered
+        raise ToolError(f"{tool} has no argument {', '.join(unknown)}. Arguments: {', '.join(shown)}. "
                         f"find({tool!r}) shows the card.")
     result = await mcp.call_tool(tool, args, ctx)  # the wrapper below: teaching errors, output cap
     return "\n".join(block.text for block in result.content if block.type == "text")
@@ -1765,8 +1766,8 @@ for _tool in mcp._tool_manager.list_tools():  # the SDK has no public hook for t
 def _teaching_error(name: str, error: ToolError) -> str:
     """Say what was wrong and what is allowed, instead of pydantic's dump with a docs link."""
     tool = mcp._tool_manager.get_tool(name)
-    if tool is None:
-        return f"Unknown tool {name!r}. Available: {', '.join(sorted(ENABLED))}."
+    if tool is None:  # the hidden old names still run, but only the listed tools are offered
+        return f"Unknown tool {name!r}. Available: {', '.join(sorted(ADVERTISED - HIDDEN_TOOLS))}."
     if not isinstance(error.__cause__, ValidationError):  # internal service addresses mean nothing to an agent
         return re.sub(r"https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\S*", "[a local service]", str(error))
     problems = "; ".join(f"{'.'.join(str(p) for p in e['loc'])}: {e['msg'].rstrip('.')} (got {e['input']!r})"[:200]
@@ -1840,6 +1841,21 @@ def _clamp_ranges(properties: dict, args: dict) -> dict:
     return args
 
 
+def _drop_unknown(name: str, arguments: dict) -> tuple[dict, str]:
+    """Arguments the tool doesn't take (a typo, another toolkit's name): pydantic would ignore them without a word,
+    and the agent would trust a filter that never ran. They are dropped and the reply's first line names them."""
+    tool = mcp._tool_manager.get_tool(name)
+    if tool is None or not isinstance(arguments, dict):
+        return arguments, ""
+    allowed = {*tool.parameters.get("properties", {}), *HIDDEN_PARAMS.get(name, [])}
+    unknown = sorted(k for k in arguments if k not in allowed)
+    if not unknown:
+        return arguments, ""
+    shown = ", ".join(k for k in tool.parameters.get("properties", {}) if k not in HIDDEN_PARAMS.get(name, []))
+    return ({k: v for k, v in arguments.items() if k in allowed},
+            f"(ignored {', '.join(unknown)}: not an argument of {name}; it takes {shown})")
+
+
 IN_FLIGHT: dict[str, int] = {}  # tool calls running now, by tool: /ui/api/busy reports them so a restart waits
 
 
@@ -1869,6 +1885,7 @@ async def _call_tool_counted(name, arguments, context=None):
     if context is not None:  # a call made inside the server (no request) keeps the client of whoever made it
         browser_actions.CLIENT.set(_client_key(context))
     arguments = _normalize_args(name, arguments or {})
+    arguments, ignored = _drop_unknown(name, arguments)
     if MAX_OUTPUT_CHARS and name in WINDOWED_TOOLS:
         # Ask for a window that leaves room for the header, fences and "call again with start=" line,
         # so normal pages page through start= instead of overflowing to a file.
@@ -1878,6 +1895,11 @@ async def _call_tool_counted(name, arguments, context=None):
         result = await _call_tool(name, arguments, context)
     except ToolError as e:  # the SDK turns these into isError results
         raise ToolError(_teaching_error(name, e)) from e.__cause__
+    if ignored and hasattr(result, "content"):
+        for block in result.content:
+            if block.type == "text":
+                block.text = f"{ignored}\n{block.text}"
+                break
     if MAX_OUTPUT_CHARS and name != "call" and hasattr(result, "content"):  # call's inner call is capped already; backstop for every tool, including unbounded ones
         for block in result.content:
             if block.type == "text" and len(block.text) > MAX_OUTPUT_CHARS:

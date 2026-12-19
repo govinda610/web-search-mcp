@@ -369,7 +369,7 @@ async def request(rec: Recorder, index: int, max_chars: int = 4000) -> str:
         return f"No request {index}. {known} browser(action='network') lists them."
     lines = [f'request {index}: {e["method"]} {e["url"][:300]}']
     if e["error"]:
-        lines.append(f'failed: {e["error"]}. The console usually says why: browser(action="console", level="error")')
+        lines.append(f'failed: {e["error"]}. The console usually says why: browser(action="console", value="error")')
     else:
         state = "still loading" if not e["done"] else f'{e["status"]} {e["status_text"]}'.strip()
         extra = (f", {_size(e['size'])} transferred" if e["size"] is not None else "") + _timing_text(e) + \

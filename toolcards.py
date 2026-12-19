@@ -110,7 +110,7 @@ META.update({
     "podcast_transcript": ("Text of a podcast episode", "podcast episode transcript rss feed audio show listen said",
                            "transcript with [m:ss] marks", {"feed": "https://feeds.example.com/show.xml", "episode": "AI"}, ""),
     "crawl_site": ("Read many pages of one site", "crawl docs documentation site follow links read many pages whole site section relevant pages spider",
-                   "matching passages from each page crawled", {"url": "docs.astral.sh/uv", "query": "lockfile"}, "just the URL list: crawl_site; one page: fetch_page"),
+                   "matching passages from each page crawled", {"url": "docs.astral.sh/uv", "query": "lockfile"}, "just the URL list: crawl_site mode=\"map\"; one page: fetch_page"),
     "page_history": ("Archived versions of a page", "wayback archive.org archive ago years year back look looked old versions snapshots previous earlier deleted removed used to say history past changed over time",
                      "snapshot dates with change notes", {"url": "example.com/pricing", "year_from": 2022},
                      "what changes from now on: watch(kind='page')"),

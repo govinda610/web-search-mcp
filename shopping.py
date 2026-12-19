@@ -555,9 +555,10 @@ def _collect(query: str, fns: list, runs: list) -> tuple[list, list, int]:
         matched.sort(key=lambda r: r["amount"])
         kept = []
         for r in matched:
-            if r["url"] and r["url"] in seen_urls:
+            same = (name, " ".join(r["title"].lower().split()), r["amount"])  # one listing under several tracking URLs
+            if (r["url"] and r["url"] in seen_urls) or same in seen_urls:
                 continue
-            seen_urls.add(r["url"])
+            seen_urls.update((r["url"], same))
             kept.append(r)
             if len(kept) >= _PER_STORE:
                 break
