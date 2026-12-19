@@ -9,6 +9,7 @@ only).
 Read-only: DOM text and links. Nothing is reacted to, commented on, or connected; the only click is a post's own expander."""
 import html
 import re
+import unicodedata
 from urllib.parse import (
     parse_qs,
     parse_qsl,
@@ -30,6 +31,7 @@ _WINDOWS = {"day": "past-24h", "week": "past-week"}  # the social_fetch window a
 _PAUSE = (2.5, 4.0)  # seconds between scrolls: a person reading, not a crawler
 BODY_CHARS = 400  # body excerpt per post: enough to judge the opening; links/emails still come from the whole text
 DIGEST_CHARS = 72  # the digest line's excerpt of the post's first line
+HEADING_CHARS = 120  # a post's first line, at most this long, is its heading for the bare-word "hiring" test
 LINKS_MAX = 5  # outbound links shown per post; the rest is counted
 _HIRING = (  # plain phrases that mark a post as offering work (the company's or a recruiter's voice)
     "we are hiring", "we're hiring", "we’re hiring", "we are looking for", "hiring for", "is hiring", "hiring alert",
@@ -195,31 +197,34 @@ def _first_line(body_lines: list[str]) -> str:
 def _label(text: str) -> str:
     """[hiring]/[seeking]/[unclear] for a post, from plain phrase evidence in its text: the earliest phrase wins; if both
     sides match, whichever phrase sits first decides. "immediate joiner" counts only in a first-person post. With no phrase,
-    the bare word "hiring" ("*Hiring*", "OFF CAMPUS HIRING") still means hiring."""
+    the bare word "hiring" in the post's first line ("*Hiring*", "OFF CAMPUS HIRING") still means hiring; further down it is
+    usually commentary about hiring ("the AI job market has split"), which stays unclear."""
     low = text.lower().replace("*", "")
     hits = [(low.find(p), kind) for kind, phrases in (("hiring", _HIRING), ("seeking", _SEEKING)) for p in phrases]
     if "immediate joiner" in low and _FIRST_PERSON.search(low):
         hits.append((low.find("immediate joiner"), "seeking"))
     hits = [(at, kind) for at, kind in hits if at >= 0]
     if not hits:
-        return "[hiring]" if re.search(r"\bhiring\b", low) else "[unclear]"
+        heading = low.strip().split("\n", 1)[0][:HEADING_CHARS]
+        return "[hiring]" if re.search(r"\bhiring\b", heading) else "[unclear]"
     first = min(at for at, _ in hits)
     return f"[{next(kind for at, kind in hits if at == first)}]"
 
 
-def _marks(post: dict, times_in_read: int) -> str:
+def _marks(post: dict, body: str, times_in_read: int) -> str:
     """Who is posting and for what level, as tags after the label: [direct] or [board], then [entry-level]. A company page
     named like a job board, or a page posting twice in one read without the employer's voice, is a board."""
     is_page = "/company/" in post["profile"]
+    text = body.replace("#", "").replace("*", "")  # "We're #hiring", "*We're Hiring*"
     if is_page and _BOARD_NAME.search(post["name"]):
         who = "[board]"
-    elif _DIRECT.search(post["text"]):
+    elif _DIRECT.search(text):
         who = "[direct]"
     elif is_page and times_in_read > 1:
         who = "[board]"
     else:
         who = ""
-    return who + ("[entry-level]" if _ENTRY.search(post["text"]) else "")
+    return who + ("[entry-level]" if _ENTRY.search(body) else "")
 
 
 def _body(text: str) -> str:
@@ -264,9 +269,11 @@ async def post_list(url: str, limit: int) -> str:
     splits = []
     for post in posts:
         splits.append(_split(post["text"], post["name"]))
-    labels = [_label(post["text"]) for post in posts]
+    # the post itself, without the author's headline; NFKC turns "𝗕𝗼𝗹𝗱" lettering back into plain letters for the tests
+    bodies = [unicodedata.normalize("NFKC", "\n".join(body_lines)) for _, body_lines in splits]
+    labels = [_label(body) for body in bodies]
     names = [post["name"] for post in posts]
-    marks = [_marks(post, names.count(post["name"])) for post in posts]
+    marks = [_marks(post, body, names.count(post["name"])) for post, body in zip(posts, bodies)]
     counts = {k: labels.count(k) for k in ("[hiring]", "[seeking]", "[unclear]")}
     tally = {k: sum(k in m for m in marks) for k in ("[direct]", "[board]", "[entry-level]")}
     out = [(f"LinkedIn {'feed' if is_feed else 'content search'}: {len(posts)} posts "
