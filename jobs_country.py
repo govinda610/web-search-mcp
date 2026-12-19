@@ -38,6 +38,7 @@ import re
 import time
 
 import fetch
+from jobs_stable import check_wall
 from net import http
 
 _UA = "web-search-mcp/1.0 (+https://github.com/govinda610/web-search-mcp)"
@@ -61,6 +62,7 @@ async def _page(url: str, site: str) -> str:
     body = p.body.decode("utf-8", "replace")
     if not body:
         raise RuntimeError(f"{site} returned an empty page for {url}")
+    check_wall(body)
     return body
 
 
@@ -170,8 +172,44 @@ def _seek_host(site: str) -> str:
     return "www.seek.com.au" if site == "seek" else "sg.jobstreet.com"
 
 
-async def _seek_jobs(site: str, query: str, location: str, limit: int, posted_within: int, sort: str, page: int) -> list:
+_SEEK_CARD = re.compile(r'<a [^>]*id="job-title-(\d+)"[^>]*>(.*?)</a>', re.DOTALL)
+
+
+def _seek_field(block: str, name: str) -> str:
+    """Text of the element a Seek result card marks with data-automation=`name` (company, location, date, salary)."""
     import jobs
+    m = re.search(rf'data-automation="{name}"[^>]*>(.*?)</(?:a|span|div|p)>', block, re.DOTALL)
+    return jobs._clean(m[1], 200) if m else ""
+
+
+def _seek_cards(html_text: str, site: str) -> list:
+    """Seek's result cards in its rendered HTML (the page no longer embeds SEEK_REDUX_DATA): one job per title link,
+    with the company, place, listing date and salary of the card that follows it."""
+    import jobs
+    hits = list(_SEEK_CARD.finditer(html_text))
+    out = []
+    for n, hit in enumerate(hits):
+        block = html_text[hit.end(): hits[n + 1].start() if n + 1 < len(hits) else len(html_text)]
+        out.append(jobs._job(site, jobs._clean(hit[2]), _seek_field(block, "jobCompany"),
+                             _seek_field(block, "jobLocation") or _seek_field(block, "jobCardLocation"),
+                             f"https://{_seek_host(site)}/job/{hit[1]}", _seek_field(block, "jobListingDate"),
+                             salary=_seek_field(block, "jobSalary")))
+    return out
+
+
+def _seek_json_rows(redux: dict, site: str) -> list:
+    import jobs
+    out = []
+    for j in redux:
+        places = ", ".join(loc.get("label", "") for loc in j.get("locations", []) if isinstance(loc, dict))
+        out.append(jobs._job(site, j.get("title"), j.get("companyName") or (j.get("advertiser") or {}).get("description", ""),
+                             places, f"https://{_seek_host(site)}/job/{j.get('id')}",
+                             j.get("listingDate", "")[:10] or j.get("listingDateDisplay", ""),
+                             salary=j.get("salaryLabel", "")))
+    return out
+
+
+async def _seek_jobs(site: str, query: str, location: str, limit: int, posted_within: int, sort: str, page: int) -> list:
     url = f"https://{_seek_host(site)}/{_slug(query)}-jobs"
     params = []
     if location:
@@ -182,16 +220,14 @@ async def _seek_jobs(site: str, query: str, location: str, limit: int, posted_wi
         params.append("sortmode=ListedDate" if site == "seek" else "sortby=date")
     if params:
         url += "?" + "&".join(params)
-    page_html = await _page(url, site)
-    jobs_rows = ((_seek_redux(page_html).get("results", {}) or {}).get("results", {}) or {}).get("jobs", []) or []
-    out = []
-    for j in jobs_rows:
-        places = ", ".join(loc.get("label", "") for loc in j.get("locations", []) if isinstance(loc, dict))
-        out.append(jobs._job(site, j.get("title"), j.get("companyName") or (j.get("advertiser") or {}).get("description", ""),
-                             places, f"https://{_seek_host(site)}/job/{j.get('id')}",
-                             j.get("listingDate", "")[:10] or j.get("listingDateDisplay", ""),
-                             salary=j.get("salaryLabel", "")))
-    return out[:limit]
+    page_html = await _page(url, site)  # raises on a bot check
+    redux = (_seek_redux(page_html).get("results", {}) or {}).get("results", {}) or {}
+    if redux:  # Jobstreet: the results as JSON
+        return _seek_json_rows(redux.get("jobs", []) or [], site)[:limit]
+    rows = _seek_cards(page_html, site)  # Seek: the result cards in the HTML
+    if not rows and "No matching search results" not in page_html:  # its own empty-results page is a real zero
+        raise RuntimeError(f"{site} served a page with no result list (its layout may have changed)")
+    return rows[:limit]
 
 
 async def jobstreet_jobs(query: str, location: str = "", limit: int = 25, posted_within: int = 0, sort: str = "date",

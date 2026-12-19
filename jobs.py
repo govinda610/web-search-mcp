@@ -381,18 +381,13 @@ async def himalayas(query: str, location: str = "", limit: int = 20) -> list:
 
 
 async def remoteok(query: str, location: str = "", limit: int = 20) -> list:
+    """RemoteOK's feed (about 100 newest jobs, whole). Rows are matched on the title like the other remote boards, so
+    "machine learning" finds "AI Engineer" too (the AI family of _on_topic)."""
     d = (await http("https://remoteok.com/api")).json()
-    words, out = (_words(query) - _GENERIC) or _words(query), []  # the role's specific words, not just "engineer"
-    for j in d[1:] if isinstance(d, list) else []:  # first element is the legal notice
-        title = j.get("position", "")
-        tags = " ".join(j.get("tags", []) if isinstance(j.get("tags"), list) else [])
-        if words and not (words & _words(title + " " + tags)):
-            continue
-        out.append(_job("remoteok", title, j.get("company"), j.get("location", ""),
-                        j.get("url", ""), (j.get("date") or "")[:10], True))
-        if len(out) >= limit:
-            break
-    return out
+    rows = [_job("remoteok", j.get("position"), j.get("company"), j.get("location", ""), j.get("url", ""),
+                 (j.get("date") or "")[:10], True)
+            for j in (d[1:] if isinstance(d, list) else [])]  # first element is the legal notice
+    return _on_topic(rows, query)[:limit]
 
 
 async def arbeitnow(query: str, location: str = "", limit: int = 20) -> list:
@@ -809,17 +804,18 @@ async def resolve_company(name: str) -> dict:
 
 # ---------------------------------------------------------------- search
 
-def _layered(name: str, first, second):
-    """A board read two ways: `first`, and when it fails or finds nothing, `second`. The structured readers (an API, the
-    JSON a page embeds) come first for Naukri, Indeed and Glassdoor because a redesign of the page doesn't break them; for
-    LinkedIn the signed-in reader comes first (personalised results), the logged-out guest API second."""
+def _layered(name: str, *readers):
+    """A board read several ways, in order: the first reader that returns rows answers; a reader that fails or finds
+    nothing hands over to the next. The structured readers (an API, the JSON a page embeds) come first for Naukri,
+    Indeed and Glassdoor because a redesign of the page doesn't break them; for LinkedIn the signed-in reader comes
+    first (personalised results), the logged-out guest API second."""
     async def read(query, location="", limit=25, **opts):
         problems = []
-        for reader in (first, second):
+        for reader in readers:
             try:
                 rows = await reader(query, location, limit, **opts)
             except chrome.LoginRequired:
-                if reader is second:
+                if reader is readers[-1]:
                     raise
                 problems.append("login needed")
                 continue
@@ -851,7 +847,7 @@ SOURCES = {"ats": ats_search, "hn": hn_hiring, "remotive": remotive, "himalayas"
            "linkedin": _layered("linkedin", linkedin_jobs, jobs_stable.linkedin_guest_jobs),
            "linkedin_guest": jobs_stable.linkedin_guest_jobs,  # logged out, for unattended scans: never the person's account
            "naukri": _layered("naukri", jobs_stable.naukri_json_jobs, naukri_jobs),
-           "indeed": _layered("indeed", jobs_stable.indeed_json_jobs, indeed_jobs),
+           "indeed": _layered("indeed", jobs_stable.indeed_graphql_jobs, jobs_stable.indeed_json_jobs, indeed_jobs),
            **jobs_india.SOURCES, **jobs_india2.SOURCES, **jobs_india3.SOURCES, **jobs_india4.SOURCES, **jobs_freehire.SOURCES, **jobs_remote.SOURCES, **jobs_global.SOURCES, **jobs_country.SOURCES,
            "glassdoor": _layered("glassdoor", jobs_stable.glassdoor_json_jobs, jobs_india2.glassdoor_jobs),
            "companies": jobs_structured.discover,
@@ -873,6 +869,7 @@ GROUPS = {**jobs_country.COUNTRY,  # a country code or group name stands for its
           "remote": [*jobs_remote.SOURCES, "remotive", "himalayas", "remoteok", "hn"],
           "startups": [*jobs_global.SOURCES, "ats", "companies"]}
 DEFAULT = ["ats", "hn", "remotive", "himalayas", "remoteok", "arbeitnow"]  # keyless; Chrome is opt-in
+_BLOCKED = re.compile(r"bot check|blocked|HTTP (?:403|429)\b", re.IGNORECASE)  # the messages of a wall, for the result line
 _ATTRIBUTION = {"remoteok": "Remote OK (remoteok.com) — please link back to remoteok.com",
                 "remotive": "Remotive (remotive.com)", "freehire": "freehire (freehire.me)", **jobs_remote.ATTRIBUTION}
 
@@ -894,8 +891,11 @@ async def search(query: str, location: str = "", sources: list | None = None, li
             notes.append(f"{name}: login needed")
             parts.append(f"== {name} ==\nLOGIN NEEDED: {payload}")
             continue
-        if isinstance(payload, Exception):
-            notes.append(f"{name}: failed ({type(payload).__name__}: {payload})"[:160])
+        if isinstance(payload, Exception):  # a wall says so, so an empty board is never read as "no jobs"
+            if _BLOCKED.search(str(payload)):
+                notes.append(f"{name}: failed (blocked: {payload})"[:160])
+            else:
+                notes.append(f"{name}: failed ({type(payload).__name__}: {payload})"[:160])
             continue
         kept = _fresh(payload, posted_within)
         dropped = len(payload) - len(kept)

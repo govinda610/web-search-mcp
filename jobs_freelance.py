@@ -21,6 +21,7 @@ import time
 from urllib.parse import quote, urlparse
 
 import net
+from jobs_stable import check_wall
 
 
 def _strip(s: str) -> str:
@@ -85,6 +86,7 @@ async def upwork_jobs(query, location="", limit=25, posted_within=0, sort="date"
     upwork's recency order; posted_within snaps to upwork's 1/3/7/14/30-day filter; page maps 1:1."""
     import jobs
     r = await net.http(_up_search_url(query, posted_within, sort, page), timeout=25)
+    check_wall(r.text)
     out = []
     for block in _up_tiles(r.text):
         t = _up_tile(block)
@@ -200,7 +202,11 @@ async def truelancer_jobs(query, location="", limit=25, posted_within=0, sort="d
     if page > 1:
         u += f"&page={page}"
     r = await net.http(u, timeout=25)
-    props = _ld_jobs(r.text) or {}
+    props = _ld_jobs(r.text)
+    if props is None:  # the results page always embeds its list: without it, a wall or a new layout
+        check_wall(r.text)
+        raise RuntimeError("Truelancer served a page with no job list (its layout may have changed)")
+    props = props or {}
     projects = ((props.get("data") or {}).get("projects") or {}).get("data") or []
     out = []
     for p in projects:
