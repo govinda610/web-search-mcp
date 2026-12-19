@@ -10,6 +10,7 @@ import html as htmllib
 import json
 import os
 import re
+import time
 from urllib.parse import quote, urlparse
 
 import chrome
@@ -37,6 +38,14 @@ def _next_data(html_text: str) -> dict:
         return json.loads(m[1]).get("props", {}).get("pageProps", {}) if m else {}
     except (ValueError, AttributeError):
         return {}
+
+
+def check_wall(text: str) -> None:
+    """Raise when a page is a bot check instead of its results. Walls often come with HTTP 200, so an empty
+    list read from one would look like "no jobs"; the caller's error line then says blocked."""
+    text = text or ""
+    if fetch.is_challenge(text.encode("utf-8", "ignore")) or fetch.is_wall_text(text):
+        raise RuntimeError("bot check (blocked): the page was a wall, not the results")
 
 
 # ---------------------------------------------------------------- LinkedIn guest HTML (ids in data-entity-urn)
@@ -146,6 +155,93 @@ async def indeed_json_jobs(query: str, location: str = "", limit: int = 25, post
         raise RuntimeError(f"{host} showed a bot check (Cloudflare) that didn't clear; it often blocks datacenter "
                            "addresses. Try again later or use the other boards.")
     return parse_indeed_json(data, host)[:limit]
+
+
+# Indeed's job search API, the one its mobile app calls (JobSpy reads the same one): plain HTTP, no browser, and it
+# answers from datacenter addresses where the web pages sit behind a bot check. The key and the app's user agent are the
+# app's public ones, which the API requires.
+_INDEED_API = "https://apis.indeed.com/graphql"
+_INDEED_APP_HEADERS = {
+    "indeed-api-key": "161092c2017b5bbab13edb12461a62d5a833871e7cad6d9d475304573de67ac8",
+    "indeed-app-info": "appv=193.1; appid=com.indeed.jobsearch; osv=16.6.1; os=ios; dtype=phone",
+    "user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_6_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+                  "Mobile/15E148 Indeed App 193.1"}
+_INDEED_QUERY = """query GetJobData {{ jobSearch({what} {location} limit: {limit} {cursor} sort: RELEVANCE {filters}) {{
+  pageInfo {{ nextCursor }}
+  results {{ job {{ key title sourceEmployerName dateOnIndeed location {{ countryCode admin1Code city }}
+    compensation {{ currencyCode baseSalary {{ unitOfWork range {{ {range} }} }}
+      estimated {{ currencyCode baseSalary {{ unitOfWork range {{ {range} }} }} }} }}
+    attributes {{ key }} employer {{ name }} }} }}
+}} }}"""
+_INDEED_RANGE = "... on Range { min max } ... on AtLeast { min } ... on AtMost { max } ... on Exactly { value }"
+_INDEED_JOB_TYPES = {"CF3CP": "full-time", "75GKK": "part-time", "NJXCK": "contract", "T9BXE": "contract",
+                     "T65DZ": "contract", "VDTG7": "internship", "4HKF7": "temporary", "CJWTS": "temporary"}
+_INDEED_PAY_UNITS = {"HOUR": "hr", "DAY": "day", "WEEK": "wk", "MONTH": "mo", "YEAR": "yr"}
+_INDEED_REMOTE, _INDEED_HYBRID = "DSQF7", "PAXZC"  # attribute keys: remote, and hybrid (not remote)
+
+
+def _indeed_country(host: str) -> str:
+    """in.indeed.com -> IN, uk.indeed.com -> GB."""
+    code = host.split(".")[0].upper()
+    return "GB" if code == "UK" else code
+
+
+def _indeed_salary(compensation: dict) -> str:
+    """The employer's pay, else Indeed's estimate: "INR 800,000-1,600,000/yr"; "" when neither gives a range."""
+    estimate = compensation.get("estimated") or {}
+    pay = compensation.get("baseSalary") or estimate.get("baseSalary") or {}
+    currency = compensation.get("currencyCode") or estimate.get("currencyCode") or ""
+    amounts = pay.get("range") or {}
+    low = amounts.get("min") or amounts.get("value")
+    high = amounts.get("max") or amounts.get("value") or low
+    unit = _INDEED_PAY_UNITS.get(pay.get("unitOfWork") or "", "")
+    if not low or not unit:
+        return ""
+    span = f"{low:,.0f}-{high:,.0f}" if high and high != low else f"{low:,.0f}"
+    return f"{currency} {span}/{unit}".strip()
+
+
+async def _indeed_api_search(query: str, location: str, limit: int, window_days: int, cursor: str) -> dict:
+    """One page of Indeed's jobSearch: {"results": [job dicts], "nextCursor": str}."""
+    where = f"location: {{where: {json.dumps(location)}, radius: 50, radiusUnit: MILES}}" if location else ""
+    filters = (f'{{ date: {{ field: "dateOnIndeed", start: "{window_days * 24}h" }} }}' if window_days else "")
+    body = _INDEED_QUERY.format(what=f"what: {json.dumps(query)}", location=where, limit=min(max(limit, 1), 100),
+                                cursor=f'cursor: "{cursor}"' if cursor else "",
+                                filters=f"filters: [{filters}]" if filters else "", range=_INDEED_RANGE)
+    code = _indeed_country(os.environ.get("INDEED_DOMAIN", "in.indeed.com"))  # the API answers for the country it is told
+    headers = {**_INDEED_APP_HEADERS, "indeed-co": code, "indeed-locale": f"en-{code}"}
+    data = (await http(_INDEED_API, json_body={"query": body}, headers=headers, timeout=25)).json()
+    search = (data.get("data") or {}).get("jobSearch")
+    if not search:
+        raise RuntimeError(f"Indeed's API gave no search (errors: {str(data.get('errors'))[:120]})")
+    return {"results": [r["job"] for r in search.get("results") or [] if r.get("job")],
+            "nextCursor": (search.get("pageInfo") or {}).get("nextCursor") or ""}
+
+
+async def indeed_graphql_jobs(query: str, location: str = "", limit: int = 25, posted_within: int = 0, sort: str = "date",
+                              page: int = 1) -> list:
+    """Indeed results through its app API (INDEED_DOMAIN picks the country; in.indeed.com is India). posted_within
+    days is the dateOnIndeed filter; page follows Indeed's cursor from the first page. Rows carry the listing date."""
+    import jobs
+    host = os.environ.get("INDEED_DOMAIN", "in.indeed.com")
+    cursor = ""
+    for _ in range(max(1, page) - 1):  # earlier pages only give the cursor of the page asked for
+        cursor = (await _indeed_api_search(query, location, limit, posted_within, cursor))["nextCursor"]
+        if not cursor:
+            return []
+    search = await _indeed_api_search(query, location, limit, posted_within, cursor)
+    out = []
+    for job in search["results"]:
+        loc = job.get("location") or {}
+        place = ", ".join(x for x in (loc.get("city"), loc.get("admin1Code"), loc.get("countryCode")) if x)
+        keys = {a.get("key") for a in job.get("attributes") or []}
+        date = time.strftime("%Y-%m-%d", time.gmtime(job["dateOnIndeed"] / 1000)) if job.get("dateOnIndeed") else ""
+        out.append(jobs._job("indeed", job.get("title"), (job.get("employer") or {}).get("name") or job.get("sourceEmployerName"),
+                             place, f"https://{host}/viewjob?jk={job.get('key')}", date,
+                             remote=_INDEED_REMOTE in keys and _INDEED_HYBRID not in keys,
+                             salary=_indeed_salary(job.get("compensation") or {}),
+                             jtype=", ".join(sorted({_INDEED_JOB_TYPES[k] for k in keys if k in _INDEED_JOB_TYPES}))))
+    return out[:limit]
 
 
 # JSON-LD is schema.org JobPosting, not a CSS/DOM reader. It also works for Naukri and Glassdoor details.

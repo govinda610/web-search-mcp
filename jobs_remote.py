@@ -249,17 +249,19 @@ def parse_jobicy(data: dict) -> list:
 
 async def jobicy_jobs(query: str, location: str = "", limit: int = 25, posted_within: int = 0, sort: str = "date",
                       page: int = 1) -> list:
-    """Jobicy's public v2 API (https://jobicy.com/api/v2/remote-jobs?count=N): the newest jobs, whole
-    descriptions included, so a job page needs no reader of its own (fetch.fetch_text is enough). The site has no
-    text search (its tag and geo filters return near-empty or sloppy lists), so the query is matched here, on
-    the newest jobs (12 at most here): the API serves only a few jobs per second and slows to a crawl beyond that."""
-    count = max(1, min(limit, 12))
+    """Jobicy's public v2 API (https://jobicy.com/api/v2/remote-jobs?count=50&tag=..): 50 of its newest jobs in one
+    request, whole descriptions included. Its tag filter seeds the list with the query ("machine learning" brings
+    ML and AI roles), and the query words are then matched on the rows here, as for the other boards. The tag list
+    is loose, so a rare role can still be missing from the 50."""
+    import jobs
+    tag = f"&tag={quote(query)}" if query else ""
     try:
-        data = (await http(f"https://jobicy.com/api/v2/remote-jobs?count={count}", timeout=30)).json()
+        data = (await http(f"https://jobicy.com/api/v2/remote-jobs?count=50{tag}", timeout=30)).json()
     except Exception as e:  # curl timeouts and HTTP errors alike
-        raise RuntimeError(f"Jobicy's API did not answer for {count} jobs ({type(e).__name__}). It is often slow; "
-                           f"retry with a smaller limit, or use weworkremotely or workingnomads.") from e
-    return _finish(parse_jobicy(data), query, location, limit, sort)
+        raise RuntimeError(f"Jobicy's API did not answer ({type(e).__name__}). It is often slow; retry, or use "
+                           f"weworkremotely or workingnomads.") from e
+    specific = " ".join(sorted(jobs._words(query) - jobs._GENERIC)) or query  # "engineer" alone matches anything
+    return _finish(parse_jobicy(data), specific, location, limit, sort)
 
 
 def _finish(rows: list, query: str, location: str, limit: int, sort: str, searched: bool = False) -> list:

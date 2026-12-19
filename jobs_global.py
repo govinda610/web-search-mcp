@@ -21,6 +21,7 @@ import re
 import time
 from urllib.parse import quote, urlparse
 
+from jobs_stable import check_wall
 from net import http
 
 # ---------------------------------------------------------------- shared helpers
@@ -248,8 +249,12 @@ async def remoterocketship_jobs(query: str, location: str = "", limit: int = 25,
     and sort have no URL form there (relevance is the only other order and it is not by date), so the caller
     filters by date; `location` is matched on the row's region (see _finish)."""
     url = f"https://www.remoterocketship.com/remote-jobs/?jobTitle={quote(query)}&page={max(1, int(page))}"
-    rows = parse_remoterocketship(_next_data((await _get(url, "Remote Rocketship", "weworkremotely")).text))
-    return _finish(rows, query, location, limit, sort, searched=True)
+    html_text = (await _get(url, "Remote Rocketship", "weworkremotely")).text
+    data = _next_data(html_text)
+    if not data:  # a results page always embeds its list; without it the page is a wall or a new layout
+        check_wall(html_text)
+        raise RuntimeError("Remote Rocketship served a page with no job list (its layout may have changed)")
+    return _finish(parse_remoterocketship(data), query, location, limit, sort, searched=True)
 
 
 def _employees(employee_range) -> str:

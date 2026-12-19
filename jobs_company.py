@@ -16,8 +16,11 @@ import html as htmllib
 import re
 from urllib.parse import quote, unquote, urlparse
 
+import jobs_bigtech
 from net import http
 
+_NOISE_WORDS = {"ai", "inc", "labs", "lab", "technologies", "technology", "private", "pvt", "limited", "ltd", "llc", "corp",
+                "corporation", "company", "co", "group"}
 _ATS_HOSTS = ("greenhouse.io", "lever.co", "ashbyhq.com", "myworkdayjobs.com", "smartrecruiters.com", "workable.com",
               "recruitee.com", "icims.com", "taleo.net", "successfactors", "jobvite.com", "breezy.hr", "bamboohr.com")
 _AGGREGATORS = ("linkedin.com", "naukri.com", "indeed.com", "glassdoor", "foundit.in", "shine.com", "hirist.", "cutshort.io",
@@ -189,10 +192,44 @@ async def ats_detail(url: str) -> dict | None:
 
 # ---------------------------------------------------------------- a company's whole board
 
+def _loose(name: str) -> str:
+    """A company name with case, punctuation and legal or "AI" words dropped: "Sarvam", "sarvam ai" and "Sarvam AI Inc."
+    all compare equal."""
+    return "".join(w for w in re.findall(r"[a-z0-9]+", name.lower()) if w not in _NOISE_WORDS)
+
+
+def _known_board(name: str) -> dict | None:
+    """The board ws reads for this company, matched loosely: a big employer's own reader first, then the registry
+    (jobs_companies.json and the boards found by search). None when ws knows no board for the name."""
+    import jobs
+
+    key = _loose(name)
+    for alias, company in jobs_bigtech.ALIASES.items():
+        if key and _loose(alias) == key:
+            return {"company": company, "ats": "bigtech"}
+    for company in jobs_bigtech.READERS:
+        if key and _loose(company) == key:
+            return {"company": company, "ats": "bigtech"}
+    for company, entry in jobs._COMPANIES.items():
+        if key and _loose(company) == key:
+            return {"company": company, **entry}
+    return None
+
+
+def _matching(rows: list, query: str, location: str) -> list:
+    """jobs._filter for one company's rows. "India" matches any Indian city, since boards name cities, not the country."""
+    import jobs
+
+    if location.strip().lower() == "india":
+        rows = [r for r in rows if jobs_bigtech.INDIA_PLACES.search(r["location"])]
+        location = ""
+    return jobs._filter(rows, query, location)
+
+
 async def board_jobs(company: str, query: str = "", location: str = "", limit: int = 20) -> list:
-    """The jobs on one company's own board: `company` is a name (the registry, else its careers page is read for a
-    board link) or any careers/board URL (Workday `https://x.wd5.myworkdayjobs.com/Site`, Greenhouse, Lever, Ashby...).
-    Workday searches on the server; the others are filtered by the query words."""
+    """The jobs on one company's own board: `company` is a name (a big employer's own reader, the registry, else its
+    careers page is read for a board link) or any careers/board URL (Workday `https://x.wd5.myworkdayjobs.com/Site`,
+    Greenhouse, Lever, Ashby...). Workday searches on the server; the others are filtered by the query words."""
     import jobs
 
     if re.match(r"https?://", company):
@@ -203,14 +240,17 @@ async def board_jobs(company: str, query: str = "", location: str = "", limit: i
         name = (urlparse(company).hostname or "").split(".")[0]
         entry = {"ats": parsed[0], "slug": parsed[1]}
     else:
-        entry = await jobs.resolve_company(company)
+        entry = _known_board(company) or await jobs.resolve_company(company)
         name = entry.get("company", company)
+    if entry["ats"] == "bigtech":
+        rows = await jobs_bigtech.READERS[name](query, location, max(limit, 25))
+        return _matching(rows, query, location)[:limit]
     if entry["ats"] == "workday":
         tenant, wd, site = entry["slug"].split("/")
         rows = await jobs.workday(tenant, wd, site, name, query, limit=max(limit * 2, 20))
-        return jobs._filter(rows, "", location)[:limit] if location else rows[:limit]
+        return _matching(rows, "", location)[:limit] if location else rows[:limit]
     rows = await jobs._company_jobs(name, entry, query)
-    return jobs._filter(rows, query, location)[:limit]
+    return _matching(rows, query, location)[:limit]
 
 
 # ---------------------------------------------------------------- aggregator -> company posting
