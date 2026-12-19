@@ -681,7 +681,7 @@
   "check": {
    "all": [
     "main",
-    "MIT"
+    "(MIT|Apache-2\\.0)"
    ]
   }
  },

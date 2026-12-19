@@ -1,4 +1,6 @@
 import csv
+import time
+import datetime
 import glob
 import json
 import re
@@ -25,12 +27,75 @@ def truth() -> dict:
 
 
 def pypi_version(pkg: str) -> str:
-    """The latest version, fetched once and kept (truth.json), so every run of a batch is graded alike."""
+    """The latest version as first recorded in truth.json (kept for the older tasks' reports)."""
     t = truth()
     if pkg not in t["pypi"]:
         t["pypi"][pkg] = json.load(urllib.request.urlopen(f"https://pypi.org/pypi/{pkg}/json", timeout=20))["info"]["version"]
         TRUTH.write_text(json.dumps(t))
     return t["pypi"][pkg]
+
+
+def _stable(version: str) -> bool:
+    return not re.search(r"(a|b|rc|dev|alpha|beta|pre)\d*", version, re.IGNORECASE)
+
+
+def pypi_history(pkg: str) -> list:
+    """[(upload epoch, version)] of the package's stable, non-yanked releases, oldest first, cached in truth.json.
+    Refreshed when older than 6 hours, so a release made during the grid is seen."""
+    t = truth()
+    hist = t.setdefault("pypi_hist", {})
+    cached = hist.get(pkg)
+    if cached and time.time() - cached["fetched"] < 6 * 3600:
+        return cached["releases"]
+    data = json.load(urllib.request.urlopen(f"https://pypi.org/pypi/{pkg}/json", timeout=30))
+    releases = []
+    for version, files in data.get("releases", {}).items():
+        files = [f for f in files if not f.get("yanked")]
+        if files and _stable(version):
+            first = min(datetime.datetime.fromisoformat(f["upload_time_iso_8601"].replace("Z", "+00:00")).timestamp()
+                        for f in files)
+            releases.append((first, version))
+    releases.sort()
+    hist[pkg] = {"fetched": time.time(), "releases": releases}
+    TRUTH.write_text(json.dumps(t))
+    return releases
+
+
+def pypi_acceptable(pkg: str, since: float) -> set:
+    """Every version that was the newest stable release at some moment between `since` (the run's start, minus a
+    day for index lag) and now. The live answer an agent gives during a run is in this set; a frozen truth isn't."""
+    releases = pypi_history(pkg)
+    if not releases:
+        return set()
+    start = since - 86400
+    before = [v for when, v in releases if when <= start]
+    during = [v for when, v in releases if when > start]
+    return set(before[-1:] + during)
+
+
+def gh_stars(repo: str) -> int:
+    """A repository's star count, cached in truth.json for 6 hours. Uses the GitHub CLI's login when there is one
+    (the anonymous API allows 60 calls an hour and the agents spend that), else the anonymous API. 0 = unknown."""
+    t = truth()
+    cache = t.setdefault("stars_live", {})
+    hit = cache.get(repo)
+    if hit and time.time() - hit["fetched"] < 6 * 3600:
+        return hit["stars"]
+    stars = 0
+    try:
+        out = subprocess.run(["gh", "api", f"repos/{repo}", "--jq", ".stargazers_count"], capture_output=True,
+                             text=True, timeout=30, check=False)
+        stars = int(out.stdout.strip()) if out.returncode == 0 and out.stdout.strip().isdigit() else 0
+    except (OSError, subprocess.SubprocessError, ValueError):
+        stars = 0
+    if not stars:
+        try:
+            stars = json.load(urllib.request.urlopen(f"https://api.github.com/repos/{repo}", timeout=20))["stargazers_count"]
+        except Exception:  # noqa: BLE001 - rate limited or down: unknown
+            return t.get("stars", {}).get(repo, 0)
+    cache[repo] = {"fetched": time.time(), "stars": stars}
+    TRUTH.write_text(json.dumps(t))
+    return stars
 
 
 def _num(s: str) -> float:
@@ -55,15 +120,30 @@ def check(task: dict, m: dict, links: dict, workdir: str) -> dict:
     if "corpus_has" in c:  # proof the page was actually read, not guessed
         out["corpus_has"] = all(re.search(p, m["corpus"]) for p in c["corpus_has"])
     if "pypi" in c:
-        t = {p: pypi_version(p) for p in c["pypi"]}
-        ok = sum(bool(re.search(rf"(?<![\d.]){re.escape(v)}(?![\d.])", lines_for(final, p))) for p, v in t.items())
-        out["pypi"] = ok >= len(t) - 1; out["pypi_frac"] = ok / len(t)
+        since = m.get("started") or time.time()
+        ok, known = 0, 0
+        for pkg in c["pypi"]:
+            try:
+                good = pypi_acceptable(pkg, since)
+            except Exception:  # noqa: BLE001 - PyPI unreachable: the item is skipped, not failed
+                continue
+            if not good:
+                continue
+            known += 1
+            ok += any(re.search(rf"(?<![\d.]){re.escape(v)}(?![\d.])", lines_for(final, pkg)) for v in good)
+        out["pypi"] = bool(known) and ok >= known - 1
+        out["pypi_frac"] = round(ok / known, 2) if known else 0
     if "gh_stars" in c:
-        t, ok = truth()["stars"], 0
-        for repo, stars in t.items():
+        ok, known = 0, 0
+        for repo in c["gh_stars"]:
+            stars = gh_stars(repo)
+            if not stars:
+                continue
+            known += 1
             nums = [_num(x) for x in re.findall(r"\b\d[\d,]*\.?\d*k?\b", lines_for(final, repo.split("/")[1]), re.IGNORECASE)]
             ok += any(abs(n - stars) <= 0.03 * stars for n in nums)
-        out["gh_stars"] = ok >= len(t) - 1; out["gh_frac"] = ok / len(t)
+        out["gh_stars"] = bool(known) and ok >= known - 1
+        out["gh_frac"] = round(ok / known, 2) if known else 0
     if "arxiv_ids" in c:
         ids = set(re.findall(r"\b(26\d{2}\.\d{4,5})\b", final))
         grounded = {i for i in ids if i in m["corpus"]}

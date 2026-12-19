@@ -32,7 +32,14 @@ def parse(events_path: Path) -> dict:
         elif kind == "tool_execution_start":
             m["tool_calls"] += 1; m["tools"][e["toolName"]] = m["tools"].get(e["toolName"], 0) + 1
             corpus.append(json.dumps(e.get("args", {})))
-            cmd = str((e.get("args") or {}).get("command", "")) + str((e.get("args") or {}).get("code", ""))
+            args = e.get("args")
+            if isinstance(args, str):  # some models send the arguments as a JSON string
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    args = {"command": args}
+            args = args if isinstance(args, dict) else {}
+            cmd = str(args.get("command", "")) + str(args.get("code", ""))
             if e["toolName"].startswith("mcp__web_search") or re.search(r"(^|[;&|(\s])(\./)?ws\s|tools\.mcp__web_search", cmd):
                 m["ours"] += 1
             elif e["toolName"] == "bash" and re.search(r"\b(curl|wget|requests|urllib|httpx)\b", cmd):
