@@ -516,5 +516,176 @@
    "judge": "Ten distinct remote ML/AI engineering job postings with links, drawn from at least three different job boards."
   },
   "set": "hard"
+ },
+ {
+  "id": "d_imdb",
+  "cat": "disc",
+  "set": "disc",
+  "prompt": "Open the IMDb page https://www.imdb.com/title/tt0111161/ and give the film's title and the year it was released.",
+  "check": {
+   "all": [
+    "shawshank",
+    "1994"
+   ]
+  }
+ },
+ {
+  "id": "d_pdfcount",
+  "cat": "disc",
+  "set": "disc",
+  "prompt": "Read the PDF of arXiv paper 1706.03762 (https://arxiv.org/pdf/1706.03762) and count how many times the word 'attention' appears in the text. Give the number and say how you counted.",
+  "check": {
+   "count": {
+    "value": 93,
+    "tol": 0.03
+   }
+  }
+ },
+ {
+  "id": "d_pythonver",
+  "cat": "disc",
+  "set": "disc",
+  "prompt": "What is the latest Python release listed for download on https://www.python.org/downloads/ ? Give the version.",
+  "check": {
+   "all": [
+    "3\\.15\\.\\d+"
+   ]
+  }
+ },
+ {
+  "id": "d_ghrelease",
+  "cat": "disc",
+  "set": "disc",
+  "prompt": "What is the latest released version of the psf/requests repository on GitHub, and on what date was it published? Answer from GitHub's own release information.",
+  "check": {
+   "all": [
+    "2\\.34\\.\\d+",
+    "2026-05-14"
+   ]
+  }
+ },
+ {
+  "id": "d_bookscount",
+  "cat": "disc",
+  "set": "disc",
+  "prompt": "How many books are in the whole catalogue of https://books.toscrape.com (every catalogue page)? Give the exact number and how you counted.",
+  "check": {
+   "count": {
+    "value": 1000,
+    "tol": 0.01
+   }
+  }
+ },
+ {
+  "id": "d_booksexpensive",
+  "cat": "disc",
+  "set": "disc",
+  "prompt": "In the https://books.toscrape.com catalogue, how many books cost more than \u00a340, and what is the title of the most expensive one? Give the count, the title and its price.",
+  "check": {
+   "all": [
+    "403",
+    "perfect play",
+    "59[.,]99"
+   ]
+  }
+ },
+ {
+  "id": "d_quotescount",
+  "cat": "disc",
+  "set": "disc",
+  "prompt": "How many quotes are there in total on https://quotes.toscrape.com (all pages)? Give the exact number.",
+  "check": {
+   "count": {
+    "value": 100,
+    "tol": 0.01
+   }
+  }
+ },
+ {
+  "id": "d_pypi20",
+  "cat": "disc",
+  "set": "disc",
+  "prompt": "Give the latest PyPI version of each of these 20 packages, one line each: requests, numpy, pandas, httpx, pydantic, fastapi, polars, rich, django, flask, scipy, matplotlib, pytest, ruff, uvicorn, sqlalchemy, boto3, openai, anthropic, transformers.",
+  "check": {
+   "pypi": [
+    "requests",
+    "numpy",
+    "pandas",
+    "httpx",
+    "pydantic",
+    "fastapi",
+    "polars",
+    "rich",
+    "django",
+    "flask",
+    "scipy",
+    "matplotlib",
+    "pytest",
+    "ruff",
+    "uvicorn",
+    "sqlalchemy",
+    "boto3",
+    "openai",
+    "anthropic",
+    "transformers"
+   ]
+  }
+ },
+ {
+  "id": "d_stars10",
+  "cat": "disc",
+  "set": "disc",
+  "prompt": "Give the current GitHub star count of each of these repositories: pallets/flask, psf/requests, fastapi/fastapi, pola-rs/polars, Textualize/rich, encode/httpx, tiangolo/typer, pydantic/pydantic, psf/black, astral-sh/ruff.",
+  "check": {
+   "gh_stars": [
+    "pallets/flask",
+    "psf/requests",
+    "fastapi/fastapi",
+    "pola-rs/polars",
+    "Textualize/rich",
+    "encode/httpx",
+    "tiangolo/typer",
+    "pydantic/pydantic",
+    "psf/black",
+    "astral-sh/ruff"
+   ]
+  }
+ },
+ {
+  "id": "d_twosources",
+  "cat": "disc",
+  "set": "disc",
+  "prompt": "What is the latest released version of pandas? Give it from two different sources, with both links.",
+  "check": {
+   "min_links": 2,
+   "all": [
+    "pandas"
+   ],
+   "judge": "States one pandas version and cites two distinct source links (for example PyPI and the pandas site or the GitHub releases). Both links should appear in tool results."
+  }
+ },
+ {
+  "id": "d_ghjson",
+  "cat": "disc",
+  "set": "disc",
+  "prompt": "Using GitHub's API for the repository psf/requests, give its default branch, its licence SPDX id, and its current star count.",
+  "check": {
+   "all": [
+    "main",
+    "MIT"
+   ]
+  }
+ },
+ {
+  "id": "d_longdoc",
+  "cat": "disc",
+  "set": "disc",
+  "prompt": "In the HTTP Semantics RFC (https://www.rfc-editor.org/rfc/rfc9110.txt), what does the section on status code 503 say about Retry-After? Quote the sentence.",
+  "check": {
+   "all": [
+    "retry-after"
+   ],
+   "judge": "Quotes or closely paraphrases what RFC 9110 says about Retry-After with status 503 (that it tells the client how long to wait, and may be a date). The quote should appear in the tool results."
+  }
  }
 ]
