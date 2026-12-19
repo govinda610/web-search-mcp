@@ -1145,7 +1145,9 @@ async def social_fetch(
         raise ToolError(f"Could not read {target}: {e}. fetch_page on the URL may still work.") from e
 
 
-SOCIAL_WINDOW = 16000  # characters of a social_fetch answer returned at once; the rest is a call with start=
+SOCIAL_WINDOW = int(os.environ.get("SOCIAL_WINDOW", "40000"))  # characters of a social_fetch answer returned at
+# once; the rest is a call with start=. Generous by default: a windowed answer that cuts a post in half is worse than
+# the tokens it saves, and an agent that does not page sees only the first few posts.
 
 
 @mcp.tool(title="Deep research report", annotations=READ_ONLY, structured_output=False)
