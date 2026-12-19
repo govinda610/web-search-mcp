@@ -7,7 +7,7 @@ longer than WS_MAX_CHARS: then the first WS_MAX_CHARS characters are printed, fo
 notice line, and the full text is saved to a file the agent can explore with grep/sed/head.
 Every server tool is reachable: `ws tools`, `ws help TOOL`, `ws find "need"`, `ws call TOOL '{json}'`.
 
-Env: MCP_URL (default http://127.0.0.1:8765/mcp), WS_MAX_CHARS (6000), WS_OUT_DIR (/tmp/ws).
+Env: MCP_URL (default http://127.0.0.1:8765/mcp), WS_MAX_CHARS (6000), WS_OUT_DIR (/tmp/ws-<user id>: one per user, so two users of one server never lock each other out).
 """
 import json
 import os
@@ -35,7 +35,7 @@ def _token() -> str:
 
 TOKEN = _token()
 MAX_CHARS = int(os.environ.get("WS_MAX_CHARS", "6000"))
-OUT_DIR = Path(os.environ.get("WS_OUT_DIR", "/tmp/ws"))
+OUT_DIR = Path(os.environ.get("WS_OUT_DIR") or f"/tmp/ws-{os.getuid()}" if hasattr(os, "getuid") else "/tmp/ws")
 
 HELP = """ws: web tools. Run with the bash tool, e.g. bash: ws search "query". Long output is saved to a file; the notice says where.
   ws search QUERY [-n 5]                web search
