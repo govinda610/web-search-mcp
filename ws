@@ -35,7 +35,7 @@ def _token() -> str:
 
 TOKEN = _token()
 MAX_CHARS = int(os.environ.get("WS_MAX_CHARS", "6000"))
-OUT_DIR = Path(os.environ.get("WS_OUT_DIR") or f"/tmp/ws-{os.getuid()}" if hasattr(os, "getuid") else "/tmp/ws")
+OUT_DIR = Path(os.environ.get("WS_OUT_DIR") or (f"/tmp/ws-{os.getuid()}" if hasattr(os, "getuid") else "/tmp/ws"))
 
 HELP = """ws: web tools. Run with the bash tool, e.g. bash: ws search "query". Long output is saved to a file; the notice says where.
   ws search QUERY [-n 5]                web search
