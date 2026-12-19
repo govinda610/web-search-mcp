@@ -1,5 +1,6 @@
 """LinkedIn posts read through the signed-in agent Chrome: a content search (posts matching keywords, newest first) and the
-account's own feed. The answer leads with a one-line digest of every post (label - author - first line - link), then one compact block
+account's own feed. The answer leads with a one-line digest of every post (label and tags - author - first line - link; tags:
+[direct] employer's own voice, [board] a reposting page, [entry-level] interns/freshers/0-2 years), then one compact block
 per post: header line (permalink, or "author <page>" when the card exposes no permalink, plus author, headline, age), a body
 excerpt, its outbound links (resolved, capped) and any email addresses in it. Before a card's text is read, that card's own
 "… more" button is pressed, so the text is whole. lnkd.in short links are resolved with one request each (their first redirect
@@ -38,6 +39,15 @@ _SEEKING = (  # plain phrases that mark a post as looking for work (the candidat
     "open to work", "open to new opportunities", "available to join", "looking for a job", "looking for opportunities",
     "seeking opportunities", "seeking a role", "#opentowork", "i'm looking for", "i’m looking for", "i am looking for")
 _FIRST_PERSON = re.compile(r"\bi\s*(?:am|'m|’m|will)\b|\bmy\b", re.IGNORECASE)  # gates "immediate joiner"
+# [entry-level]: the post is for interns, freshers or 0-2 years (marked, never dropped: the agent decides)
+_ENTRY = re.compile(r"\b(?:interns?|internships?|freshers?|apprentices?(?:hip)?|trainees?|entry[- ]level|off[- ]campus"
+                    r"|campus (?:hiring|drive)|0\s*(?:[-–]\s*[12]|\+)?\s*(?:yrs?|years?))\b", re.IGNORECASE)
+# [direct]: the employer's own voice (a hiring manager, an in-house recruiter, the company's page about its own role)
+_DIRECT = re.compile(r"\b(?:we(?:'re|’re| are) (?:hiring|looking for)|i(?:'m|’m| am) hiring|join (?:our|my) team"
+                     r"|(?:my|our) team is (?:hiring|growing|looking))\b", re.IGNORECASE)
+# [board]: a page that reposts other companies' openings (named like a job board, or posting again in the same read)
+_BOARD_NAME = re.compile(r"jobs?\b|careers?\b|hiring|openings|vacanc|placements?|recruit|intern|walk-?in|alerts?",
+                         re.IGNORECASE)
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _AGE = re.compile(r"^(?:just now|\d+\s*(?:mo|yr|[smhdwy])\b)", re.IGNORECASE)
 _TRACKING = re.compile(r"^(?:utm_|trk|fbclid|gclid)", re.IGNORECASE)
@@ -197,6 +207,21 @@ def _label(text: str) -> str:
     return f"[{next(kind for at, kind in hits if at == first)}]"
 
 
+def _marks(post: dict, times_in_read: int) -> str:
+    """Who is posting and for what level, as tags after the label: [direct] or [board], then [entry-level]. A company page
+    named like a job board, or a page posting twice in one read without the employer's voice, is a board."""
+    is_page = "/company/" in post["profile"]
+    if is_page and _BOARD_NAME.search(post["name"]):
+        who = "[board]"
+    elif _DIRECT.search(post["text"]):
+        who = "[direct]"
+    elif is_page and times_in_read > 1:
+        who = "[board]"
+    else:
+        who = ""
+    return who + ("[entry-level]" if _ENTRY.search(post["text"]) else "")
+
+
 def _body(text: str) -> str:
     """The post's text, whole up to BODY_CHARS."""
     return text if len(text) <= BODY_CHARS else text[:BODY_CHARS] + "…"
@@ -240,12 +265,16 @@ async def post_list(url: str, limit: int) -> str:
     for post in posts:
         splits.append(_split(post["text"], post["name"]))
     labels = [_label(post["text"]) for post in posts]
+    names = [post["name"] for post in posts]
+    marks = [_marks(post, names.count(post["name"])) for post in posts]
     counts = {k: labels.count(k) for k in ("[hiring]", "[seeking]", "[unclear]")}
+    tally = {k: sum(k in m for m in marks) for k in ("[direct]", "[board]", "[entry-level]")}
     out = [(f"LinkedIn {'feed' if is_feed else 'content search'}: {len(posts)} posts "
-            f"({counts['[hiring]']} hiring, {counts['[seeking]']} seeking, {counts['[unclear]']} unclear)")]
+            f"({counts['[hiring]']} hiring, {counts['[seeking]']} seeking, {counts['[unclear]']} unclear; "
+            f"{tally['[direct]']} direct, {tally['[board]']} board; {tally['[entry-level]']} entry-level)")]
     for n, (post, (header, body_lines)) in enumerate(zip(posts, splits), 1):
         text = _first_line(body_lines)
-        out.append(f"{n}. {labels[n - 1]} {(post['name'] or '(unknown)')[:40]} · {_age(header)} · "
+        out.append(f"{n}. {labels[n - 1]}{marks[n - 1]} {(post['name'] or '(unknown)')[:40]} · {_age(header)} · "
                    f"{text[:DIGEST_CHARS]}{'…' if len(text) > DIGEST_CHARS else ''} · {_post_link(post)}")
     for post, (header, body_lines) in zip(posts, splits):
         out.append(await _post_line(post, header, body_lines, resolved))
