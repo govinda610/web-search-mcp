@@ -1,7 +1,9 @@
 """LinkedIn posts read through the signed-in agent Chrome: a content search (posts matching keywords, newest first) and the
-account's own feed. Each post is one item: its author, headline, age, its whole text, its outbound links and any email
-addresses in it. Before a card's text is read, that card's own "… more" button is pressed, so the text is whole. lnkd.in
-short links are resolved with one request each (their first redirect only).
+account's own feed. The answer leads with a one-line digest of every post (label - author - first line - link), then one compact block
+per post: header line (permalink, or "author <page>" when the card exposes no permalink, plus author, headline, age), a body
+excerpt, its outbound links (resolved, capped) and any email addresses in it. Before a card's text is read, that card's own
+"… more" button is pressed, so the text is whole. lnkd.in short links are resolved with one request each (their first redirect
+only).
 
 Read-only: DOM text and links. Nothing is reacted to, commented on, or connected; the only click is a post's own expander."""
 import html
@@ -25,7 +27,17 @@ import harvest
 _HINT = "call social_fetch again"
 _WINDOWS = {"day": "past-24h", "week": "past-week"}  # the social_fetch window argument, as LinkedIn's datePosted values
 _PAUSE = (2.5, 4.0)  # seconds between scrolls: a person reading, not a crawler
-BODY_CHARS = 1500
+BODY_CHARS = 400  # body excerpt per post: enough to judge the opening; links/emails still come from the whole text
+DIGEST_CHARS = 72  # the digest line's excerpt of the post's first line
+LINKS_MAX = 5  # outbound links shown per post; the rest is counted
+_HIRING = (  # plain phrases that mark a post as offering work (the company's or a recruiter's voice)
+    "we are hiring", "we're hiring", "we’re hiring", "we are looking for", "hiring for", "is hiring", "hiring alert",
+    "now hiring", "join our team", "apply now", "apply here", "open role", "open position", "dm your resume",
+    "send your resume", "share your cv")
+_SEEKING = (  # plain phrases that mark a post as looking for work (the candidate's voice)
+    "open to work", "open to new opportunities", "available to join", "looking for a job", "looking for opportunities",
+    "seeking opportunities", "seeking a role", "#opentowork", "i'm looking for", "i’m looking for", "i am looking for")
+_FIRST_PERSON = re.compile(r"\bi\s*(?:am|'m|’m|will)\b|\bmy\b", re.IGNORECASE)  # gates "immediate joiner"
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _AGE = re.compile(r"^(?:just now|\d+\s*(?:mo|yr|[smhdwy])\b)", re.IGNORECASE)
 _TRACKING = re.compile(r"^(?:utm_|trk|fbclid|gclid)", re.IGNORECASE)
@@ -58,7 +70,7 @@ _POSTS_JS = r"""async () => {
     const author = [...card.querySelectorAll('a[href*="/in/"], a[href*="/company/"]')].find(a => a.innerText.trim());
     posts.push({id, name: author ? author.innerText.split('\n')[0].trim() : '', profile: author ? author.href : '',
       text: card.innerText, textBefore, expanded: !!more,
-      hrefs: [...card.querySelectorAll('a[href]')].filter(a => /^https?:\/\//.test(a.getAttribute('href'))).map(a => a.href),
+      hrefs: [...card.querySelectorAll('a[href]')].filter(a => /^https?:\/\//.test(a.href)).map(a => a.href),
       mailtos: [...card.querySelectorAll('a[href^="mailto:"]')].map(a => a.getAttribute('href').slice(7).split('?')[0])});
   }
   return posts; }"""
@@ -141,23 +153,68 @@ def _headline(header: list[str]) -> str:
     return next((ln for ln in header[1:-1] if "•" not in ln and not ln.startswith("Follow")), "")
 
 
+def _age(header: list[str]) -> str:
+    """When the post went up: the age part of the header's last line ("2h · ...")."""
+    return header[-1].split("•")[0].strip() if header and _AGE.match(header[-1]) else "-"
+
+
+def _permalink(post: dict) -> str:
+    """The post's own address, tracking query dropped; LinkedIn cards carry it among the card's links."""
+    return next((h.split("?")[0] for h in post["hrefs"] if _PERMALINK.search(h)), "")
+
+
+def _post_link(post: dict) -> str:
+    """The post's permalink when the card carries one. Search-result cards usually do not (the activity ids sit in the page's
+    data, not on the cards), so the fallback is the author's page, marked "author" so it is never mistaken for the post."""
+    permalink = _permalink(post)
+    if permalink:
+        return permalink
+    profile = post["profile"].split("?")[0]
+    return f"author {profile}" if profile else "(no link in the page)"
+
+
+def _first_line(body_lines: list[str]) -> str:
+    """The first body line that says something (not a hashtag pile or a bare link), flattened to one line."""
+    for ln in body_lines:
+        flat = re.sub(r"\s+", " ", ln).strip()
+        if len(flat) >= 12 and not flat.startswith(("#", "http")):
+            return flat
+    return "(no text)"
+
+
+def _label(text: str) -> str:
+    """[hiring]/[seeking]/[unclear] for a post, from plain phrase evidence in its text: the earliest phrase wins; if both
+    sides match, whichever phrase sits first decides. "immediate joiner" counts only in a first-person post. With no phrase,
+    the bare word "hiring" ("*Hiring*", "OFF CAMPUS HIRING") still means hiring."""
+    low = text.lower().replace("*", "")
+    hits = [(low.find(p), kind) for kind, phrases in (("hiring", _HIRING), ("seeking", _SEEKING)) for p in phrases]
+    if "immediate joiner" in low and _FIRST_PERSON.search(low):
+        hits.append((low.find("immediate joiner"), "seeking"))
+    hits = [(at, kind) for at, kind in hits if at >= 0]
+    if not hits:
+        return "[hiring]" if re.search(r"\bhiring\b", low) else "[unclear]"
+    first = min(at for at, _ in hits)
+    return f"[{next(kind for at, kind in hits if at == first)}]"
+
+
 def _body(text: str) -> str:
     """The post's text, whole up to BODY_CHARS."""
     return text if len(text) <= BODY_CHARS else text[:BODY_CHARS] + "…"
 
 
-async def _post_line(post: dict, resolved: dict[str, str]) -> str:
-    header, body_lines = _split(post["text"], post["name"])
+async def _post_line(post: dict, header: list[str], body_lines: list[str], resolved: dict[str, str]) -> str:
+    """One post as text: a tight header line, the body excerpt, then its links and emails (each only when present)."""
     full = _CUT.sub("", "\n".join(body_lines)).strip()  # emails and links come from the whole text, before the cap
     emails = list(dict.fromkeys(_EMAIL.findall(full) + post["mailtos"]))
     links = await _links(post["hrefs"] + [u.rstrip(".,;:!?)") for u in _URL.findall(full)], resolved)
-    age = header[-1].split("•")[0].strip() if header and _AGE.match(header[-1]) else "-"
-    permalink = next((h.split("?")[0] for h in post["hrefs"] if _PERMALINK.search(h)), "(no permalink in the page)")
-    profile = post["profile"].split("?")[0] or "-"
-    lines = [f"- {permalink} · {post['name'] or '(unknown)'} · {_headline(header) or '-'} · {profile} · {age}"]
+    lines = [f"- {_post_link(post)} · {post['name'] or '(unknown)'} · {_headline(header) or '-'} · {_age(header)}"]
     lines += [f"  {ln}" for ln in (_body(full) or "(no text)").split("\n")]
-    lines.append("  links: " + (", ".join(links) or "none"))
-    lines.append("  emails: " + (", ".join(emails) or "none"))
+    if links:
+        shown = links[:LINKS_MAX]
+        more = f" (+{len(links) - len(shown)} more)" if len(links) > LINKS_MAX else ""
+        lines.append("  links: " + ", ".join(shown) + more)
+    if emails:
+        lines.append("  emails: " + ", ".join(emails))
     return "\n".join(lines)
 
 
@@ -170,7 +227,8 @@ async def read_posts(url: str, limit: int) -> tuple[bool, harvest.Harvest]:
 
 
 async def post_list(url: str, limit: int) -> str:
-    """The posts of a content search or of the signed-in feed, as text (see the module docstring for the item shape)."""
+    """The posts of a content search or of the signed-in feed, as text. A one-line digest comes first (every post the read
+    saw, however long the whole answer), then one compact block per post (see the module docstring for the item shape)."""
     is_feed = urlparse(url).path.rstrip("/") == "/feed"
     blocked, found = await read_posts(url, limit)
     if blocked:
@@ -178,9 +236,19 @@ async def post_list(url: str, limit: int) -> str:
                 "Complete it by hand in the agent Chrome, then call again.")
     posts = found.items[:limit]
     resolved: dict[str, str] = {}
-    out = [f"LinkedIn {'feed' if is_feed else 'content search'}: {len(posts)} posts"]
+    splits = []
     for post in posts:
-        out.append(await _post_line(post, resolved))
+        splits.append(_split(post["text"], post["name"]))
+    labels = [_label(post["text"]) for post in posts]
+    counts = {k: labels.count(k) for k in ("[hiring]", "[seeking]", "[unclear]")}
+    out = [(f"LinkedIn {'feed' if is_feed else 'content search'}: {len(posts)} posts "
+            f"({counts['[hiring]']} hiring, {counts['[seeking]']} seeking, {counts['[unclear]']} unclear)")]
+    for n, (post, (header, body_lines)) in enumerate(zip(posts, splits), 1):
+        text = _first_line(body_lines)
+        out.append(f"{n}. {labels[n - 1]} {(post['name'] or '(unknown)')[:40]} · {_age(header)} · "
+                   f"{text[:DIGEST_CHARS]}{'…' if len(text) > DIGEST_CHARS else ''} · {_post_link(post)}")
+    for post, (header, body_lines) in zip(posts, splits):
+        out.append(await _post_line(post, header, body_lines, resolved))
     out.append(found.note(limit))
     if not posts:
         out.append("(no posts rendered: the account may not be signed in to LinkedIn, or nothing matches)")
