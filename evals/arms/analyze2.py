@@ -69,7 +69,10 @@ def wp(logs: list) -> float:
 
 
 def main() -> None:
+    sets = {t["id"]: t.get("set", "base") for t in json.loads((HERE / "tasks.json").read_text())}
     rows = [r for r in load() if r.get("success") is not None]
+    for r in rows:
+        r["set"] = sets.get(r["task"], "base")
     if os.environ.get("NO_GEMINI"):
         rows = [r for r in rows if "gemini" not in r["model"]]
     out = []

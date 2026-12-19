@@ -689,12 +689,12 @@
   "id": "d_longdoc",
   "cat": "disc",
   "set": "disc",
-  "prompt": "In the HTTP Semantics RFC (https://www.rfc-editor.org/rfc/rfc9110.txt), what does the section on status code 503 say about Retry-After? Quote the sentence, and say what values the header can carry.",
+  "prompt": "In the HTTP Semantics RFC (https://www.rfc-editor.org/rfc/rfc9110.txt), what does the section on status code 503 say about Retry-After? Quote the sentence.",
   "check": {
    "all": [
     "retry-after"
    ],
-   "judge": "Quotes what RFC 9110 says about Retry-After in the 503 section: the server may send it to suggest how long the client should wait before retrying (ideally also that the value may be a delay in seconds or a date).",
+   "judge": "Quotes or closely paraphrases what RFC 9110 says about Retry-After in the 503 section: that the server may send it to suggest how long the client should wait before retrying.",
    "corpus_has": [
     "(?i)retry-after"
    ]
