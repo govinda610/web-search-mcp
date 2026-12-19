@@ -1,7 +1,12 @@
 # Experiment: CLI vs MCP vs codemode — how should an agent reach the web-search MCP?
 
-**Status:** the full grid is running (3 repeats per cell, 51 tasks, 5 models, 3 arms).
-**Where things are:** this file is the map; `RESULTS.md` is generated; the raw runs live in `state/eval-arms/`.
+**Status:** the full grid is running (3 repeats per cell, 51 tasks, 5 models, 3 arms) — about 1,377 runs, ~6 hours
+at 3.8 runs/min on three workers. The order is disc → hard → base, so the decisive cells finish first and the run
+can be interrupted at any time (finished cells are skipped on restart).
+**Server under test:** the Oracle instance, `https://search.govindslife.duckdns.org/mcp` (the same one the first
+pass used), so the two passes are comparable; the Mac only runs the agent.
+**Where things are:** this file is the map; `RESULTS.md` is generated; the raw runs live in `state/eval-arms/`
+(untracked; `state/` is blocked from the public repo by the pre-push hook).
 
 ## 1. The question
 
@@ -131,7 +136,8 @@ run still leaves complete cells.
 | `evals/arms/analyze2.py` | the statistics |
 | `evals/arms/truth_*.py` | recompute the truths the hard and discriminating tasks depend on |
 | `state/eval-arms/results/` | the raw runs (`*.events.jsonl` = pi's JSON event stream, `*.meta.json` = the run's record) |
-| `state/eval-arms/results-legacy/` | the first pass (189 runs) |
+| `state/eval-arms/results-legacy/` | the first pass (189 runs) and its `graded.jsonl` |
+| `state/eval-arms/RESULTS-first-pass.md` | the first pass's tables, kept for comparison |
 | `state/eval-arms/truth.json` | the fetched truths (PyPI versions, star counts) |
 
 `state/` is never pushed to the public repo (the pre-push hook blocks it), so the raw runs stay on this machine.
