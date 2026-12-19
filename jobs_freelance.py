@@ -21,7 +21,7 @@ import time
 from urllib.parse import quote, urlparse
 
 import net
-from jobs_stable import check_wall
+from jobs_stable import check_wall, html_or_chrome
 
 
 def _strip(s: str) -> str:
@@ -58,7 +58,7 @@ def _up_tiles(html: str) -> list:
 def _up_tile(block: str) -> dict | None:
     """One search tile: date, title, link, type, budget and skill tokens from its data-test attributes."""
     d = re.search(r'data-test="job-pubilshed-date"><span>([^<]+)<', block)
-    anchor = re.search(r'<a\b([^>]*data-test="job-tile-title-link"[^>]*)>(.*?)</a>', block, re.DOTALL)
+    anchor = re.search(r'<a\b([^>]*data-test="job-tile-title-link[^"]*"[^>]*)>(.*?)</a>', block, re.DOTALL)
     if not anchor:
         return None
     href = re.search(r'href="(/jobs/[^"]+)"', anchor.group(1))
@@ -85,10 +85,9 @@ async def upwork_jobs(query, location="", limit=25, posted_within=0, sort="date"
     public JSON API and no embedded state; the tiles carry stable data-test attributes). sort=date becomes
     upwork's recency order; posted_within snaps to upwork's 1/3/7/14/30-day filter; page maps 1:1."""
     import jobs
-    r = await net.http(_up_search_url(query, posted_within, sort, page), timeout=25)
-    check_wall(r.text)
+    text = await html_or_chrome(_up_search_url(query, posted_within, sort, page))
     out = []
-    for block in _up_tiles(r.text):
+    for block in _up_tiles(text):
         t = _up_tile(block)
         if not t or not t["title"]:
             continue

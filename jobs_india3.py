@@ -14,6 +14,7 @@ import re
 from urllib.parse import quote
 
 import chrome
+from jobs_stable import json_or_chrome
 from net import http
 
 _TIMESJOBS_LIST = "https://tjapi.timesjobs.com/search/api/v1/search/jobs/list"
@@ -141,10 +142,10 @@ async def unstop_jobs(query: str, location: str = "", limit: int = 25, posted_wi
     import jobs
 
     url = (f"{_UNSTOP_SEARCH}?opportunity=jobs&page={max(1, page)}&per_page={min(max(limit, 10), 30)}"
-           f"&oppstatus=open&keyword={quote(query)}")
+           f"&oppstatus=open&searchTerm={quote(query)}")
     if location:
         url += f"&location={quote(location)}"
-    payload = (await http(url, timeout=25)).json()
+    payload = await json_or_chrome(url, "https://unstop.com/job?oppstatus=open", timeout=25)
     rows = []
     for r in (payload.get("data") or {}).get("data") or []:
         org = _ast(r.get("organisation")) or {}
