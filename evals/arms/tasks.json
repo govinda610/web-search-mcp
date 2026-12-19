@@ -549,6 +549,9 @@
   "check": {
    "all": [
     "3\\.15\\.\\d+"
+   ],
+   "corpus_has": [
+    "3\\.15\\.\\d+"
    ]
   }
  },
@@ -560,7 +563,10 @@
   "check": {
    "all": [
     "2\\.34\\.\\d+",
-    "2026-05-14"
+    "(2026-05-14|May\\s+14,?\\s+2026|14 May 2026)"
+   ],
+   "corpus_has": [
+    "2\\.34\\.\\d+"
    ]
   }
  },
@@ -661,7 +667,10 @@
    "all": [
     "pandas"
    ],
-   "judge": "States one pandas version and cites two distinct source links (for example PyPI and the pandas site or the GitHub releases). Both links should appear in tool results."
+   "judge": "States one pandas version and cites two distinct source links (for example PyPI and the pandas site, or PyPI and the GitHub releases). Both links should be different domains.",
+   "corpus_has": [
+    "pandas"
+   ]
   }
  },
  {
@@ -680,12 +689,15 @@
   "id": "d_longdoc",
   "cat": "disc",
   "set": "disc",
-  "prompt": "In the HTTP Semantics RFC (https://www.rfc-editor.org/rfc/rfc9110.txt), what does the section on status code 503 say about Retry-After? Quote the sentence.",
+  "prompt": "In the HTTP Semantics RFC (https://www.rfc-editor.org/rfc/rfc9110.txt), what does the section on status code 503 say about Retry-After? Quote the sentence, and say what values the header can carry.",
   "check": {
    "all": [
     "retry-after"
    ],
-   "judge": "Quotes or closely paraphrases what RFC 9110 says about Retry-After with status 503 (that it tells the client how long to wait, and may be a date). The quote should appear in the tool results."
+   "judge": "Quotes what RFC 9110 says about Retry-After in the 503 section: the server may send it to suggest how long the client should wait before retrying (ideally also that the value may be a delay in seconds or a date).",
+   "corpus_has": [
+    "(?i)retry-after"
+   ]
   }
  }
 ]
