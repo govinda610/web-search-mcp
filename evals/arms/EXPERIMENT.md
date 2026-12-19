@@ -1,10 +1,9 @@
 # Experiment: CLI vs MCP vs codemode — how should an agent reach the web-search MCP?
 
-**Status:** the full grid is running (3 repeats per cell, 51 tasks, 5 models, 3 arms) — about 1,377 runs, ~6 hours
-at 3.8 runs/min on three workers. The order is disc → hard → base, so the decisive cells finish first and the run
-can be interrupted at any time (finished cells are skipped on restart).
-**Server under test:** the Oracle instance, `https://search.govindslife.duckdns.org/mcp` (the same one the first
-pass used), so the two passes are comparable; the Mac only runs the agent.
+**Status:** STOPPED by choice on 2026-12-19 after 378 graded runs of the planned 1,377, to save model quota.
+The token result was already settled; more runs would only have narrowed an already near-equal success column.
+`runall.sh` is resumable (finished cells are skipped) if anyone wants the rest of the grid later.
+**Server under test:** the Oracle instance (`https://search.govindslife.duckdns.org/mcp`), as in the first pass.
 **Where things are:** this file is the map; `RESULTS.md` is generated; the raw runs live in `state/eval-arms/`
 (untracked; `state/` is blocked from the public repo by the pre-push hook).
 
@@ -120,6 +119,28 @@ Paired (51 cells, Gemini excluded): the CLI used **0.26×** MCP's context (95% C
 separation** (at most 2 cells differed between any two arms). Two independent measurements support the token
 result: our own server returns 6.1 KB (~1.5k tokens) per element read in 0.68 s, and the published comparison of
 perception costs puts a viewport accessibility/DOM read at 229–1,516 tokens against 1,365–1,716 for a screenshot.
+
+## 7b. Final result of this pass (378 runs; GLM, Haiku, Kimi, MiniMax; Gemini excluded)
+
+| | CLI | MCP | Codemode |
+|---|---|---|---|
+| Success | **122/127 (96%)** | 121/126 (96%) | 115/125 (92%) |
+| Median context tokens per task | **12,650** | 45,074 | 15,093 |
+| Median output tokens | 513 | 518 | 685 |
+| Median seconds | 26 | **22** | 24 |
+
+Paired over 50 cells (same task and model, ~3 repeats each):
+- **CLI vs MCP:** context **0.25×** (95% CI 0.22–0.29); success tied (2 cells vs 3, p = 1.0); MCP ~1.2× faster (p = 0.035).
+- **CLI vs codemode:** context 0.71× (0.59–0.85); success 7 cells vs 3 (p = 0.34, not significant).
+- **Codemode vs MCP:** context 0.36× (0.30–0.43); success 3 vs 7 (p = 0.34).
+
+**Verdict:** for agents with a shell, use the CLI: the same success as MCP at a quarter of the tokens, a few
+seconds slower. Codemode saves tokens too but succeeded least often and reached for raw curl most. Use MCP where
+there is no shell (claude.ai/ChatGPT connectors, phone apps) or where a few seconds matter more than tokens.
+The first pass (189 runs, older server build) gave the same picture: 0.26× context, success tied.
+
+What would still be worth measuring, if ever: tasks hard enough that success drops below ~80% on some arm (only
+then can success separate the arms), and Gemini with MCP through the `agy` CLI directly rather than the bridge.
 
 ## 8. How to run it
 
