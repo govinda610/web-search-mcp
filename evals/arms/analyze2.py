@@ -126,9 +126,9 @@ def main() -> None:
     w("|---|---|---|---|---|---|---|---|")
     for a, b in (("cli", "mcp"), ("cli", "code"), ("code", "mcp")):
         pairs = []
-        for key in set(k[:3] + (k[4],) for k in cells):
-            ka, kb = key + (a,), key + (b,)
-            va, vb = cells.get(ka, []), cells.get(kb, [])
+        for task, model, rotation, pass_ in {(k[0], k[1], k[3], k[4]) for k in cells}:
+            va = cells.get((task, model, a, rotation, pass_), [])
+            vb = cells.get((task, model, b, rotation, pass_), [])
             if va and vb:
                 pairs.append((va, vb))
         if len(pairs) < 3:
