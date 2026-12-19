@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 import chrome
 import fetch
 import hostenv
+import procedures
 import store
 
 NONCE = secrets.token_hex(8)
@@ -77,6 +78,7 @@ class _State:
         self.blocks = ""        # what the tabs block: "ads", "images", host patterns (browser(action='block'))
         self.injected = {}      # tab id -> ids of the scripts injected into its new documents (browser(action='inject'))
         self.rewriters = {}     # tab id -> the Rewriter changing that tab's responses (browser(action='rewrite'))
+        self.recording = {}     # tab id -> the steps run on it since its open or procedure start (procedure save keeps them)
 
 
 class _Shared:
@@ -267,6 +269,7 @@ def _reset_tabs(st: _State) -> None:
     st.tabs, st.cdps, st.tids, st.recs, st.cur, st.opener, st.isolated, st.context_id = {}, {}, {}, {}, "", {}, set(), ""
     st.refs, st.old_refs, st.lines, st.elements, st.doc, st.sessions, st.mutations = {}, set(), {}, [], None, {}, -1
     st.dialog_plan = None
+    st.recording = {}
 
 
 async def _release_connection() -> None:
@@ -428,6 +431,7 @@ def _live_tabs() -> dict:
     for name in [n for n, p in S.tabs.items() if p.is_closed()]:
         page = S.tabs.pop(name)
         S.isolated.discard(name)
+        S.recording.pop(name, None)
         for table in (S.cdps, S.tids, S.recs):
             table.pop(page, None)
     return S.tabs
@@ -950,6 +954,16 @@ def _hidden(e: dict, d: dict, value: str, secret: bool) -> bool:
     return secret or d["secret"] or bool(SECRET_FIELD.search(e["name"])) or bool(PLACEHOLDER.search(value or ""))
 
 
+def _stored(text: str, d: dict, e: dict, hidden: bool) -> str:
+    """The value a recorded step keeps: as typed, unless it is hidden. A password is never kept: {{password}}, which a
+    replay fills from the saved login, as login does. Any other hidden value becomes a param named after its field."""
+    if not hidden or PLACEHOLDER.search(text or ""):
+        return text
+    if d["type"] == "password":
+        return "{{password}}"
+    return "{{" + procedures.slug(e["name"]) + "}}"
+
+
 def _secrets_mode() -> str:
     """BROWSER_SECRETS: allow (default) = a password the agent types itself needs no approval; ask = it does."""
     return os.environ.get("BROWSER_SECRETS", "allow").lower()
@@ -1070,6 +1084,7 @@ async def login(site: str = "", submit: bool = True) -> str:
             await S.page.keyboard.press("Enter")
         step = ("" if pw else "\n(only a username field here: this site asks for the password on the next page. "
                 "Press Next if Enter did not, then call browser(action='login') again.)")
+        _record(info, {"action": "login", "args": {"site": site, "submit": submit}})
         return await finish(f"[ok] signed in with the saved login{' and pressed Enter' if submit else ''}\n"
                             + "\n".join(lines) + step, OPEN_LINES)
     return await run("browser_login", body)
@@ -1108,6 +1123,7 @@ async def _run_locked(tool: str, body, info: dict):
             with contextlib.suppress(Exception):
                 await sess.send("Runtime.releaseObjectGroup", {"objectGroup": OBJECTS})
     S.text_before = await _visible_lines() if tool in _CHANGES_PAGE and live else None
+    info["page"] = procedures.page_of(S.page.url) if S.page and not S.page.is_closed() else ""  # where the step runs
     try:
         result = await body(info)
     except (BrowserError, chrome.LoginRequired, fetch.FetchError) as ex:
@@ -1140,6 +1156,11 @@ async def _run_locked(tool: str, body, info: dict):
 
 def _note(info: dict, e: dict, **extra) -> None:
     info.update(ref=e["ref"], role=e["role"], name=_clean(e["name"], 60), **extra)
+
+
+def _record(info: dict, step: dict) -> None:
+    """Add a step that just succeeded to this tab's log (procedure save keeps it). info["page"] is where it ran."""
+    S.recording.setdefault(S.cur, []).append({**step, "page": info.get("page", "")})
 
 
 async def _settle() -> None:
@@ -1340,6 +1361,7 @@ async def open_url(url: str) -> str:
         await _vet(target_url)
         page = await tab()
         await _load(page, target_url)
+        S.recording[S.cur] = []  # a fresh log: procedure save keeps the steps from here on
         await _check_page_url()
         await _login_note()
         await snapshot()
@@ -1413,6 +1435,7 @@ async def click(ref, double: bool = False, right: bool = False, modifiers: str =
                 force: bool = False, x: float | None = None, y: float | None = None) -> str:
     async def body(info):
         mask, button = modifier_mask(modifiers), "right" if right else "left"
+        args = {"double": double, "right": right, "modifiers": modifiers, "new_tab": new_tab}
         if ref in (None, "") and x is not None and y is not None:
             await tab_ready()
             await _sync_doc()
@@ -1427,6 +1450,7 @@ async def click(ref, double: bool = False, right: bool = False, modifiers: str =
                 return declined
             await chrome.pace(urlparse(S.page.url).hostname or "")
             await mouse_click(S.cdp, x, y, 2 if double else 1, button, mask)
+            _record(info, {"action": "click", "args": {**args, "x": x, "y": y}})
             return await finish(f"[ok] click {label}")
         e, sess, oid, note = await target(ref)
         d = await describe(sess, oid)
@@ -1441,6 +1465,7 @@ async def click(ref, double: bool = False, right: bool = False, modifiers: str =
             href = await _call(sess, oid, "const a = this.closest('a[href]'); return a ? a.href : '';")
             if not href:
                 raise BrowserError(f"{what(e)} is not a link, so it can't be opened in a new tab. Click it normally.")
+            _record(info, {"action": "click", "target": procedures.target_of(S.elements, e), "args": args})
             return await _open_tab(href, f"opened {what(e)} in a new tab")
         if e["role"] == "link" or d["isSubmit"] or flagged:
             await chrome.pace(urlparse(S.page.url).hostname or "")
@@ -1451,6 +1476,7 @@ async def click(ref, double: bool = False, right: bool = False, modifiers: str =
                                "land on that instead. Close or accept it first (browser(action='state', "
                                "text='accept|agree|close|got it|dismiss')), or repeat with force=true to click it "
                                "with a script.") from c
+        _record(info, {"action": "click", "target": procedures.target_of(S.elements, e), "args": args})
         return await finish(f"[ok] {note}click {what(e)}")
     return await run("browser_click", body)
 
@@ -1508,6 +1534,8 @@ async def type_text(ref, text: str, enter: bool = False, secret: bool = False, s
             if declined:
                 return declined
         result = await _fill(sess, oid, e, d, text, hidden, slowly)
+        _record(info, {"action": "type", "target": procedures.target_of(S.elements, e),
+                       "args": {"text": _stored(text, d, e, hidden), "enter": enter, "slowly": slowly}})
         if enter:
             flagged = (consequential_text(d["submit"]) and d["tag"] != "TEXTAREA") or d["chat"]
             sends = f"submits '{_clean(d['submit'], 30)}'" if d["submit"] else "may send what was typed"
@@ -1533,6 +1561,7 @@ async def select(ref, value: str) -> str:
         if declined:
             return declined
         result = await _fill(sess, oid, e, d, value, False)
+        _record(info, {"action": "select", "target": procedures.target_of(S.elements, e), "args": {"value": value}})
         return await finish(f"[ok] {note}select {what(e)}: {result}")
     return await run("browser_select", body)
 
@@ -1575,6 +1604,7 @@ async def press(key: str) -> str:
         except Exception as ex:
             raise BrowserError(f"unknown key {k!r}. Use names like Enter, Tab, Escape, ArrowDown, PageDown, "
                                f"Control+A. ({str(ex).splitlines()[0][:80]})") from ex
+        _record(info, {"action": "press", "args": {"key": k}})
         return await finish(f"[ok] press {k} on {what_is}")
     return await run("browser_press", body)
 
@@ -1616,6 +1646,7 @@ async def scroll(amount: int = 800, ref=None, text: str = "", x: float | None = 
                 raise BrowserError(f"no visible text {text.strip()!r} on this page (it may load further down: "
                                    "browser(action='scroll') first, or check the spelling)")
             await asyncio.sleep(0.4)
+            _record(info, {"action": "scroll", "args": {"text": text.strip()}})
             return await finish(f"[ok] scrolled to {text.strip()!r} (match 1 of {got[0]}), "
                                 f"{_screens(got[1], got[2], got[3])}", cheap=True)
         if ref not in (None, ""):
@@ -1747,6 +1778,7 @@ async def wait(what_for: str, value: str = "", timeout: int = 10) -> str:
         except Exception as ex:
             raise BrowserError(f"timed out after {timeout}s waiting for {what_for} {value!r}. The page is at "
                                f"{S.page.url[:150]}; browser(action='state') shows what is there now.") from ex
+        _record(info, {"action": "wait", "args": {"what_for": what_for, "value": value, "timeout": timeout}})
         return await finish(f"[ok] waited for {what_for} {value}".rstrip(), cheap=True)
     return await run("browser_wait", body)
 
@@ -1787,7 +1819,7 @@ async def form(fields: list) -> str:
                               f"field: {names}", asks)
         if declined:
             return declined
-        lines = []
+        lines, recorded = [], []
         for i, (e, sess, oid, d, value, secret, note) in enumerate(todo):
             hidden = _hidden(e, d, value, secret)
             info["fields"][i]["value"] = None if hidden else value[:80]
@@ -1795,9 +1827,11 @@ async def form(fields: list) -> str:
                 if i and not await _node(sess, e["bid"]):  # an earlier field re-rendered the form: find it again
                     e, sess, oid, note = await target(e["ref"])
                 lines.append(f"{note}{what(e)}: {await _fill(sess, oid, e, d, value, hidden)}")
+                recorded.append({"target": procedures.target_of(S.elements, e), "value": _stored(value, d, e, hidden), "secret": hidden})
             except BrowserError as ex:
                 done = "\n".join(lines) or "(none)"
                 raise BrowserError(f"filling {what(e)} failed: {ex}\nAlready filled:\n{done}") from None
+        _record(info, {"action": "form", "fields": recorded})
         return await finish(f"[ok] filled {len(todo)} field(s)\n" + "\n".join(lines))
     return await run("browser_form", body)
 
@@ -1879,6 +1913,7 @@ async def upload(ref, path: str) -> str:
         if declined:
             return declined
         await sess.send("DOM.setFileInputFiles", {"files": [str(file)], "backendNodeId": bid})
+        _record(info, {"action": "upload", "target": procedures.target_of(S.elements, e), "args": {"path": path}})
         return await finish(f"[ok] {note}upload {file.name} to {what(e)}")
     return await run("browser_upload", body)
 
@@ -2438,3 +2473,122 @@ async def solve(timeout: float = 40) -> str:
                            "browser(action='handoff', text='solve the check on this page') asks the user to solve it "
                            "in the agent Chrome and waits; or browser(action='screenshot') shows what it asks.")
     return await run("browser_solve", body)
+
+
+# --- procedures: recorded flows, replayed without the model (the rules are in procedures.py) -----------------------
+
+PROCEDURE_VERBS = ("save", "run", "list", "show", "start")
+
+
+def _json_object(code: str) -> dict:
+    """`code` as a JSON object (blank: {}): the params of procedure save, or the values of procedure run."""
+    if not str(code or "").strip():
+        return {}
+    try:
+        obj = json.loads(code)
+    except ValueError as ex:
+        raise BrowserError(f'code must be a JSON object, e.g. {{"name": "Ada"}} ({ex})') from None
+    if not isinstance(obj, dict):
+        raise BrowserError('code must be a JSON object, e.g. {"name": "Ada"}')
+    return obj
+
+
+async def procedure(value: str, code: str = "") -> str:
+    """Save this tab's recorded steps as a procedure, replay one, list them, show one, or start a new recording."""
+    verb, _, name = str(value or "").strip().partition(" ")
+    name = name.strip()
+    if verb not in PROCEDURE_VERBS:
+        raise BrowserError("procedure takes value='save NAME', 'run NAME', 'list', 'show NAME' or 'start'. "
+                           f"Got {verb!r}.")
+    args = _json_object(code)
+    if verb == "run":
+        return await _replay(name, args)
+
+    async def body(info):
+        info["name"] = name
+        if verb == "list":
+            return "Saved procedures: " + (", ".join(procedures.names()) or "none yet")
+        if verb == "show":
+            return json.dumps(procedures.load(name), indent=1, ensure_ascii=False)
+        if verb == "start":
+            S.recording[S.cur] = []
+            return "[ok] recording from here: procedure save keeps the steps run on this tab from now on"
+        steps = S.recording.get(S.cur) or []
+        if not steps:
+            raise BrowserError("nothing recorded on this tab since its open or procedure start: run the steps first")
+        typed = args.get("params") or {}
+        if not isinstance(typed, dict):
+            raise BrowserError('params is {"typed value": "param name"}, e.g. {"params": {"Ada": "name"}}')
+        needs = procedures.save(name, steps, {str(k): str(v) for k, v in typed.items()})
+        return (f"[ok] saved procedure {name}: {len(steps)} steps. Replay with browser(action='procedure', "
+                f"value='run {name}', code=...) and the values for: {', '.join(needs) or 'nothing'}")
+    return await run("browser_procedure", body)
+
+async def _replay(name: str, values: dict) -> str:
+    """Run procedure `name` on the current tab, step by step. The replay stops at the first step whose page or element
+    differs, or that was declined or waits for the user's approval, and returns what ran and what is left. Each action
+    is the same call the model would make, so its approvals (gate) apply on every run."""
+    steps = procedures.load(name)["steps"]
+    values = {str(k): str(v) for k, v in values.items()}
+    lacking = procedures.missing(steps, values)
+    if lacking:
+        raise BrowserError(f"procedure {name} needs these values in code: {', '.join(lacking)}")
+    outputs, stop = [], ""
+    for step in steps:
+        try:
+            outputs.append(await _do_step(procedures.fill(step, values)))
+        except BrowserError as ex:
+            stop = str(ex)
+            break
+    audit("browser_procedure", "stopped" if stop else "ok", name=name, ran=len(outputs), steps=len(steps))
+    heads = [out.split("\n", 1)[0] for out in outputs]
+    rest = [procedures.describe(step) for step in steps[len(outputs):]]
+    last = "" if stop or not outputs else outputs[-1]
+    return scrub(procedures.report(name, heads, rest, stop, last))
+
+
+async def _refs_for(step: dict) -> list[str]:
+    """The refs of the elements a step acts on, found in one fresh snapshot (none for a step without a target)."""
+    if "fields" in step:
+        targets = [field["target"] for field in step["fields"]]
+    elif "target" in step:
+        targets = [step["target"]]
+    else:
+        return []
+    async with S.lock:
+        await snapshot()
+    refs = []
+    for target in targets:
+        found = procedures.find(S.elements, target)
+        if found is None:
+            raise BrowserError(f'no {target["role"]} "{_clean(target["name"], 60)}" on this page: it was renamed or '
+                               "removed, or the page changed")
+        refs.append(found["ref"])
+    return refs
+
+
+async def _do_step(step: dict) -> str:
+    """Run one recorded step on the current page. Raises BrowserError where the replay must stop: the page is not the
+    one the step ran on, its element is gone, or the action was declined or waits for the user's approval."""
+    await tab_ready()
+    # Same site only: pages of one flow differ per job (/job/<city>/<title>_<id>/apply); the elements decide the rest.
+    here = procedures.page_of(S.page.url).split("/")[0]
+    recorded = (step.get("page") or "").split("/")[0]
+    if recorded and recorded != here:
+        raise BrowserError(f"this is {here}, but the procedure ran on {recorded}")
+    refs = await _refs_for(step)
+    action, args = step["action"], step.get("args", {})
+    if action == "form":
+        out = await form([{"ref": ref, "value": field["value"], "secret": field.get("secret", False)}
+                          for ref, field in zip(refs, step["fields"], strict=True)])
+    elif action in ELEMENT_ACTIONS:
+        out = await ELEMENT_ACTIONS[action](refs[0] if refs else None, **args)
+    else:
+        out = await PAGE_ACTIONS[action](**args)
+    if out.startswith(("The user declined", "NOT DONE")):
+        raise BrowserError(out)
+    return out
+
+
+ELEMENT_ACTIONS = {"click": click, "type": type_text, "select": select, "upload": upload}
+PAGE_ACTIONS = {"press": press, "scroll": scroll, "wait": wait, "login": login}

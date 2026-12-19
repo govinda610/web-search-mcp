@@ -13,6 +13,7 @@ import chrome
 import egress
 import harvest
 import social_instagram
+import social_linkedin
 import social_lists
 from net import http
 from store import trim
@@ -224,7 +225,10 @@ def _cap(limit: int, base: int = 9000) -> int:
 
 
 async def linkedin(parts: list[str], url: str, limit: int) -> str:
-    """Profile (/in/), company (/company/, plus its About tab) or post/activity page, as the signed-in user sees it."""
+    """Profile (/in/), company (/company/, plus its About tab), post/activity page, a content search or the feed, as the
+    signed-in user sees it."""
+    if social_linkedin.is_post_list(parts):
+        return await social_linkedin.post_list(url, limit)
     out = []
     if parts[0] == "company":
         base = f"https://www.linkedin.com/company/{parts[1]}/"
