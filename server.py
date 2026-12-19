@@ -1093,7 +1093,9 @@ async def social_fetch(
         '<blog>.tumblr.com, any Mastodon instance (host/@user, host/tags/x, @user@host), '
         'discord.com/channels/<server>[/<channel>]. Lists: instagram.com/<user>/saved (collections, then every saved post), '
         'instagram.com/<user>/saved/<name>/<id> (one collection), instagram.com/<user>/reels, youtube.com/playlist?list=WL '
-        '(Watch later), youtube.com/feed/playlists (saved playlists), youtube.com/@channel, x.com/i/bookmarks. Or a subreddit ("r/valheim"), a Reddit user ("u/spez"), a Reddit '
+        '(Watch later), youtube.com/feed/playlists (saved playlists), youtube.com/@channel, x.com/i/bookmarks, '
+        'linkedin.com/feed/ (the signed-in feed), linkedin.com/search/results/content/?keywords=<words>&sortBy="date_posted" '
+        '(posts, newest first; add &datePosted="past-24h" or "past-week"; each with author, headline, links, emails). Or a subreddit ("r/valheim"), a Reddit user ("u/spez"), a Reddit '
         'search ("search: tokio runtime", "r/rust search: async runtime"), or a handle: "@karpathy" is X, '
         '"@jay.bsky.team" is Bluesky.'))],
     num_results: Annotated[int, Field(description=(

@@ -110,7 +110,8 @@ pdf | device value=mobile|desktop|1280x800 | solve | login [value=site] | logins
 DevTools (each shown to the user for approval, like eval): cdp value=Domain.method code='{"param": 1}' (raw protocol call; cookies/navigation refused)
 inject code='script' (runs in every new document of the tab before the page's scripts, so there is no <html> yet: use DOMContentLoaded for DOM work; code=off removes) |
 rewrite code='{"match": "*/api/*", "find": "x", "replace": "y"}' (also status/body/headers/block; list of rules ok; code=off)
-batch steps=[{action, ...}, ...]: up to 12 steps, stops at the first error."""
+batch steps=[{action, ...}, ...]: up to 12 steps, stops at the first error.
+procedure value='save NAME' | 'run NAME' | list | show NAME | start: replay a flow without the model. save: code='{"params": {"typed value": "param"}}'; run: code='{"param": "value"}'; stops at the first step whose element is gone."""
 _REF_WORDS = ("index", "element", "element_id", "elementId", "id", "uid", "node", "target", "element_ref")
 
 
@@ -433,6 +434,7 @@ def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged too
                 "tabs": ba.tabs, "new_tab": lambda: ba.new_tab(p.get("url") or "", bool(p.get("isolated"))),
                 "block": lambda: ba.block(value), "emulate": lambda: ba.emulate(value),
                 "handoff": lambda: ba.handoff(text or value),
+                "procedure": lambda: ba.procedure(value, p.get("code") or ""),
                 "switch_tab": lambda: ba.switch_tab(value), "close_tab": lambda: ba.close_tab(value),
                 "dialog": lambda: ba.dialog(value, text),
                 "network": lambda: ba.network(text, p.get("all", False), p.get("start") or 0),
@@ -493,7 +495,7 @@ def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged too
                 "open", "state", "read", "click", "type", "select", "options", "press", "hover", "drag", "scroll",
                 "wait", "form", "upload", "back", "forward", "reload", "tabs", "new_tab", "switch_tab", "close_tab",
                 "dialog", "network", "request", "console", "eval", "screenshot", "pdf", "device", "solve", "batch",
-                "login", "logins", "block", "emulate", "handoff", "cdp", "inject", "rewrite", "downloads", "close", "help"], Field(description=(
+                "login", "logins", "block", "emulate", "handoff", "cdp", "inject", "rewrite", "downloads", "close", "procedure", "help"], Field(description=(
                 "open, then state lists [number] elements and read gives the page text; act by number (or x,y). "
                 "network/request: the page's API data. login: the user's saved password, filled by the server "
                 "({{password}} in type works too). handoff: ask the user to do a captcha/2FA step. block: skip ads/"
@@ -501,7 +503,7 @@ def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged too
             url: Annotated[str, Field(description="open, new_tab: the page.")] = "",
             ref: Annotated[str, Field(description="The element's [number] from state.")] = "",
             text: Annotated[str, Field(description="type: the text ({{username}}/{{password}} = the saved login for this site). state: only elements matching this. scroll: scroll to this phrase. dialog: a prompt's answer. network: filter.")] = "",
-            value: Annotated[str, Field(description="block: ads images media fonts hosts|off. emulate: tz=Europe/Paris lang=fr-FR geo=LAT,LON|off. login: the saved site (blank = this page's). select: the option. wait: ms/selector/text/url. switch_tab/close_tab: tab id (t2). dialog: accept|dismiss. request: number from network. console: level. device: mobile|desktop|1280x800. cdp: the method, Domain.method.")] = "",
+            value: Annotated[str, Field(description="block: ads images media fonts hosts|off. emulate: tz=Europe/Paris lang=fr-FR geo=LAT,LON|off. login: the saved site (blank = this page's). select: the option. wait: ms/selector/text/url. switch_tab/close_tab: tab id (t2). dialog: accept|dismiss. request: number from network. console: level. device: mobile|desktop|1280x800. cdp: the method, Domain.method. procedure: save NAME | run NAME | list | show NAME | start.")] = "",
             key: Annotated[str, Field(description="press: e.g. Enter, Escape, ArrowDown, Control+A.")] = "",
             x: Annotated[float | None, Field(description="click/hover/drag: a viewport point instead of ref.")] = None,
             y: Annotated[float | None, Field(description="With x.")] = None,
@@ -523,7 +525,7 @@ def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged too
             isolated: Annotated[bool, Field(description="new_tab: a clean browser with no logins or cookies.")] = False,
             extract: Annotated[str, Field(description='read: have an LLM return these fields as JSON, e.g. "title, price".')] = "",
             max_chars: Annotated[int, Field(description="read/request: characters to return.", ge=500)] = 6000,
-            code: Annotated[str, Field(description="eval: JavaScript (an expression, or a body with return; with ref, `this` is the element). inject: a script for every new page of the tab (off removes). cdp: the call's params as a JSON object. rewrite: JSON rule(s) {match, find, replace | body, status, headers, block} (off removes).")] = "",
+            code: Annotated[str, Field(description="eval: JavaScript (an expression, or a body with return; with ref, `this` is the element). inject: a script for every new page of the tab (off removes). cdp: the call's params as a JSON object. rewrite: JSON rule(s) {match, find, replace | body, status, headers, block} (off removes). procedure save: {\"params\": {\"typed value\": \"param\"}}; procedure run: {\"param\": \"value\"}.")] = "",
             full: Annotated[bool, Field(description="screenshot: the whole page.")] = False,
             annotate: Annotated[bool, Field(description="screenshot: draw each element's number on it.")] = False,
             region: Annotated[str, Field(description="screenshot: zoom into 'x,y,width,height'.")] = "",
