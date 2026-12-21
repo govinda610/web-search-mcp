@@ -73,6 +73,7 @@ HELP = """ws: web tools. Run with the bash tool, e.g. bash: ws search "query". L
   ws browse open URL | state | click N | type N TEXT | read ...   the logged-in browser (ws help browse)
   ws browse upload N ./resume.pdf       attach a file from this computer to a form field
   ws files | ws files get NAME [DIR] | ws files put PATH   your files on the server: list, copy here, send one
+  ws history push [--days 365]          send this computer's Chrome history + bookmarks to your server profile
   ws tools | ws help TOOL | ws find "need"   list tools, one tool's card (its arguments), search
   ws TOOL '{"arg": "value"}'            any tool by name with JSON arguments (same as ws call TOOL '{...}'), e.g.
       crawl_site, page_history, watch, setup, personal, server_status, telegram_files, browser
@@ -177,6 +178,89 @@ def files(rest: list[str]) -> None:
     with _ui("files?name=" + urllib.parse.quote(rest[1])) as response, open(dest, "wb") as out:
         out.write(response.read())
     print(f"saved {dest.resolve()}")
+
+_BROWSERS = (("chrome", "Google/Chrome", "google-chrome", "Google/Chrome/User Data"),
+             ("chromium", "Chromium", "chromium", "Chromium/User Data"),
+             ("brave", "BraveSoftware/Brave-Browser", "BraveSoftware/Brave-Browser", "BraveSoftware/Brave-Browser/User Data"),
+             ("edge", "Microsoft Edge", "microsoft-edge", "Microsoft/Edge/User Data"))
+
+
+def _browser_dirs() -> list:
+    """(browser, user-data folder) for each Chromium browser installed on this computer."""
+    home = Path.home()
+    found = []
+    for name, mac, linux, windows in _BROWSERS:
+        if sys.platform == "darwin":
+            base = home / "Library/Application Support" / mac
+        elif os.name == "nt":
+            base = Path(os.environ.get("LOCALAPPDATA", str(home / "AppData/Local"))) / windows
+        else:
+            base = home / ".config" / linux
+        if base.is_dir():
+            found.append((name, base))
+    return found
+
+
+def _slim_history(source: Path, days: int) -> bytes:
+    """A small copy of Chrome's History: the urls table only (address, title, visits, last visit), the last `days`."""
+    import shutil
+    import sqlite3
+    import tempfile
+    import time
+
+    work = Path(tempfile.mkdtemp(prefix="ws-hist-"))
+    try:
+        for suffix in ("", "-wal", "-journal"):  # Chrome keeps it open: read a copy
+            if Path(str(source) + suffix).exists():
+                shutil.copy2(str(source) + suffix, str(work / ("History" + suffix)))
+        cutoff = int((time.time() - days * 86400 + 11644473600) * 1_000_000)
+        out = work / "slim.sqlite"
+        db = sqlite3.connect(str(out))
+        db.execute("ATTACH DATABASE ? AS src", (str(work / "History"),))
+        db.execute("CREATE TABLE urls (id INTEGER PRIMARY KEY, url TEXT, title TEXT, visit_count INTEGER, "
+                   "typed_count INTEGER, last_visit_time INTEGER, hidden INTEGER)")
+        db.execute("INSERT INTO urls SELECT id, url, title, visit_count, typed_count, last_visit_time, hidden "
+                   "FROM src.urls WHERE last_visit_time >= ? AND hidden = 0", (cutoff,))
+        db.commit()
+        db.execute("DETACH DATABASE src")
+        db.execute("VACUUM")
+        db.close()
+        return out.read_bytes()
+    finally:
+        shutil.rmtree(str(work), ignore_errors=True)
+
+
+def history(rest: list) -> None:
+    """ws history push [--days 365]: this computer's Chrome history and bookmarks, to your profile on the server."""
+    import gzip
+
+    if rest[:1] != ["push"]:
+        die("usage: ws history push [--days 365]   (sends your Chrome history and bookmarks to your server profile)")
+    if not _remote():
+        die("this server runs on this computer and reads its Chrome directly; nothing to push")
+    words, options = parse(rest[1:], {"--days": "days"})
+    days = int(options.get("days", "365")) if str(options.get("days", "365")).isdigit() else die("--days needs a number")
+    sent = 0
+    for browser, base in _browser_dirs():
+        try:
+            names = json.loads((base / "Local State").read_text(encoding="utf-8"))["profile"]["info_cache"]
+        except (OSError, ValueError, KeyError):
+            names = {}
+        for folder in sorted(p for p in base.iterdir() if p.is_dir() and (p / "History").exists()):
+            label = (browser if browser != "chrome" else "") + "-" + (names.get(folder.name, {}).get("name") or folder.name)
+            label = re.sub(r"[^a-z0-9-]+", "-", label.lower()).strip("-")
+            parts = []
+            for kind, data in (("history", _slim_history(folder / "History", days)),
+                               ("bookmarks", (folder / "Bookmarks").read_bytes() if (folder / "Bookmarks").exists() else b"")):
+                if not data:
+                    continue
+                reply = json.loads(_ui("history", gzip.compress(data), {
+                    "x-chrome-profile": label, "x-kind": kind, "Content-Type": "application/octet-stream"}).read())
+                parts.append(f"{reply.get('pages', 0):,} pages" if kind == "history" else "bookmarks")
+            print(f"{browser} {folder.name} -> {label}: " + ", ".join(parts))
+            sent += 1
+    print(f"sent {sent} browser profile(s); your agents read them with ws personal '{{\"source\":\"chrome_history\"}}'"
+          if sent else "no Chrome, Chromium, Brave or Edge history found on this computer")
 
 def save_image(data: str, mime: str) -> Path:
     """A base64 image from the server, written to WS_OUT_DIR (never overwriting another call's file)."""
@@ -556,6 +640,9 @@ def main():
         return
     if argv[0] == "files":
         files(argv[1:])
+        return
+    if argv[0] == "history":
+        history(argv[1:])
         return
     if argv[:2] == ["browse", "upload"] and len(argv) >= 4 and _remote() and Path(argv[3]).expanduser().is_file():
         argv = [*argv[:3], send_file(argv[3])]  # the server can't read this computer's disk: send the file first

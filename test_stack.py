@@ -2368,6 +2368,13 @@ async def social_lists_tests():
     ok("social lists: every offline test ran in a few seconds", time.monotonic() - t < 30, f"{time.monotonic() - t:.1f}s")
 
 
+async def err_or_text(coro) -> str:
+    try:
+        return await coro
+    except Exception as e:  # noqa: BLE001 - the message is what is checked
+        return str(e)
+
+
 async def profiles_tests():
     """Offline: each profile's token, state, saved logins, approvals, watches and page cache are its own."""
     import contextlib
@@ -2425,6 +2432,46 @@ async def profiles_tests():
         ok("profiles: a new token replaces the old", profiles.for_token(tok) is None and profiles.for_token(new) == "ptest")
         profiles.remove("ptest", delete_files=True)
         ok("profiles: a removed profile's token stops working", profiles.for_token(new) is None)
+        # pushed Chrome history: a slim copy, read only by the profile that pushed it
+        import importlib.machinery
+        import importlib.util
+        import sqlite3
+
+        import personal
+        loader = importlib.machinery.SourceFileLoader("ws_hist", str(Path(__file__).with_name("ws")))
+        spec = importlib.util.spec_from_loader("ws_hist", loader)
+        wsmod = importlib.util.module_from_spec(spec)
+        loader.exec_module(wsmod)
+        fake = Path(tempfile.mkdtemp()) / "History"
+        db = sqlite3.connect(fake)
+        db.execute("CREATE TABLE urls (id INTEGER PRIMARY KEY, url LONGVARCHAR, title LONGVARCHAR, visit_count INTEGER, "
+                   "typed_count INTEGER, last_visit_time INTEGER, hidden INTEGER, extra TEXT)")
+        now = int((time.time() + 11644473600) * 1_000_000)
+        db.executemany("INSERT INTO urls VALUES (?, ?, ?, ?, 0, ?, ?, 'x')", [
+            (1, "https://naukri.com/job/1", "Data Analyst job", 3, now, 0),
+            (2, "https://old.example/", "Old page", 1, now - 400 * 86400 * 1_000_000, 0),
+            (3, "https://hidden.example/", "Hidden", 1, now, 1)])
+        db.commit()
+        db.close()
+        slim = wsmod._slim_history(fake, 365)
+        mark = profiles.PROFILE.set("ptest2")
+        try:
+            profiles.add("ptest2") if "ptest2" not in profiles.registry() else None
+            empty = await err_or_text(personal.history_search("analyst"))
+            folder = profiles.state_dir() / "chrome-history" / "default"
+            folder.mkdir(parents=True)
+            (folder / "History").write_bytes(slim)
+            found = await personal.history_search("analyst")
+            everything = await personal.history_search("")
+        finally:
+            profiles.PROFILE.reset(mark)
+        ok("profiles: with nothing pushed, history says to run ws history push", "ws history push" in empty, empty)
+        ok("profiles: pushed history is a slim copy (recent, visible pages only) read by its own profile",
+           "naukri.com/job/1" in found and "old.example" not in everything and "hidden.example" not in everything
+           and "laptop:default" in found, everything)
+        owner_view = await err_or_text(personal.history_search("analyst"))
+        ok("profiles: the owner doesn't see another person's pushed history", "naukri.com/job/1" not in owner_view, owner_view)
+        profiles.remove("ptest2", delete_files=True)
         import signin
         ok("profiles: the sign-in page won't open this server's own addresses (another person's DevTools)",
            all(signin._private_host(u) for u in ("http://127.0.0.1:9333/json", "http://localhost:8765", "http://10.0.0.5",
