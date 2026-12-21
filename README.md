@@ -695,10 +695,25 @@ stops after `PROFILE_IDLE_MINUTES` (30) unused, keeping its logins. Chrome histo
 index stay the owner's. Another profile's approval questions never reach the owner's Mac dialog or Telegram bot.
 
 ```sh
-uv run setup_cli.py profile-add NAME        # prints the token once (only its hash is kept); works without a restart
-uv run setup_cli.py profile-list | profile-token NAME | profile-remove NAME [--delete-files]
-uv run setup_cli.py --profile NAME telegram-login   # any setup command, for that person
+uv run setup_cli.py profile-add NAME --message /tmp/NAME.md   # token printed once (only its hash is kept), and the
+                                            # onboarding message for their agent; works without a restart
+uv run setup_cli.py onboarding /tmp/me.md   # the same message for the owner's own computers (MCP_AUTH_TOKEN)
+uv run setup_cli.py profile-list | profile-token NAME [--message F] | profile-remove NAME [--delete-files]
+uv run setup_cli.py --profile NAME CMD      # any setup command, for that person
 ```
+
+**Onboarding:** `deploy/ONBOARDING.md` is the one message every person's agent gets, with `PUBLIC_URL` and their token
+filled in. It has the agent install `ws`, open the sign-in page for every site login, push the browser history
+(`ws history push`), connect Google read-only, and use approvals; it stops at every step only the person may do.
+
+**Google (Gmail, Calendar, Drive), read-only, per profile:** gwscli on the server (`/usr/local/bin`), its login kept
+in the profile's own home. The person makes a free Desktop OAuth client in their own Google account, sends its JSON
+with `ws files put`, and `setup connect google_account` opens Google's consent page in their server Chrome (the
+callback is that Chrome's own 127.0.0.1, so no SSH). On a Mac server only the owner can (gwscli uses the Keychain).
+
+**Browser history:** `ws history push [--days 365]` on the person's computer sends a slim copy (address, title,
+visits) of Chrome, Brave, Edge and Chromium history plus bookmarks to their profile; `personal chrome_history` and
+`bookmarks` read it. WhatsApp and Telegram stay the owner's (their logins are terminal-only).
 
 **Signing in:** `PUBLIC_URL/signin?token=TOKEN` shows the person's own agent Chrome in their own browser (pictures of
 one tab, with clicks, typing, keys and scrolling sent over DevTools; no VNC, and nobody else's Chrome). They open a
