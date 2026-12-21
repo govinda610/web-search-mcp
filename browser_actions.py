@@ -110,6 +110,8 @@ SH = _SharedView()
 STATES: dict[str, _State] = {}
 CLIENT: contextvars.ContextVar[str] = contextvars.ContextVar("wsm_browser_client", default="default")
 _SHARED_NAMES = frozenset(vars(_Shared()))
+ACTION_TIMEOUT = int(os.environ.get("BROWSER_ACTION_TIMEOUT", "720"))  # longest: a handoff waits 600 s for the person
+LOCK_WAIT = int(os.environ.get("BROWSER_LOCK_WAIT", "120"))  # an action waits this long for the client's previous one
 CLIENT_IDLE_FORGET = 3600  # a client with no tabs, unused this long, is forgotten
 EVICT_IDLE = int(os.environ.get("BROWSER_EVICT_IDLE", "300"))  # seconds quiet before another agent may take its tabs
 
@@ -1128,12 +1130,22 @@ async def run(tool: str, body, **log) -> str:
     """Run body(info) alone (one action at a time); audit the outcome. body fills info with ref/role/name."""
     info = dict(log)
     profiles.touch()  # the profile's Chrome is in use: not idle
-    async with S.lock:
-        SH.active += 1
-        try:
-            return await _run_locked(tool, body, info)
-        finally:
-            SH.active -= 1
+    lock = S.lock
+    try:  # one action at a time per client; a caller never queues for ever behind one that hung
+        await asyncio.wait_for(lock.acquire(), LOCK_WAIT)
+    except TimeoutError:
+        raise BrowserError(f"your previous browser action is still running after {LOCK_WAIT}s; wait, or start again "
+                           "with browser(action='close')") from None
+    SH.active += 1
+    try:
+        return await asyncio.wait_for(_run_locked(tool, body, info), ACTION_TIMEOUT)
+    except TimeoutError:
+        audit(tool, "error", error=f"stopped after {ACTION_TIMEOUT}s", **info)
+        raise BrowserError(f"the browser action took over {ACTION_TIMEOUT}s and was stopped; the tab may be stuck: "
+                           "browser(action='reload'), or close it and open the page again") from None
+    finally:
+        SH.active -= 1
+        lock.release()
 
 
 async def _run_locked(tool: str, body, info: dict):
