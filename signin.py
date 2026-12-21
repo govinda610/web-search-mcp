@@ -4,7 +4,9 @@ tab of that profile's Chrome only, as screenshots, with input sent over DevTools
 profile (profiles.current(), set from the request's token); nothing here can reach another profile's Chrome."""
 import asyncio
 import base64
+import ipaddress
 import json
+from urllib.parse import urlparse
 
 import httpx
 import websockets
@@ -71,6 +73,33 @@ async def frame() -> tuple[bytes, dict]:
                                             "width": width, "height": height, "tab": page["id"], "tabs": tabs}
 
 
+def _private_host(url: str) -> bool:
+    """localhost, 127.x, 10.x, 192.168.x, link-local...: this server's own services (another person's Chrome
+    DevTools among them). A name that is not an address counts as public."""
+    host = (urlparse(url).hostname or "").strip("[]").lower()
+    if host in ("localhost", "") or host.endswith((".localhost", ".local", ".internal")):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified
+
+
+def _allowed_local(url: str) -> bool:
+    """The one local address a person may open: the port their own Google sign-in (gwscli) is waiting on."""
+    import personal_google
+
+    port = personal_google.login_port()
+    parsed = urlparse(url)
+    return bool(port) and parsed.hostname in ("127.0.0.1", "localhost") and parsed.port == port
+
+
+async def show(url: str) -> None:
+    """Open url in a new tab of the calling profile's Chrome and make it the one the sign-in page shows."""
+    await _target(url)
+
+
 def _key_events(key: str) -> list[tuple[str, dict]]:
     code = KEYS[key]
     base = {"key": key, "code": key, "windowsVirtualKeyCode": code, "nativeVirtualKeyCode": code}
@@ -85,7 +114,9 @@ async def act(body: dict) -> dict:
     if kind == "open":
         url = str(body.get("url", "")).strip()
         if not url.startswith(("https://", "http://")):
-            url = "https://" + url
+            url = ("http://" if url.startswith(("127.0.0.1", "localhost")) else "https://") + url
+        if _private_host(url) and not _allowed_local(url):
+            raise ValueError("addresses on this server itself can't be opened here")
         await _target(url)
         return {"ok": True}
     if kind == "tab":

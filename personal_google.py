@@ -8,10 +8,12 @@ gwscli owns the OAuth tokens and the consent; we only run it as a subprocess. Ru
   asks the user, and only "Allow" feeds ALLOW_ONCE to gwscli;
 - command names/flags are discovered by gwscli at run time and may change: a failure says so plainly."""
 import asyncio
+import contextlib
 import json
 import os
 import re
 import shutil
+import time
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -203,3 +205,97 @@ async def status() -> tuple[str, str]:
         return "needs_login", "gwscli has no granted scopes; run the login steps"
     todo = [s for s in ALLOWED if s not in ready]
     return "ready", f"read access: {', '.join(ready)}" + (f"; not yet authorised: {', '.join(todo)}" if todo else "")
+
+
+# ---------------------------------------------------------------- connecting from a browser (any profile, any server)
+# gwscli's login listens on 127.0.0.1:<random port> of THIS machine for Google's redirect. The person approves in
+# their own agent Chrome, which runs here too, through the sign-in page (signin.py): no terminal, no SSH.
+
+LOGIN_WAIT = 15 * 60  # seconds a started login waits for the person to approve
+_logins: dict[str, dict] = {}  # profile -> {"proc", "url", "port", "started"}
+
+
+def _config_dir() -> Path:
+    env = gws_env()
+    return Path(env.get("XDG_CONFIG_HOME") or Path(env["HOME"]) / ".config") / "gwscli"
+
+
+def _client_file() -> Path | None:
+    """A Desktop-app OAuth client the person sent with `ws files put client_secret.json`, if any."""
+    import profiles
+
+    folder = profiles.state_dir() / "files"
+    for path in sorted(folder.glob("*.json")) if folder.exists() else []:
+        try:
+            if "installed" in json.loads(path.read_text()):
+                return path
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def login_port() -> int | None:
+    """The port the calling profile's running gwscli login listens on (the sign-in page may open it)."""
+    import profiles
+
+    run = _logins.get(profiles.current())
+    return run["port"] if run and run["proc"].returncode is None else None
+
+
+async def connect(public_url: str = "") -> dict:
+    """Start Gmail/Calendar/Drive read access for the calling profile; never finishes it (the person approves).
+    Returns {status, url, instructions}."""
+    import profiles
+
+    exe = binary() or shutil.which("gwscli")
+    if not exe:
+        return {"status": "needs_setup", "url": None, "instructions": f"gwscli is not installed on this server. {INSTALL}"}
+    signin = f"{public_url.rstrip('/')}/signin" if public_url else "the sign-in page (/signin)"
+    new_client = _client_file()
+    if new_client:  # register it (auth setup asks Y/N on stdin), then keep it out of the uploadable files
+        proc = await asyncio.create_subprocess_exec(exe, "auth", "setup", f"--oauth_client_file={new_client}",
+                                                    stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                                                    stderr=asyncio.subprocess.STDOUT, env=gws_env())
+        out, _ = await asyncio.wait_for(proc.communicate(b"y\n"), 60)
+        if proc.returncode != 0:
+            return {"status": "broken", "url": None, "instructions": f"that client file was refused: {_clean(out.decode(errors='replace'))}"}
+        new_client.unlink(missing_ok=True)
+    if not (_config_dir() / "client_credentials.json").exists():
+        return {"status": "needs_setup", "url": SETUP_URL, "instructions": (
+            "One-time: make a Google OAuth client (free). 1) Open the link signed in to your own Google account; "
+            "accept the defaults (Desktop app, 'Use this client for an AI-powered agent' ticked) and create it. "
+            "2) If it says the app is 'External' or in testing, add your own Gmail address under Audience > Test users. "
+            "3) Download the client JSON. 4) Send it to the server: ws files put ~/Downloads/client_secret_....json "
+            "5) Run this connect step again.")}
+    name = profiles.current()
+    run = _logins.get(name)
+    if not run or run["proc"].returncode is not None or time.time() - run["started"] > LOGIN_WAIT:
+        proc = await asyncio.create_subprocess_exec(
+            "timeout", str(LOGIN_WAIT), exe, "auth", "login", *ALLOWED, "--bundle=readonly",
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            env=gws_env())
+        url, port, seen = "", 0, ""
+        end = time.monotonic() + 120  # gwscli takes ~20 s to print its link on a slow network
+        while time.monotonic() < end and not url:
+            line = await asyncio.wait_for(proc.stdout.readline(), max(1, end - time.monotonic()))
+            if not line:
+                break
+            text = line.decode(errors="replace").strip()
+            seen += text + " "
+            if text.startswith("https://accounts.google.com/"):
+                url = text
+                port = int((re.search(r"127\.0\.0\.1%3A(\d+)", text) or re.search(r"localhost:(\d+)", text) or [0, 0])[1])
+        if not url:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            return {"status": "broken", "url": None, "instructions": f"gwscli gave no sign-in link: {_clean(seen)}"}
+        run = _logins[name] = {"proc": proc, "url": url, "port": port, "started": time.time()}
+    import signin as signin_page
+
+    await signin_page.show(run["url"])  # the consent page, in the person's own agent Chrome
+    return {"status": "waiting_for_user", "url": signin, "instructions": (
+        f"Open {signin} in your own browser: Google's page is there. Sign in with your Google account, allow read-only "
+        "Gmail, Calendar and Drive (tick every box), and wait for 'authentication successful'. If Google says this "
+        "browser is not secure: open the link below on your laptop instead, approve, then copy the address of the page "
+        "that fails to load (it starts http://127.0.0.1) into the sign-in page's address box and press Open. "
+        f"Then check: ws setup '{{\"action\":\"test\",\"source\":\"google_account\"}}'\nLink: {run['url']}")}
