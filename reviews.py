@@ -17,6 +17,8 @@ import quota
 from net import http
 
 _UA = "web-search-mcp/1.0 (+https://github.com/govinda610/web-search-mcp)"
+# AmbitionBox's wall rejects the repo UA outright (403) but passes a stock Chrome UA.
+_BROWSER_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
 _chrome_lock = asyncio.Lock()
 # The agent Chrome is shared: a tab can be taken over by another caller, a navigation can be aborted,
 # and a busy browser can refuse the CDP handshake. All three are worth one more try.
@@ -66,6 +68,57 @@ def _matches(query: str, title: str) -> bool:
     return not named or (bool(hits) and len(hits) * 2 >= len(named))
 
 
+def _rating_str(value) -> str:
+    """A rating as a plain number string ('3.5'), '' when it is not a number."""
+    try:
+        return f"{float(str(value).strip()):g}"
+    except (TypeError, ValueError):
+        return ""
+
+
+def _plain_int(value) -> int:
+    """A count as a plain integer: '1,494 reviews' -> 1494, '1700+' -> 1700, anything else -> 0."""
+    digits = re.sub(r"[^\d]", "", str(value or "").split("(")[-1])
+    return int(digits) if digits else 0
+
+
+def _about(parts: list) -> str:
+    """'Internet · Bangalore · 5,532 employees · nobroker.in', unknown facts dropped."""
+    return " · ".join(_clean(str(x), 60) for x in parts if x)
+
+
+def _subratings(pairs: list) -> str:
+    """'work-life 2.8 · culture 2.8', in the source's own order, unknown ratings dropped."""
+    parts = []
+    for label, value in pairs:
+        rating = _rating_str(value)
+        if rating:
+            parts.append(f"{label} {rating}")
+    return " · ".join(parts[:12])
+
+
+def _breakdown(items: list, cap: int = 12) -> str:
+    """'Bengaluru 2.9 (1706) · Mumbai 3 (177)' from (name, rating, count) tuples, largest counts first,
+    any item without both a rating and a count dropped."""
+    rows = []
+    for name, rating, count in items:
+        value, n = _rating_str(rating), _plain_int(count)
+        if value and n and name:
+            rows.append((n, f"{_clean(name, 60)} {value} ({n})"))
+    return " · ".join(text for _, text in sorted(rows, key=lambda x: -x[0])[:cap])
+
+
+def _next_flight(page: str) -> str:
+    """A Next.js App Router page's flight payload (its embedded React Server Component JSON)."""
+    out = []
+    for chunk in re.findall(r'self\.__next_f\.push\(\[1,\s*"((?:[^"\\]|\\.)*)"\]\)', page):
+        try:
+            out.append(json.loads(f'"{chunk}"'))
+        except (ValueError, json.JSONDecodeError):
+            pass
+    return "".join(out)
+
+
 def _review(text: str, stars=None, label: str = "", scale: int = 5) -> dict:
     if not label:
         label = _sentiment(stars, scale)
@@ -75,11 +128,12 @@ def _review(text: str, stars=None, label: str = "", scale: int = 5) -> dict:
     return review
 
 
-def _result(source: str, title: str, url: str, rating="", count="", info="", reviews=None) -> dict:
+def _result(source: str, title: str, url: str, rating="", count="", info="", reviews=None, *, extras=None) -> dict:
     reviews = (reviews or [])[:4]
     rating = re.sub(r"^(\d+\.\d{3,})", lambda m: f"{float(m.group(1)):.2f}", str(rating or ""))  # API floats
     result = {"source": source, "title": _clean(title, 180), "url": url, "rating": rating,
-              "count": str(count or ""), "info": _clean(info, 500), "reviews": reviews}
+              "count": str(count or ""), "info": _clean(info, 500), "reviews": reviews,
+              "extras": [(label, text) for label, text in (extras or []) if text]}
     if suspicion := genuine.review_set_flag(reviews):
         result["suspicion"] = suspicion
     return result
@@ -654,18 +708,32 @@ async def google_play(query: str, limit: int) -> list[dict]:
                     _n(agg.get("ratingCount"), "ratings"), node.get("description", ""), reviews)]
 
 
-_GLASSDOOR_JS = """() => JSON.stringify([...document.querySelectorAll('[data-test=review-detail]')].map(c => ({
-  title: c.querySelector('h2, h3')?.innerText || '', who: c.querySelector('[data-test=review-identity-row]')?.innerText || '',
-  rating: c.querySelector('[data-test=review-rating-label]')?.innerText || '',
-  pros: c.querySelector('[data-test=review-text-PROS]')?.innerText || '',
-  cons: c.querySelector('[data-test=review-text-CONS]')?.innerText || ''})))"""
+_GLASSDOOR_JS = """() => JSON.stringify({
+  reviews: [...document.querySelectorAll('[data-test=review-detail]')].map(c => ({
+    title: c.querySelector('h2, h3')?.innerText || '', who: c.querySelector('[data-test=review-identity-row]')?.innerText || '',
+    rating: c.querySelector('[data-test=review-rating-label]')?.innerText || '',
+    pros: c.querySelector('[data-test=review-text-PROS]')?.innerText || '',
+    cons: c.querySelector('[data-test=review-text-CONS]')?.innerText || ''})),
+  categories: [...document.querySelectorAll('[data-test="summary-category-ratings"] a[href*="searchCategory"]')].map(a => {
+    const value = a.querySelector('p')?.textContent?.trim() || '';
+    return [a.textContent.replace(value, '').replace(/\\s+/g, ' ').trim(), value]; }),
+  trend: (() => { const t = document.querySelector('[data-test="review-rating-trend"]');
+    return t ? { subtitle: t.querySelector('[data-test="review-trend-subtitle"]')?.innerText || '',
+      dots: [...t.querySelectorAll('[data-test^="review-trend-dot"]')].map(d => d.getAttribute('aria-label') || '') } : null; })()})"""
 
 
 def glassdoor_employer(query: str, page: str) -> tuple | None:
-    """(name, employer id) of the first company on a Glassdoor search page whose name matches query."""
-    employers = re.findall(r"/Overview/Working-at-([^\"/]+)-EI_IE(\d+)\.", page)
-    employers = [(slug.replace("-", " "), eid) for slug, eid in employers if _matches(query, slug.replace("-", " "))]
-    return employers[0] if employers else None
+    """(name, employer id) of the company on a Glassdoor search page closest to query (an exact name
+    wins over fuzzy hits like 'X Colombia' when both pass the name check)."""
+    best = None
+    for slug, eid in re.findall(r"/Overview/Working-at-([^\"/]+)-EI_IE(\d+)\.", page):
+        name = slug.replace("-", " ")
+        if not _matches(query, name):
+            continue
+        score = (name.lower() == query.lower(), fuzz.ratio(query.lower(), name.lower()))
+        if best is None or score > best[0]:
+            best = (score, name, eid)
+    return (best[1], best[2]) if best else None
 
 
 async def glassdoor_search(query: str) -> str:
@@ -686,6 +754,13 @@ async def glassdoor_search(query: str) -> str:
     return page
 
 
+def _glassdoor_rating(html: str) -> tuple:
+    """(rating, count) regex matches from the page's EmployerAggregateRating schema."""
+    rating = re.search(r'"ratingValue"\s*:\s*"?([\d.]+)', html)
+    count = re.search(r'"ratingCount"\s*:\s*"?(\d+)', html)
+    return rating, count
+
+
 async def glassdoor(query: str, limit: int) -> list[dict]:
     page = await glassdoor_search(query)
     found = glassdoor_employer(query, page)
@@ -701,36 +776,396 @@ async def glassdoor(query: str, limit: int) -> list[dict]:
         body = await tab.evaluate("document.body.innerText")
     if "Humans only" in body[:300]:
         raise ValueError("Glassdoor bot check did not clear; try again later")
-    rating = re.search(r'"ratingValue"\s*:\s*"?([\d.]+)', html)
-    count = re.search(r'"ratingCount"\s*:\s*"?(\d+)', html)
+    rating, count = _glassdoor_rating(html)
     reviews = []
-    for x in data[:limit]:
+    for x in (data.get("reviews") or [])[:limit]:
         pros, cons = (re.sub(r"^(Pros|Cons)\s*", "", x[k]).strip() for k in ("pros", "cons"))
         stars = re.search(r"[\d.]+", x["rating"])
         reviews.append(_review(f"{x['title']} — Pros: {_cut(pros, 150)} Cons: {_cut(cons, 150)}", stars.group(0)
                                if stars else None))
     return [_result("glassdoor", name, url, f"{rating.group(1)}/5" if rating else "",
-                    _n(count.group(1), "ratings") if count else "", "via agent Chrome", reviews)]
+                    _n(count.group(1), "ratings") if count else "", "via agent Chrome", reviews,
+                    extras=_glassdoor_extras(html, data))]
+
+
+_GLASSDOOR_CATEGORIES = (("Work/Life balance", "work-life"), ("Culture and values", "culture"),
+                         ("Compensation and benefits", "salary"), ("Career opportunities", "growth"),
+                         ("Senior management", "management"), ("Diversity and inclusion", "diversity"))
+
+
+def _glassdoor_extras(html: str, data: dict) -> list:
+    """The about/sub-ratings/by-location/by-role/recent lines of a Glassdoor reviews page. Job-title and
+    location breakdowns are read from the FAQ schema, which currently carries counts but no per-item
+    ratings, so those lines stay empty until Glassdoor adds ratings to them."""
+    extras = []
+    site = re.search(r'"sameAs"\s*:\s*"(http[^"]+)', html)
+    industry = re.search(r"above similar ([A-Za-z][\w /&'-]{1,50}?) companies", html)
+    about = _about([industry.group(1).strip() if industry else "",
+                    re.sub(r"^https?://(www\.)?", "", site.group(1)).split("/")[0] if site else ""])
+    if about:
+        extras.append(("about", about))
+    categories = dict(data.get("categories") or [])
+    subs = _subratings([(label, categories.get(source)) for source, label in _GLASSDOOR_CATEGORIES])
+    if subs:
+        extras.append(("sub-ratings", subs))
+    faq = next((s for s in _json_scripts(html, ld=True)
+                if isinstance(s, dict) and s.get("@type") == "FAQPage"), {})
+    jobs, locations = [], []
+    for qa in faq.get("mainEntity") or []:
+        if not isinstance(qa, dict):
+            continue
+        question, answer = qa.get("name", ""), str((qa.get("acceptedAnswer") or {}).get("text", ""))
+        found = re.findall(r"([A-Za-z][\w /&'.,()-]{1,60}?)\s*\(\s*([\d,]+)\s*\)", answer)
+        if "top reviewed jobs" in question:
+            jobs = found
+        elif "top reviewed" in question and "location" in question:
+            locations = found
+    lines = [("by location", _breakdown([(name_, "", count) for name_, count in locations])),
+             ("by role", _breakdown([(name_, "", count) for name_, count in jobs])),
+             ("recent", _glassdoor_recent(data.get("trend") or {}))]
+    return extras + [(label, text) for label, text in lines if text]
+
+
+def _glassdoor_recent(trend: dict) -> str:
+    """'4.0 (6 months, 1494)': the average of the ratings-trend dots over their window."""
+    values = [float(m.group(1)) for d in trend.get("dots") or [] if (m := re.search(r"([\d.]+)\s*out of 5", d))]
+    count = _plain_int(trend.get("subtitle", ""))
+    if values and count:
+        return f"{sum(values) / len(values):.1f} ({len(values)} months, {count})"
+    return ""
+
+
+_AB_SUBRATINGS = (("work-life", "workLifeRating"), ("culture", "companyCultureRating"),
+                  ("job security", "jobSecurityRating"), ("salary", "compensationBenefitsRating"),
+                  ("growth", "careerGrowthRating"), ("satisfaction", "workSatisfactionRating"),
+                  ("learning", "skillDevelopmentRating"))
+
+
+async def _ab_page(url: str) -> str:
+    """An AmbitionBox page's HTML: plain HTTP with a Chrome UA (its wall rejects our repo UA). Returns
+    '' when the page does not exist; the agent Chrome reads it when the wall blocks us anyway."""
+    try:
+        r = await http(url, timeout=25, headers={"User-Agent": _BROWSER_UA})
+    except Exception as e:  # noqa: BLE001 - a 404 is a real answer; a block or drop is not
+        if "HTTP 404" in str(e):
+            return ""
+        _, page, _ = await _render(url)
+        return page
+    page = r.text or ""
+    if any(x in page for x in ("awsWafCookieDomainList", "challenge-container", "Robot Check",
+                               "Enter the characters you see below")):
+        _, rendered, _ = await _render(url)
+        return rendered
+    return page
+
+
+def _ab_props(page: str) -> dict:
+    """pageProps of an AmbitionBox page's __NEXT_DATA__; {} for a 404 or a page without the JSON."""
+    data = _json_scripts(page, "__NEXT_DATA__")
+    if not data:
+        return {}
+    props = data[0].get("props", {}).get("pageProps", {})
+    return props if props.get("companyHeaderData") else {}
+
+
+def _ab_slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+
+
+async def _employer_name(query: str) -> str:
+    """The canonical company name from AmbitionBox's suggest API (Naukri's taxonomy service), which
+    knows how employers abbreviate their names ('NoBroker.com' -> 'NoBroker'). '' when it finds nothing.
+    Other employer sources reuse it to resolve their slugs."""
+    try:
+        r = await http("https://taxonomy-suggest.naukri.com/suggest/abcommonsuggest?astext="
+                       + quote(query) + "&appId=112&category=ab_company&limit=10",
+                       timeout=12, headers={"Accept": "application/json", "User-Agent": _BROWSER_UA})
+        for hit in (r.json().get("resultList", {}).get("merged") or []):
+            name = _first(hit.get("name"), "")
+            if name and _matches(query, name):
+                return name
+    except Exception:  # noqa: BLE001 - suggest is optional: the slug guessed from the query still works
+        return ""
+    return ""
+
+
+def _ab_about(props: dict) -> list:
+    """industry · HQ city · size · website, from the overview page when it was fetched, else the
+    reviews page's header tags."""
+    info = props.get("companyMetaInformation") or {}
+    if info:
+        hq = ((info.get("hq") or {}).get("cityState") or "").split(",")[0].strip()
+        size = info.get("indianEmployeeCount") or info.get("indianEmployeeCountRange") or ""
+        size = f"{int(size):,} employees" if str(size).isdigit() else f"{size} employees" if size else ""
+        return [info.get("primaryIndustryName"), hq, size,
+                (info.get("website") or "").replace("https://", "").replace("http://", "").rstrip("/")
+                or info.get("websiteName")]
+    industry = city = size = ""
+    for tag in (props.get("companyHeaderData") or {}).get("infoTags") or []:
+        name = tag.get("name", "")
+        if tag.get("type") == "headquarters":
+            city = name.split("-", 1)[-1].split(",")[0].strip()  # 'HQ - Bangalore,Karnataka, India'
+        elif tag.get("type") == "indianEmployeeCount":
+            size = name.split("(")[0].strip()  # '5k-10k Employees (India)'
+        elif name and not tag.get("type"):
+            industry = name  # the bare industry tag, e.g. 'Internet'
+    return [industry, city, size]
+
+
+def _ambitionbox_result(query: str, page: str, overview: str, limit: int, url: str) -> dict | None:
+    """The ambitionbox result from the fetched reviews and overview pages; None when the reviews page
+    is a 404 or otherwise unknown."""
+    props = _ab_props(page)
+    if not props:
+        return None
+    name = _first((props.get("companyHeaderData") or {}).get("companyName"), query) or query
+    title = re.search(r"<title[^>]*>(.*?)</title>", page, re.DOTALL)
+    clean_title = _clean(title.group(1)) if title else ""
+    rating = re.search(r"Rated ([\d.]+)/5", clean_title)
+    count = re.search(r"Reviews by ([^|]+) Employees", clean_title)
+    description = re.search(r'<meta name="description" content="([^"]*)', page)
+    likes = re.findall(r'data-testid="ReviewCard_\d+_Likes"[^>]*>Likes</h3><p[^>]*>(.*?)</p>', page, re.DOTALL)
+    dislikes = re.findall(r'data-testid="ReviewCard_\d+_Dislikes"[^>]*>Dislikes</h3><p[^>]*>(.*?)</p>', page, re.DOTALL)
+    if not likes and not dislikes:  # the review cards as JSON, when the SSR markup changed again
+        rows = props.get("reviewsData") or props.get("latestReviewsData") or []
+        likes = [r.get("likesText") or "" for r in rows]
+        dislikes = [r.get("disLikesText") or "" for r in rows]
+    each = max(1, min(limit, 4) // 2)
+    reviews = [_review(x, label="positive") for x in likes[:each] if _clean(x)]
+    reviews += [_review(x, label="negative") for x in dislikes[:each] if _clean(x)]
+    overview_props = _ab_props(overview)
+    ratings = props.get("ratingsData") or {}
+    extras = [("about", _about(_ab_about(overview_props or props))),
+              ("sub-ratings", _subratings([(label, ratings.get(key)) for label, key in _AB_SUBRATINGS])),
+              ("by location", _breakdown([(o.get("name"), o.get("avgCompanyRating"), o.get("reviewsCount"))
+                                          for o in overview_props.get("officeLocations") or []])),
+              ("by role", _breakdown([(p.get("name"), p.get("rating"), p.get("count"))
+                                      for p in props.get("topJobProfiles") or []]))]
+    return _result("ambitionbox", name, url, rating.group(1) + "/5" if rating else "",
+                   _n(count.group(1), "employee reviews").replace(" employee", ("+" if "+" in count.group(1) else "") + " employee") if count else "",
+                   htmllib.unescape(description.group(1)) if description else "",
+                   reviews, extras=extras)
 
 
 async def ambitionbox(query: str, limit: int) -> list[dict]:
+    canonical = await _employer_name(query)
+    page, overview, slug = "", "", ""
+    for candidate in dict.fromkeys([canonical, query]):  # canonical name first, then the raw query
+        slug = _ab_slug(candidate or "")
+        if not slug:
+            continue
+        page = await _ab_page(f"https://www.ambitionbox.com/reviews/{slug}-reviews")
+        if _ab_props(page):
+            overview = await _ab_page(f"https://www.ambitionbox.com/overview/{slug}-overview")
+            break
+    result = _ambitionbox_result(query, page, overview, limit,
+                                 f"https://www.ambitionbox.com/reviews/{slug}-reviews")
+    return [result] if result else []
+
+
+_INDEED_SUBRATINGS = (("work-life", "workLifeBalance"), ("culture", "culture"),
+                      ("job security", "jobSecurityAdvancement"), ("salary", "compensationBenefits"),
+                      ("management", "management"))
+
+
+def _indeed_result(query: str, data: dict, limit: int, url: str) -> dict | None:
+    """The indeed result from a fetched comp-initialData payload; None when the employer is not the
+    one asked for (a misspelled slug redirects to another employer)."""
+    header = ((data.get("companyPageHeader") or {}).get("companyHeader")) or {}
+    name = header.get("name") or ""
+    if not name or not _matches(query, name):
+        return None
+    stats = (data.get("sidebarWidgets") or {}).get("companyPageStats") or {}
+    overall = stats.get("overallCompanyRating") or {}
+    rating = overall.get("rating") or header.get("rating")
+    count = overall.get("totalReviewCount") or header.get("reviewCount")
+    cats = stats.get("reviewCategories") or {}
+    reviews = []
+    for x in (data.get("reviewsList") or {}).get("items") or []:
+        if len(reviews) >= limit:
+            break
+        pros, cons = x.get("pros"), x.get("cons")
+        pros = pros.get("text") if isinstance(pros, dict) else pros
+        cons = cons.get("text") if isinstance(cons, dict) else cons
+        title = (x.get("title") or {}).get("text", "")
+        reviews.append(_review(f"{title} — Pros: {_cut(pros or '', 150)} Cons: {_cut(cons or '', 150)}",
+                               x.get("overallRating")))
+    subs = _subratings([(label, cats.get(key)) for label, key in _INDEED_SUBRATINGS])
+    return _result("indeed", name, url, f"{rating}/5" if rating else "", _n(count, "reviews") if count else "",
+                   "", reviews, extras=[("sub-ratings", subs)] if subs else [])
+
+
+async def indeed(query: str, limit: int) -> list[dict]:
+    """Indeed company reviews: its comp-initialData JSON carries the overall rating, the five category
+    ratings and the reviews, all signed out. The per-location filter is floc=<city> (no per-location
+    ratings are exposed, so no 'by location' line)."""
+    for candidate in dict.fromkeys([query, await _employer_name(query)]):
+        slug = re.sub(r"[^a-z0-9]+", "-", (candidate or "").lower()).strip("-")
+        if not slug:
+            continue
+        for host in ("in.indeed.com", "www.indeed.com"):
+            try:
+                r = await http(f"https://{host}/cmp/{quote(slug)}/reviews", timeout=25)
+                found = (_json_scripts(r.text or "", "comp-initialData") or [{}])[0]
+            except Exception:  # noqa: BLE001 - try the other domain, then fail soft
+                found = {}
+            if found:
+                result = _indeed_result(query, found, limit, str(r.url))
+                if result:
+                    return [result]
+    return []
+
+
+_COMPARABLY_CATEGORIES = (("culture_values", "culture"), ("leadership", "management"),
+                          ("compensation", "salary"), ("team", "team"), ("environment", "environment"),
+                          ("career_growth", "growth"))
+
+
+def _comparably_result(query: str, page: str, url: str) -> dict | None:
+    """The comparably result from a fetched company page; None when it is a different employer or holds
+    no ratings (profiles the site has emptied return 'averageRating': 0)."""
+    payload = _next_flight(page)
+    name = re.search(r'"companyName":"([^"]+)', payload)
+    rating = re.search(r'"averageRating":([\d.]+)', payload)
+    count = re.search(r'"totalReviewCount":(\d+)', payload)
+    if not name or not _matches(query, name.group(1)):
+        return None  # the slug resolved to a different employer
+    if not rating or float(rating.group(1)) <= 0:
+        return None  # a claimed-but-empty profile (e.g. NoBroker)
+    cats = {key: value for key, value, _ in re.findall(
+        r'"categoryKey":"([^"]+)","categoryName":"[^"]*","averageRating":([\d.]+)(?:,"reviewCount":(\d+))?', payload)}
+    org = _schema(page, "Organization")
+    site = re.sub(r"^https?://(www\.)?", "", org.get("url")).rstrip("/") if isinstance(org.get("url"), str) else ""
+    extras = [("about", _about([site.replace("https://", "").replace("http://", "").rstrip("/")])),
+              ("sub-ratings", _subratings([(label, cats.get(key)) for key, label in _COMPARABLY_CATEGORIES]))]
+    return _result("comparably", name.group(1), url, f"{rating.group(1)}/5",
+                   _n(count.group(1) if count else "", "reviews"), "", [], extras=[x for x in extras if x[1]])
+
+
+async def comparably(query: str, limit: int) -> list[dict]:
+    for candidate in dict.fromkeys([query, await _employer_name(query)]):
+        slug = re.sub(r"[^a-z0-9]+", "-", (candidate or "").lower()).strip("-")
+        if not slug:
+            continue
+        r = None
+        try:
+            r = await http(f"https://www.comparably.com/companies/{quote(slug)}", timeout=25)
+        except Exception:  # noqa: BLE001 - unknown slug: fail soft
+            r = None
+        if r is None:
+            continue
+        result = _comparably_result(query, r.text or "", str(r.url))
+        if result:
+            return [result]
+    return []
+
+
+def _kununu_result(query: str, page: str, url: str, limit: int) -> dict | None:
+    """The kununu result from a fetched company page; None when the employer is not the one asked for or
+    the score is missing."""
+    title = (re.search(r'property="og:title" content="([^"]+)', page)
+             or re.search(r'content="([^"]+)"\s+property="og:title', page)
+             or re.search(r"<title[^>]*>(.*?)</title>", page, re.DOTALL))
+    name = _clean(title.group(1)) if title else ""
+    if not name or not _matches(query, name):
+        return None
+    # the score sits in its own span right before the 'kununu Score' label; the round German thousands
+    # format ('3.787 Bewertungen') is a count, not a decimal
+    score = (re.search(r'>([\d.,]+)</span>(?:</?[^>]+>)*<span[^>]*>\s*kununu Score', page)
+             or re.search(r'"(?:kununuScore|score)"\s*:\s*"?([\d.,]+)', page))
+    count = re.search(r'"reviewCount"\s*:\s*"?(\d+)', page) or re.search(r'([\d.,]+)\s*Bewertungen', page)
+    value = _rating_str(str(score.group(1)).replace(",", ".")) if score else ""
+    n = _plain_int(str(count.group(1)).replace(",", "")) if count else 0
+    if not value or not n:
+        return None
+    node = _schema(page, "Organization") or _schema(page, "Product")
+    return _result("kununu", name, url, f"{value}/5", f"{n:,} reviews",
+                   (node.get("description") or "") if node else "", _schema_reviews(node, limit))
+
+
+async def kununu(query: str, limit: int) -> list[dict]:
+    """kununu.com (DACH employer reviews). Its wall refuses plain HTTP clients (405 today) and its slugs
+    are not derivable from the company name ('amazonde' for Amazon), so this finds a page only when both
+    resolve; it stays plain HTTP and fails soft rather than spending Chrome renders on guesses."""
     slug = re.sub(r"[^a-z0-9]+", "-", query.lower()).strip("-")
-    url = f"https://www.ambitionbox.com/reviews/{slug}-reviews"
-    _, page, _ = await _page(url)
-    title = re.search(r"<title>(.*?)</title>", page, re.DOTALL)
-    description = re.search(r'<meta name="description" content="([^"]*)', page)
-    rating = re.search(r"Rated ([\d.]+)/5", _clean(title.group(1)) if title else "")
-    count = re.search(r"Reviews by ([^|]+) Employees", _clean(title.group(1)) if title else "")
-    likes = re.findall(r'data-testid="ReviewCard_\d+_Likes"[^>]*>Likes</h3><p[^>]*>(.*?)</p>', page, re.DOTALL)
-    dislikes = re.findall(r'data-testid="ReviewCard_\d+_Dislikes"[^>]*>Dislikes</h3><p[^>]*>(.*?)</p>', page, re.DOTALL)
-    each = max(1, min(limit, 4) // 2)
-    reviews = [_review(x, label="positive") for x in likes[:each]]
-    reviews += [_review(x, label="negative") for x in dislikes[:each]]
-    if not title or "Page Not Found" in title.group(1):
-        return []
-    return [_result("ambitionbox", query, url, rating.group(1) + "/5" if rating else "",
-                    _n(count.group(1), "employee reviews").replace(" employee", ("+" if "+" in count.group(1) else "") + " employee") if count else "", htmllib.unescape(description.group(1)) if description else "",
-                    reviews)]
+    for cc in ("de", "at", "ch", "us"):
+        r = None
+        try:
+            r = await http(f"https://www.kununu.com/{cc}/{quote(slug)}", timeout=15)
+        except Exception:  # noqa: BLE001 - blocked or unknown slug: try the next country
+            r = None
+        if r is None:
+            continue
+        result = _kununu_result(query, r.text or "", str(r.url), limit)
+        if result:
+            return [result]
+    return []
+
+
+def _jobbuzz_result(query: str, page: str, url: str, limit: int) -> dict | None:
+    """The jobbuzz result from a fetched page, via its schema.org aggregate; None when there is none."""
+    node = _schema(page, "Organization") or _schema(page, "Product")
+    agg = node.get("aggregateRating") or {}
+    title = re.search(r"<title[^>]*>(.*?)</title>", page, re.DOTALL)
+    name = node.get("name") or (_clean(title.group(1)) if title else "")
+    if not name or not _matches(query, name) or not agg.get("ratingValue"):
+        return None
+    return _result("jobbuzz", name, url, f"{agg['ratingValue']}/5",
+                   _n(agg.get("reviewCount") or agg.get("ratingCount"), "reviews"),
+                   node.get("description", ""), _schema_reviews(node, limit))
+
+
+async def jobbuzz(query: str, limit: int) -> list[dict]:
+    """JobBuzz by TimesJobs. Its review pages lived at jobbuzz.timesjobs.com/review/<slug>?compids=<id>,
+    but the review site is gone from the live domain today (the old static host no longer resolves), so
+    this fails soft; it parses the schema.org aggregate if the pages ever come back."""
+    slug = re.sub(r"[^a-z0-9]+", "-", query.lower()).strip("-")
+    for url in (f"https://jobbuzz.timesjobs.com/review/{quote(slug)}",
+                f"https://staticjb.timesjobs.com/company/{quote(slug)}"):
+        r = None
+        try:
+            r = await http(url, timeout=12, headers={"User-Agent": _BROWSER_UA})
+        except Exception:  # noqa: BLE001 - dead site: fail soft
+            r = None
+        if r is None:
+            continue
+        result = _jobbuzz_result(query, r.text or "", str(r.url), limit)
+        if result:
+            return [result]
+    return []
+
+
+def _blind_result(query: str, page: str, url: str) -> dict | None:
+    """The blind result from a fetched company page; None when it is not the employer asked for or the
+    rating is missing."""
+    name = re.search(r'companyName\\?"\s*:\s*\\?"([^"\\]+)', page)
+    star = re.search(r'starOverall\\?"\s*:\s*\\?"([\d.]+)', page)
+    count = re.search(r'reviewCount\\?"\s*:\s*(\d+)', page)
+    industry = re.search(r'industryName\\?"\s*:\s*\\?"([^"\\]+)', page)
+    if not name or not _matches(query, name.group(1)) or not star or not count:
+        return None
+    return _result("blind", name.group(1), url, f"{star.group(1)}/5", _n(count.group(1), "reviews"),
+                   "overall rating visible signed-out; review texts need a login", [],
+                   extras=[("about", _about([industry.group(1) if industry else ""]))])
+
+
+async def blind(query: str, limit: int) -> list[dict]:
+    """TeamBlind company pages: the overall star rating, review count and industry are visible signed
+    out (the reviews themselves need a login, so no excerpts)."""
+    for candidate in dict.fromkeys([query, await _employer_name(query)]):
+        if not candidate:
+            continue
+        r = None
+        try:
+            r = await http(f"https://www.teamblind.com/company/{quote(candidate.strip())}", timeout=20)
+        except Exception:  # noqa: BLE001 - unknown company or blocked: fail soft
+            r = None
+        if r is None:
+            continue
+        result = _blind_result(query, r.text or "", str(r.url))
+        if result:
+            return [result]
+    return []
 
 
 _FILM_SOURCES = (imdb_reviews, rotten_tomatoes, letterboxd)
@@ -742,13 +1177,14 @@ KINDS = {
     "book": (goodreads_reviews,),
     "game": (steam_reviews,),
     "app": (app_store, google_play),
-    "employer": (glassdoor, ambitionbox),
+    "employer": (glassdoor, ambitionbox, indeed, comparably, kununu, jobbuzz, blind),
 }
 
 
 def _format(result: dict) -> str:
     bits = [x for x in (result.get("rating"), result.get("count"), result.get("info")) if x]
     lines = [result["title"], "  " + " | ".join(bits) if bits else ""]
+    lines += [f"  {label}: {text}" for label, text in result.get("extras") or []]
     lines += [f"  - {x['label']}: {x['text']}" + (f" [suspicious: {x['flag']}]" if x.get("flag") else "")
               for x in result.get("reviews", [])]
     if result.get("suspicion"):
