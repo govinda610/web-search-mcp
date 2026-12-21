@@ -182,6 +182,13 @@ def profile_cmd(args) -> int:
                   + (f"  since {info['created']}" if info.get("created") else "  (token: MCP_AUTH_TOKEN)"))
         return 0
     if args.cmd == "profile-remove":
+        url = profiles.chrome_url(args.name) if args.name in profiles.registry() else None
+        if url:  # its Chrome: the idle stopper only looks after profiles that still exist
+            import chrome
+            try:
+                asyncio.run(chrome.stop(url))
+            except Exception:  # noqa: BLE001, S110 - not running
+                pass
         profiles.remove(args.name, delete_files=args.delete_files)
         print(f"removed {args.name}" + (" and its files" if args.delete_files else
                                         f"; its files stay in state/profiles/{args.name}/ (--delete-files removes them)"))
