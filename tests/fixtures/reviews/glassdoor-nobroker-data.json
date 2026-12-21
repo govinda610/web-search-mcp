@@ -1,0 +1,62 @@
+{
+ "reviews": [
+  {
+   "title": "Great learning opportunities but work-life balance needs improvement",
+   "who": "",
+   "rating": "5.0",
+   "pros": "NoBroker provides excellent learning opportunities, a fast-paced work environment and the freedom to take ownership of responsibilities. The organisation offers good exposure to different business functions, encourages employees to take on challenges and provides opportunities for professional growth. The people, team collaboration and overall learning experience make it a good place to work.",
+   "cons": "There is always room for improvement in terms of work-life balance, cross-functional coordination and making career progression more structured and transparent"
+  },
+  {
+   "title": "hi",
+   "who": "",
+   "rating": "5.0",
+   "pros": "Core Hub Advantage: Being at the Bangalore headquarters offers exposure to core leadership, central operations, and key product teams. Rapid Skill Development: Great learning curve for navigating competitive tier-1 market dynamics, proptech innovations, and high-volume sales. Strong Earning Potential: High-performing teams in major Bangalore zones have access to substantial sales incentives and bonus structures. Vibrant Tech & Startup Culture: Working in the startup hub of Koramangala/HSR Layout brings an energetic, highly driven peer group. Fast Career Progression: Clear visibility for high performers looking to move into team lead or cross-functional operational roles quickly.",
+   "cons": "Heavy Traffic & Field Travel: Site visits and client meetings across broad Bangalore clusters (Whitefield, Electronic City, Sarjapur) involve extensive commute time. Intense Target Pressure: Being in the highest-demand market means monthly targets and daily call/visit quotas are exceptionally aggressive. Challenging Work-Life Balance: Long hours and mandatory weekend availability during peak real estate hunting cycles can lead to early burnout. High Attrition Rate: Strict sales pressure and tight performance tracking result in high turnover, particularly across ground sales teams. Micromanagement in Operations: Heavy daily tracking of CRM metrics, call logs, and customer follow-ups can feel overwhelming."
+  },
+  {
+   "title": "Great career growth but high pressure and long hours",
+   "who": "",
+   "rating": "5.0",
+   "pros": "Rapid Career & Skill Growth: Offers fast-track learning opportunities and quick exposure to real estate dynamics and sales operations. Competitive Earning Potential: Strong incentive structures reward high performers and top-closing sales agents well. Innovative Product Model: Working with a pioneer in zero-brokerage proptech provides valuable tech-driven industry experience. Energetic Team Culture: Peer-level teams are young, driven, and supportive, fostering strong camaraderie on the ground. High Ownership: Employees get early responsibility and independence to manage leads and handle client relationships.",
+   "cons": "Long Working Hours: Workdays are often extended, with weekend shifts frequently required as real estate demand peaks. High Target Pressure: Heavy emphasis on monthly revenue metrics and quotas creates a high-stress environment. Work-Life Balance: Minimal separation between personal time and work duties due to constant client communication. High Employee Turnover: Steep pressure and intense targets lead to relatively high attrition across ground sales teams. Strict Performance Metrics: Daily micromanagement of calls, follow-ups, and site visits can feel overwhelming"
+  }
+ ],
+ "categories": [
+  [
+   "Culture and values",
+   "4.1"
+  ],
+  [
+   "Diversity and inclusion",
+   "4.1"
+  ],
+  [
+   "Career opportunities",
+   "4.1"
+  ],
+  [
+   "Senior management",
+   "4.0"
+  ],
+  [
+   "Compensation and benefits",
+   "4.0"
+  ],
+  [
+   "Work/Life balance",
+   "3.8"
+  ]
+ ],
+ "trend": {
+  "subtitle": "Ratings trend for the last 6 months (1,494 reviews)",
+  "dots": [
+   "Jul 2026: 3.8 out of 5 stars",
+   "Aug 2026: 3.9 out of 5 stars",
+   "Sept 2026: 3.8 out of 5 stars",
+   "Oct 2026: 3.9 out of 5 stars",
+   "Nov 2026: 4.1 out of 5 stars",
+   "Dec 2026: 4.2 out of 5 stars"
+  ]
+ }
+}

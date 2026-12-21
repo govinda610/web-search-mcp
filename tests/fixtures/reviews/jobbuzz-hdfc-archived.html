@@ -1,0 +1,145 @@
+<title data-ng-init="pageTitle='Career Decision Making Online | Career Guidance | JobBuzz'" data-ng-bind="pageTitle"></title><body data-ng-cloak="" data-ng-click="visibleOption(false); mobileSearchvisible(false)">
+	<!-- <noscript> <img src="https://sb.scorecardresearch.com/p?c1=2&c2=6036484&c3=&c4=&c5=&c6=&c15=&cj=1" /> </noscript> -->
+	
+	<div class="slidemenu">
+	<div>
+		
+
+
+
+
+
+
+
+
+
+
+	<div class="hidden-xs topheader universal-header"> 
+	    <div class="container-fluid">
+			<!--Top Navigation-->
+			<div class="row">
+				<nav class="navbar-collapse collapse topnavbar">
+					<ul class="nav navbar-nav">
+					  <li><a href="https://web.archive.org/web/20210420001525/http://www.timesjobs.com/" target="_blank">TimesJobs</a></li>
+					  <li><a href="https://web.archive.org/web/20210420001525/https://jobbuzz.timesjobs.com/" class="active">JobBuzz</a></li>
+					  <li><a href="https://web.archive.org/web/20210420001525/https://www.techgig.com/" target="_blank">Techgig</a></li>
+					  <li><a href="https://web.archive.org/web/20210420001525/http://content.timesjobs.com/" target="_blank">Career Insight</a></li>
+					</ul>
+					<ul class="nav navbar-nav pull-right">
+					  <li><a href="javascript:void(0)" class="employerconnect">For Employer</a></li>
+					</ul>
+				</nav>
+			</div>
+			<!--  Top Navigation  --> 
+	    </div>
+	  </div>
+	  <div class="header-wrap-cont">
+	  <header id="fixedNavigation" class="clearfix mposition">
+	  	<div class="clearfix z1" id="fixed">
+			<div class="xs-headerl" data-ng-class="{'innerheader':!isHomePage}" data-ng-hide="isBack">
+				  <button type="button" class="navbar-toggle mobilemnubtn" id="navbar-toggle">
+					<span>
+						<span class="sr-only">Toggle navigation</span>
+						<span class="icon-bar"></span>
+						<span class="icon-bar"></span>
+						<span class="icon-bar"></span>
+					</span>
+				  </button>
+			</div>
+			  <span class="logo home_logo"><a href="https://web.archive.org/web/20210420001525/https://jobbuzz.timesjobs.com/"><img src="https://web.archive.org/web/20210420001525im_/https://jbstatic.timesjobs.com/images/jb-logo.svg" alt="Make Smarter Career Decisions"/></a></span>
+			<a href="javascript:void(0);" data-ng-if="!isHomePage" class="visible-xs pull-right mobile-searchico {{search.innerSearchSec == '1' ? 'search-active' : ''}}" data-ng-click="search.innerSearchSec == '0' ? search.innerSearchSec = '1' : search.innerSearchSec = '0'" data-hideangulardropdown="resetInner()" data-ng-show="!isHomePage"><img src="https://web.archive.org/web/20210420001525im_/https://jbstatic.timesjobs.com/images/spacer.gif" class="cus-icon cus-homesearch"/></a>
+				
+			<div class="xs-headerl bckbtn" data-ng-hide="!isBack" data-ng-click="backToList(false)"> 
+				 <button type="button" class="navbar-toggle">
+					<img src="https://web.archive.org/web/20210420001525im_/https://jbstatic.timesjobs.com/images/spacer.gif" class="cus-icon-nw cus-icon-back"/>
+				  </button>
+			</div>
+			<nav class="main-mnu" id="navbar-collapse1">
+				<ul class="nav navbar-nav">
+					<li class="user-detail-login visible-xs">
+						<div data-ng-if="(isLoginInfo.loginId == null || isLoginInfo.loginId == '')">
+							<div class="media">
+								<img class="pull-left cus-icon-nw mob-profile" data-ng-src="https://web.archive.org/web/20210420001525/https://jbstatic.timesjobs.com/images/spacer.gif"/>
+								<div class="media-body">Welcome to JobBuzz</div>
+							</div>
+							<div class="row text-center">
+								<div class="col-xs-6"><a href="javascript:checkLogin();openmodal('loginCtrl');">sign in</a></div>
+								<div class="col-xs-6"><a href="javascript:checkLogin();openmodal('signUpctrl');">register</a></div>
+							</div>
+						</div>
+						<div data-ng-if="!(isLoginInfo.loginId == null || isLoginInfo.loginId == '')">
+							
+							<div class="media mnu-media">
+								<div class="pull-left"><img class="profile" data-ng-src="{{isLoginInfo.profilePic}}" alt="{{isLoginInfo.firstName}}" data-errsrc="circle" data-font="35" data-width="60"/></div>
+								<div class="media-body">
+									<div data-ng-bind="isLoginInfo.firstName"></div>
+									<span class="font12">Edit profile</span>
+								</div>
+							</div>
+							<a href="/web/20210420001525/https://jobbuzz.timesjobs.com/jobbuzz/profile-overview.html" class="centerimg"></a>
+						</div>
+					</li>
+					<li class="mnuicon home"><a href="https://web.archive.org/web/20210420001525/https://jobbuzz.timesjobs.com/">Home</a></li>
+					<li class="mnuicon"><a href="https://web.archive.org/web/20210420001525/https://jobbuzz.timesjobs.com/review">Company Reviews</a></li>
+					<li class="mnuicon"><a href="https://web.archive.org/web/20210420001525/https://jobbuzz.timesjobs.com/salary">Salaries</a></li>
+					<li class="mnuicon"><a href="https://web.archive.org/web/20210420001525/https://jobbuzz.timesjobs.com/interview">Interviews</a></li>
+					<li class="mnuicon"><a href="https://web.archive.org/web/20210420001525/https://jobbuzz.timesjobs.com/jobs/all">Jobs</a></li>
+					<li class="mnuicon"><a href="https://web.archive.org/web/20210420001525/https://jobbuzz.timesjobs.com/webinar">Webinars</a></li>
+					<li class="mnuicon"><a href="https://web.archive.org/web/20210420001525/https://jobbuzz.timesjobs.com/workplace2025" target="_blank">Workplace 2025</a></li>
+					
+					<li class="mnuicon divider-bar hidden-xs navbtn" data-ng-show="(isLoginInfo.loginId == null || isLoginInfo.loginId == '')" data-ng-if="(isLoginInfo.loginId == null || isLoginInfo.loginId == '')"><a href="javascript:checkLogin();openmodal('loginCtrl');">Sign in</a></li>
+					<li class="mnuicon hidden-xs navbtn" data-ng-show="(isLoginInfo.loginId == null || isLoginInfo.loginId == '')" data-ng-if="(isLoginInfo.loginId == null || isLoginInfo.loginId == '')"><a href="javascript:checkLogin();openmodal('signUpctrl')">Register</a></li>
+					<li class="mnuicon hidden-xs ng-hide divider-bar" data-ng-show="(isLoginInfo.loginId != null &amp;&amp; isLoginInfo.loginId != '') &amp;&amp; !isMobileSearch">
+						<a href="javascript:;" id="accsetting" data-toggle="dropdown" aria-haspopup="true" role="button" aria-expanded="false">
+							<!-- <span class="mnu" data-ng-if="isLoginInfo.profilePic != null && isLoginInfo.profilePic != ''"><img class="tblecell" data-ng-if="isLoginInfo.profilePic != null && isLoginInfo.profilePic != ''" data-ng-src="{{isLoginInfo.profilePic}}" style="width:32px;" /></span> -->
+							<strong data-ng-if="isLoginInfo.profilePic == null || isLoginInfo.profilePic == ''" data-firstletter="{{isLoginInfo.firstName}}" data-test="{{isLoginInfo.firstName}}" class="profilepic position" data-type="circle" data-font="14"></strong>
+							{{isLoginInfo.firstName}} <span class="caret"></span>
+						</a>
+					  <ul class="dropdown-menu" role="menu" aria-labelledby="accsetting">
+						<li><a href="javascript:void(0)">Hello, <strong data-ng-bind="isLoginInfo.firstName"></strong></a></li>
+						<li><a href="/web/20210420001525/https://jobbuzz.timesjobs.com/jobbuzz/profile-overview.html">Your Profile</a></li>
+						<li><a href="/web/20210420001525/https://jobbuzz.timesjobs.com/jobbuzz/notification/activity-overview.html">Your Activity</a></li>
+						<li class="divider" data-ng-if="isLoginInfo.showDashboard == true || isLoginInfo.showDashboard == 'true'"></li>
+						<li data-ng-if="isLoginInfo.showDashboard == true || isLoginInfo.showDashboard == 'true'"><a href="/web/20210420001525/https://jobbuzz.timesjobs.com/jobbuzz/referral/dashboard.html">Dashboard</a></li>
+						<li data-ng-if="isLoginInfo.showSRP == true || isLoginInfo.showSRP == 'true'"><a href="/web/20210420001525/https://jobbuzz.timesjobs.com/jobbuzz/referral/myreferrals.html">Refer Requests</a></li>
+						<li><a href="javascript:void(0)" data-ng-click="signOut()">Sign Out <i class="glyphicon glyphicon-log-out"></i></a></li>						
+					  </ul>
+						
+					</li>
+					<li class="visible-xs mobile-nav-contribution">
+						<ul>
+							<li><a href="https://web.archive.org/web/20210420001525/https://jobbuzz.timesjobs.com/jobbuzz/review.html"><img src="https://web.archive.org/web/20210420001525im_/https://jbstatic.timesjobs.com/images/spacer.gif" class="cus-icon-nw cus-icon-wr-review" alt="Write a review"/> WRITE A REVIEW</a></li>
+							<li><a href="https://web.archive.org/web/20210420001525/https://jobbuzz.timesjobs.com/jobbuzz/post-interview-page.html"><img src="https://web.archive.org/web/20210420001525im_/https://jbstatic.timesjobs.com/images/spacer.gif" class="cus-icon-nw cus-icon-wr-interview" alt="Post An Interview"/> Post An Interview</a></li>
+							<li><a href="https://web.archive.org/web/20210420001525/https://jobbuzz.timesjobs.com/compare-companies"><img src="https://web.archive.org/web/20210420001525im_/https://jbstatic.timesjobs.com/images/spacer.gif" class="cus-icon-nw cus-icon-wr-company" alt="Compare Companies"/> Compare Companies </a></li>
+						</ul>
+					</li>
+					<li class="visible-xs mobile-nav-contribution" data-ng-if="(isLoginInfo.loginId != null &amp;&amp; isLoginInfo.loginId != '')">
+						<ul>
+							<li><a href="/web/20210420001525/https://jobbuzz.timesjobs.com/jobbuzz/notification/activity-overview.html"><img src="https://web.archive.org/web/20210420001525im_/https://jbstatic.timesjobs.com/images/spacer.gif" class="cus-icon-nw cus-icon-wr-activity" alt="Write a review"/> Your Activity</a></li>
+							<li data-ng-if="isLoginInfo.showDashboard == true || isLoginInfo.showDashboard == 'true'"><a href="/web/20210420001525/https://jobbuzz.timesjobs.com/jobbuzz/referral/dashboard.html"><img src="https://web.archive.org/web/20210420001525im_/https://jbstatic.timesjobs.com/images/spacer.gif" class="cus-icon-nw cus-icon-wr-dashboard" alt="Post An Interview"/> My Dashboard</a></li>
+							<li data-ng-if="isLoginInfo.showSRP == true || isLoginInfo.showSRP == 'true'"><a href="/web/20210420001525/https://jobbuzz.timesjobs.com/jobbuzz/referral/myreferrals.html"><img src="https://web.archive.org/web/20210420001525im_/https://jbstatic.timesjobs.com/images/spacer.gif" class="cus-icon-nw cus-icon-wr-refferal" alt="Compare Companies"/> My Referral</a></li>
+							<li><a href="javascript:void(0)" data-ng-click="signOut()"><img src="https://web.archive.org/web/20210420001525im_/https://jbstatic.timesjobs.com/images/spacer.gif" class="cus-icon-nw cus-icon-wr-logout" alt="Compare Companies"/> Logout</a></li>
+						</ul>
+					</li>
+				</ul>
+				<div class="clearfix visible-sm"></div>
+			</nav>
+			
+			
+		</div>
+	</header>
+	<div data-ng-if="!isHomePage" class="inner-page-search" data-ng-class="{'inner-active':search.innerSearchSec == 2, 'mobile-active':search.innerSearchSec == 1}">
+					<div class="clearfix inner-block" data-ng-click="$event.stopPropagation();">
+						<div class="margincenter col-md-7 col-xs-12 inner-serachbanner">
+						<form data-ng-click="homesearch.autocomplete == 2 ? homesearch.autocomplete = 0 : null " action="/web/20210420001525/https://jobbuzz.timesjobs.com/jobbuzz/search.html" id="searchForm" method="post" autocomplete="off">
+								<div class="input-group homepage-search" id="home-search">
+								  	<div class="input-group-addon position">
+								  		<div class="home-search-txt" data-ng-click="setBackup(search.searchBy); search.searchBy != 0 ? search.searchBy = 0 :resetSearch();" data-hideangulardropdown="resetSearch()">
+								  			<img src="https://web.archive.org/web/20210420001525im_/https://jbstatic.timesjobs.com/images/spacer.gif" class="cus-icon-nw cus-icon-ser-{{selectedOpt.class}}" alt="{{selectedOpt.name}}"/>
+								  			<span data-ng-bind="selectedOpt.name" class="hidden-xs"></span>
+								  		</div>
+								  		<ul class="home-search-option" data-ng-show="search.searchBy == 0">
+								  			<li data-ng-click="$event.stopPropagation(); mainSearchsubmenu(option.value,'companies', option);" data-ng-repeat="option in searchOptions" data-ng-if="option.value != currentsel.backup">
+								  				<img src="https://web.archive.org/web/20210420001525im_/https://jbstatic.timesjobs.com/images/spacer.gif" class="cus-icon-nw cus-icon-ser-{{option.class}}" alt="{{option.name}}"/>
+								  				<span>{{option.name}}</span>
+			
