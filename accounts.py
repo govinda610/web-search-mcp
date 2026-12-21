@@ -608,6 +608,11 @@ async def _personal_status(name: str, deep: bool) -> tuple[str, str, str]:
     import personal_chat
     import personal_google
 
+    if not profiles.is_owner():  # what another person can connect here, said plainly
+        if name == "chrome_history":
+            return "disabled", "the server's Chrome history is its owner's; yours stays on your own computer", ""
+        if name in ("whatsapp", "telegram", "slack", "notion"):
+            return "disabled", f"{name} can't be connected for this profile yet (ask the server's owner)", ""
     try:
         if name == "google_account":
             status, detail = await personal_google.status()
@@ -663,11 +668,14 @@ def _record(s: dict, status: str, detail: str, error: str, checked: float) -> di
     env_state = [{"name": n, "set": bool(env(n)), "value": mask(env(n))} for n in s["env"]]
     ref = ".env: " + ", ".join(s["env"]) if s["env"] else (CREDENTIAL_REFS.get(s["name"], "keychain: web-search-mcp." + s["name"]) if s["group"] == "personal"
                                                          else "agent Chrome profile" if s["site"] else "")
+    how = s["how_to_get"]
+    if s["name"] == "google_account" and (not profiles.is_owner() or not hostenv.IS_MAC):
+        how = "ws setup '{\"action\":\"connect\",\"source\":\"google_account\"}' walks you through it (about 10 minutes, once)"
     return {"source": s["name"], "title": s["title"], "group": s["group"], "status": status, "detail": detail,
             "account_label": "", "auth_kind": s["auth_kind"], "declared_scopes": s["declared_scopes"],
             "credential_ref": ref, "env": env_state, "last_check_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(checked)),
             "last_error": error, "risk_flags": s["risk_flags"], "what_it_unlocks": s["what_it_unlocks"],
-            "how_to_get": s["how_to_get"], "signup_url": s["signup_url"], "cost": s["cost"], "value": s["value"],
+            "how_to_get": how, "signup_url": s["signup_url"], "cost": s["cost"], "value": s["value"],
             "steps": s["steps"]}
 
 
