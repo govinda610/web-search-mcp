@@ -2425,6 +2425,11 @@ async def profiles_tests():
         ok("profiles: a new token replaces the old", profiles.for_token(tok) is None and profiles.for_token(new) == "ptest")
         profiles.remove("ptest", delete_files=True)
         ok("profiles: a removed profile's token stops working", profiles.for_token(new) is None)
+        import signin
+        ok("profiles: the sign-in page won't open this server's own addresses (another person's DevTools)",
+           all(signin._private_host(u) for u in ("http://127.0.0.1:9333/json", "http://localhost:8765", "http://10.0.0.5",
+                                                "http://[::1]:9444", "http://192.168.1.1"))
+           and not signin._private_host("https://accounts.google.com/x") and not signin._allowed_local("http://127.0.0.1:9333/"))
     finally:
         for k, v in saved_env.items():
             if v is None:

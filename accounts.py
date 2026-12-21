@@ -731,6 +731,12 @@ async def begin_connect(source: str) -> dict:
     s = REGISTRY[source]
     rec = await _one(source, False, True)
     out = {"source": source, "status": rec["status"], "url": s["signup_url"] or None, "instructions": s["how_to_get"]}
+    if source == "google_account" and (not profiles.is_owner() or not hostenv.IS_MAC):
+        import personal_google  # a server: the person approves in their own agent Chrome via the sign-in page
+
+        out.update(await personal_google.connect(os.environ.get("PUBLIC_URL", "")))
+        _cache.pop(f"{profiles.current()}:{source}", None)
+        return out
     if s["group"] == "personal":
         out["instructions"] = _personal_steps(source) or f"No adapter yet. {s['how_to_get']}. {s['steps']}"
         out["url"] = out["url"] or None

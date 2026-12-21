@@ -72,7 +72,7 @@ HELP = """ws: web tools. Run with the bash tool, e.g. bash: ws search "query". L
   ws jobs ROLE --company NAME --interviews   interview rounds and questions there (AmbitionBox, Glassdoor)
   ws browse open URL | state | click N | type N TEXT | read ...   the logged-in browser (ws help browse)
   ws browse upload N ./resume.pdf       attach a file from this computer to a form field
-  ws files | ws files get NAME [DIR]    your files on the server (downloads, uploads); copy one here
+  ws files | ws files get NAME [DIR] | ws files put PATH   your files on the server: list, copy here, send one
   ws tools | ws help TOOL | ws find "need"   list tools, one tool's card (its arguments), search
   ws TOOL '{"arg": "value"}'            any tool by name with JSON arguments (same as ws call TOOL '{...}'), e.g.
       crawl_site, page_history, watch, setup, personal, server_status, telegram_files, browser
@@ -161,13 +161,18 @@ def send_file(path: str) -> str:
 
 
 def files(rest: list[str]) -> None:
-    """ws files: list your files on the server; ws files get NAME [DEST]: copy one here."""
+    """ws files: list your files on the server; ws files get NAME [DEST]: copy one here; ws files put PATH: send one."""
+    if rest[:1] == ["put"] and len(rest) == 2:
+        if not Path(rest[1]).expanduser().is_file():
+            die(f"no file {rest[1]}")
+        print(f"sent: {send_file(rest[1])}")
+        return
     if not rest:
         rows = json.loads(_ui("files").read())
         print("\n".join(f"{r['name']}  ({r['bytes']:,} bytes)" for r in rows) or "No files on the server yet.")
         return
     if rest[0] != "get" or len(rest) < 2:
-        die("usage: ws files | ws files get NAME [DEST_FOLDER]")
+        die("usage: ws files | ws files get NAME [DEST_FOLDER] | ws files put PATH")
     dest = Path(rest[2] if len(rest) > 2 else ".").expanduser() / Path(rest[1]).name
     with _ui("files?name=" + urllib.parse.quote(rest[1])) as response, open(dest, "wb") as out:
         out.write(response.read())
