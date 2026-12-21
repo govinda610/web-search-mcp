@@ -676,6 +676,39 @@ Chrome's History and Bookmarks files (never cookies or saved passwords). Every r
 These tools are on for every agent; `MCP_PERSONAL=0` leaves them out unless `MCP_TOOLS` names `google` or
 `chrome_history`. `whatsapp` (no query: the chat list; `query`: search; `item`: one chat) reads a local mirror kept by `wacli` (pinned 0.26.1, always run `--read-only`; pair it once with `wacli auth --history-days 30 --history-max-per-chat 200` and refresh with `wacli sync --once`). `telegram` (same arguments) uses a Telethon user session (`uv run setup_cli.py telegram-login`; session in `state/` at 0600). Both are unofficial clients with account risk (WhatsApp ban, Telegram ToS grey zone): read-only, paced, and they never send, join or leave. Sending stays off behind `PERSONAL_CHAT_SEND=0` and is not implemented. Slack and Notion are not built yet (`setup_cli.py status personal`).
 
+### Profiles: one server, several people
+
+Each person gets a profile with its own token. The token decides whose request it is, and everything that belongs
+to a person follows from that:
+
+| Own per profile | Shared by everyone |
+|---|---|
+| agent Chrome and every site login in it (LinkedIn, Naukri, Indeed, Glassdoor, X, Reddit...) | search providers and their monthly quotas |
+| saved passwords for the browser tool, approval questions, tabs | API keys in `.env` (only the owner sets them) |
+| watches and alerts, release and page watches | sources that need no login |
+| Gmail/Calendar/Drive (own gwscli home), WhatsApp store, Telegram session | |
+| downloads, uploaded files, screenshots, page cache, Agent-tab runs | |
+
+The owner is the server as it always was: `MCP_AUTH_TOKEN`, `state/` and the Chrome at `CHROME_CDP_URL` (always on).
+Anyone else lives in `state/profiles/NAME/` (0700); their Chrome starts on first use on a port of its own and
+stops after `PROFILE_IDLE_MINUTES` (30) unused, keeping its logins. Chrome history and bookmarks and the local page
+index stay the owner's. Another profile's approval questions never reach the owner's Mac dialog or Telegram bot.
+
+```sh
+uv run setup_cli.py profile-add NAME        # prints the token once (only its hash is kept); works without a restart
+uv run setup_cli.py profile-list | profile-token NAME | profile-remove NAME [--delete-files]
+uv run setup_cli.py --profile NAME telegram-login   # any setup command, for that person
+```
+
+**Signing in:** `PUBLIC_URL/signin?token=TOKEN` shows the person's own agent Chrome in their own browser (pictures of
+one tab, with clicks, typing, keys and scrolling sent over DevTools; no VNC, and nobody else's Chrome). They open a
+site, sign in, and pass any 2FA or captcha there; their agents then use those logins. `browser(action='handoff')`
+and `setup connect` point them to the same page.
+
+**Files:** the server can't read a person's laptop, so `ws browse upload REF ./resume.pdf` sends the file first
+(`/ui/api/files`, 25 MB; nginx needs `client_max_body_size` above that) and `ws files` / `ws files get NAME` lists
+and fetches what their downloads saved.
+
 ### Setup and accounts
 `uv run setup_cli.py` walks through what is not set up yet, most valuable first. `setup_cli.py status [--json]`
 lists every optional key, local service, AI model, agent-Chrome site login and personal account with its status

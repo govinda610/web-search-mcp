@@ -27,8 +27,31 @@ ROOT = Path(__file__).parent
 STATE = ROOT / "state"
 WACLI_VERSION = "0.26.1"
 WACLI_READ = {("auth", "status"), ("doctor",), ("chats", "list"), ("messages", "list"), ("messages", "search")}
-SESSION = STATE / "telegram.session"
+SESSION = STATE / "telegram.session"  # the owner's; another profile's is in state/profiles/NAME/ (_session())
 LOGIN_MARK = STATE / "telegram.login-ok"  # written only by telegram_login(); adapters never connect without it
+
+
+def _session() -> Path:
+    """The calling profile's Telegram session file: each person signs in to their own Telegram."""
+    import profiles
+
+    return SESSION if profiles.is_owner() else profiles.state_dir() / SESSION.name
+
+
+def _login_mark() -> Path:
+    import profiles
+
+    return LOGIN_MARK if profiles.is_owner() else profiles.state_dir() / LOGIN_MARK.name
+
+
+def _wacli_env() -> dict:
+    """wacli's environment: another profile's WhatsApp store is its own (state/profiles/NAME/wacli)."""
+    import profiles
+
+    env = {**os.environ, "WACLI_READONLY": "1"}
+    if not profiles.is_owner():
+        env["WACLI_STORE_DIR"] = str(profiles.state_dir() / "wacli")
+    return env
 TEXT_CAP = 500
 MAX_LIMIT = 100
 PACE_SECONDS = 1.0  # minimum gap between Telegram requests (human-paced)
@@ -122,7 +145,7 @@ async def _wacli(*args: str, timeout: int = 30):
         raise NeedsLogin("wacli is not installed. " + WHATSAPP_STEPS)
     proc = await asyncio.create_subprocess_exec(
         binary, "--read-only", "--json", *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        stdin=asyncio.subprocess.DEVNULL, env={**os.environ, "WACLI_READONLY": "1"})
+        stdin=asyncio.subprocess.DEVNULL, env=_wacli_env())
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout)
     except TimeoutError:
@@ -214,7 +237,7 @@ def _tg_creds() -> tuple[int, str]:
 
 
 def _lock_session_files() -> None:
-    for path in (SESSION, SESSION.with_name(SESSION.name + "-journal"), LOGIN_MARK):
+    for path in (_session(), _session().with_name(_session().name + "-journal"), _login_mark()):
         if path.exists():
             path.chmod(0o600)
 
@@ -225,9 +248,9 @@ def _new_client():
 
     api_id, api_hash = _tg_creds()
     STATE.mkdir(exist_ok=True)
-    if not SESSION.exists():
-        os.close(os.open(SESSION, os.O_CREAT | os.O_WRONLY, 0o600))
-    client = TelegramClient(str(SESSION.with_suffix("")), api_id, api_hash, flood_sleep_threshold=0,
+    if not _session().exists():
+        os.close(os.open(_session(), os.O_CREAT | os.O_WRONLY, 0o600))
+    client = TelegramClient(str(_session().with_suffix("")), api_id, api_hash, flood_sleep_threshold=0,
                             connection_retries=1, request_retries=1)
     _lock_session_files()
     return client
@@ -262,7 +285,7 @@ class _ReadOnlyTelegram:
 async def _telegram(work):
     """Connect with the saved session (never without a completed login), run work(readonly), disconnect."""
     global _tg_last
-    if not LOGIN_MARK.exists():
+    if not _login_mark().exists():
         raise NeedsLogin("Telegram is not logged in. " + TELEGRAM_STEPS)
     from telethon import errors
 
@@ -272,7 +295,7 @@ async def _telegram(work):
         try:
             await client.connect()
             if not await client.is_user_authorized():
-                LOGIN_MARK.unlink(missing_ok=True)
+                _login_mark().unlink(missing_ok=True)
                 raise NeedsLogin("The Telegram session is no longer valid (revoked or expired). " + TELEGRAM_STEPS)
             return await work(_ReadOnlyTelegram(client))
         except errors.RPCError as e:
@@ -359,7 +382,7 @@ async def telegram_status(deep: bool = False) -> tuple[str, str]:
         return "broken", "telethon is not installed (uv sync)"
     if not _has_creds():
         return "needs_key", "set TELEGRAM_API_ID and TELEGRAM_API_HASH (setup_cli.py set-key), from my.telegram.org/apps"
-    if not LOGIN_MARK.exists():
+    if not _login_mark().exists():
         return "needs_login", "keys set; run `uv run personal_chat.py telegram-login` in your terminal"
     if deep:
         try:
@@ -392,7 +415,7 @@ def telegram_login() -> None:
                     await client.sign_in(phone, code, phone_code_hash=sent.phone_code_hash)
                 except errors.SessionPasswordNeededError:
                     await client.sign_in(password=getpass.getpass("2FA password (hidden): "))
-            LOGIN_MARK.touch(mode=0o600)
+            _login_mark().touch(mode=0o600)
         except errors.RPCError as e:
             raise _flood(e) from None
         finally:

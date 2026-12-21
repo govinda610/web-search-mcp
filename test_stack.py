@@ -2368,6 +2368,71 @@ async def social_lists_tests():
     ok("social lists: every offline test ran in a few seconds", time.monotonic() - t < 30, f"{time.monotonic() - t:.1f}s")
 
 
+async def profiles_tests():
+    """Offline: each profile's token, state, saved logins, approvals, watches and page cache are its own."""
+    import contextlib
+
+    import store
+    import alerts
+    import credentials
+    import fetch
+    import hostenv
+    import httpauth
+    import profiles
+
+    saved_env = {k: os.environ.get(k) for k in ("MCP_AUTH_TOKEN", "CREDENTIALS_STORE", "CHROME_CDP_URL")}
+    os.environ.update(MCP_AUTH_TOKEN="owner-tok", CREDENTIALS_STORE="file", CHROME_CDP_URL="http://127.0.0.1:9444")
+    try:
+        tok = profiles.add("ptest")
+        ok("profiles: tokens pick their profile; a stranger is refused",
+           httpauth.profile_of({"authorization": "Bearer owner-tok"})[0] == "owner"
+           and httpauth.profile_of({"authorization": f"Bearer {tok}"})[0] == "ptest"
+           and httpauth.profile_of({"authorization": "Bearer nope"})[0] is None
+           and httpauth.profile_of({}, f"token={tok}")[0] == "ptest")
+        ok("profiles: only a hash of the token is stored", tok not in (store.STATE / "profiles.json").read_text())
+        ok("profiles: own Chrome port and state folder", profiles.chrome_url("ptest") != profiles.chrome_url("owner")
+           and profiles.state_dir("ptest") == store.STATE / "profiles" / "ptest"
+           and oct(profiles.state_dir("ptest").stat().st_mode & 0o777) == "0o700")
+        credentials.save("site.test", "owner-user", "owner-pw")
+        mark = profiles.PROFILE.set("ptest")
+        try:
+            ok("profiles: another profile sees none of the owner's saved logins", credentials.get("site.test") is None
+               and not credentials.sites())
+            credentials.save("site.test", "her-user", "her-pw")
+            fetch.cache_put("https://cache.test/a", "her page", indexed=False)
+            item = asyncio.ensure_future(hostenv._web("t", "her question", 5))
+            await asyncio.sleep(0.05)
+            mine = hostenv.pending()
+            alerts.db()
+        finally:
+            profiles.PROFILE.reset(mark)
+        ok("profiles: saved logins stay apart", credentials.get("site.test") == ("owner-user", "owner-pw"))
+        ok("profiles: a page cached for one profile is not another's", fetch.cache_get("https://cache.test/a") is None)
+        ok("profiles: approvals are shown and answered only by their profile",
+           len(mine) == 1 and not hostenv.pending() and not hostenv.answer(mine[0]["id"], True))
+        item.cancel()
+        ok("profiles: watches and alerts have their own queue", (profiles.state_dir("ptest") / "alerts.db").exists())
+        mark = profiles.PROFILE.set("ptest")
+        try:
+            import accounts
+            with contextlib.suppress(ValueError):
+                accounts.set_key("GITHUB_TOKEN", "x" * 40)
+                ok("profiles: only the owner sets server keys", False)
+        finally:
+            profiles.PROFILE.reset(mark)
+        ok("profiles: only the owner sets server keys (refused)", True)
+        new = profiles.new_token("ptest")
+        ok("profiles: a new token replaces the old", profiles.for_token(tok) is None and profiles.for_token(new) == "ptest")
+        profiles.remove("ptest", delete_files=True)
+        ok("profiles: a removed profile's token stops working", profiles.for_token(new) is None)
+    finally:
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
 async def ws_cli_tests():
     """Offline: the ws CLI turns commands into the right tool arguments, and the server's MCP-style tips into ws commands."""
     import importlib.machinery
@@ -2956,7 +3021,7 @@ async def agent_tests():
     async def fake_chat(prov, cfg, messages, tools):
         return next(scripted), {"in": 100, "out": 10}
     agent.chat = fake_chat
-    agent.MCPClient = lambda url, client="": FakeTools([ev + " " + "z" * 300])
+    agent.MCPClient = lambda url, client="", token="": FakeTools([ev + " " + "z" * 300])
     try:
         cfg = agent.load_config(None, provider="custom", base_url="http://x/v1", runs_dir=str(tmp / "runs"))
         events = [e async for e in agent.run("population of Canberra?", cfg)]
@@ -3621,7 +3686,6 @@ async def browser_full_tests():
         # saved logins: filled by the server, only on their own site, never shown to the model
         import credentials
         os.environ["CREDENTIALS_STORE"] = "file"
-        credentials.FILE = ba.store.STATE / "credentials.json"
         pw_value = "Sup3r-Secret-pw!"
         credentials.save("127.0.0.1", "ada", pw_value)
         credentials.save("example.com", "bob", "other-site-pw-99")
@@ -3741,7 +3805,6 @@ async def browser_full_tests():
         # saved logins: exact host only; never into a form that posts elsewhere; a search box is never a username
         import credentials
         os.environ["CREDENTIALS_STORE"] = "file"
-        credentials.FILE = ba.store.STATE / "credentials.json"
         credentials.save("127.0.0.1", "ada", "Sup3r-Secret-pw!")
         ok("audit: a saved site doesn't cover its subdomains unless saved as *.", not credentials.covers("google.com", "sites.google.com")
            and credentials.covers("*.google.com", "sites.google.com") and credentials.covers("google.com", "www.google.com"))
@@ -3990,7 +4053,7 @@ async def main():
     _reset()
     groups = (unit_tests, telegram_files_tests, agent_tests, search_tests, paper_tests, fetch_tests, reddit_tests, social_tests, download_tests, discover_tests,
               llm_tests, research_tests, degradation_tests, media_tests, media_quality_tests, data_tests, usage_test,
-              browser_tests, browser_full_tests, jobs_boards_tests, jobs_company_tests, jobs_sources_tests, social_lists_tests, agent_ease_tests, ws_cli_tests, browser_protocol_tests, egress_tests, solver_click_tests, mirror_sweep_tests, transport_stdio, transport_http, accounts_tests, personal_tests, chat_tests, toolsearch_tests, jobs_tests, shopping_tests,
+              browser_tests, browser_full_tests, jobs_boards_tests, jobs_company_tests, jobs_sources_tests, social_lists_tests, agent_ease_tests, ws_cli_tests, profiles_tests, browser_protocol_tests, egress_tests, solver_click_tests, mirror_sweep_tests, transport_stdio, transport_http, accounts_tests, personal_tests, chat_tests, toolsearch_tests, jobs_tests, shopping_tests,
               ocr_tests, alerts_tests, genuine_tests, searchquality_tests)
     only = [a for a in sys.argv[1:] if not a.startswith("--")]  # e.g. `uv run test_stack.py media_tests`
     for group in [g for g in groups if not only or g.__name__ in only]:

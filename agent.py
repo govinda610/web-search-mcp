@@ -193,16 +193,17 @@ async def chat(prov: dict, cfg: dict, messages: list[dict], tools: list[dict]) -
 class MCPClient:
     """Just enough MCP over HTTP (JSON-RPC POST): initialize, tools/list, tools/call."""
 
-    def __init__(self, url: str, client: str = ""):
+    def __init__(self, url: str, client: str = "", token: str = ""):
         self.url, self.session, self.n, self.client = url, "", 0, client
+        self.token = token or os.environ.get("MCP_AUTH_TOKEN", "")  # a profile's run token, else the server's own
         self.http = httpx.AsyncClient(timeout=300)
 
     async def close(self) -> None:
         """End the MCP session (DELETE) and the HTTP client."""
         if self.session:
             headers = {"mcp-session-id": self.session}
-            if os.environ.get("MCP_AUTH_TOKEN"):
-                headers["Authorization"] = f"Bearer {os.environ['MCP_AUTH_TOKEN']}"
+            if self.token:
+                headers["Authorization"] = f"Bearer {self.token}"
             with contextlib.suppress(Exception):
                 await self.http.delete(self.url, headers=headers, timeout=5)
         await self.http.aclose()
@@ -215,8 +216,8 @@ class MCPClient:
         headers = {"Accept": "application/json, text/event-stream"}
         if self.client:
             headers["X-WSM-Client"] = self.client
-        if os.environ.get("MCP_AUTH_TOKEN"):  # a server behind a token (see httpauth.py)
-            headers["Authorization"] = f"Bearer {os.environ['MCP_AUTH_TOKEN']}"
+        if self.token:  # a server behind a token (see httpauth.py)
+            headers["Authorization"] = f"Bearer {self.token}"
         if self.session:
             headers["mcp-session-id"] = self.session
         r = await self.http.post(self.url, json=body, headers=headers)
@@ -267,7 +268,8 @@ class WsBash:
         if any(w in self.OPERATORS for w in words):
             return "error: one ws command only, no pipes or redirects.", True
         env = {**os.environ, "MCP_URL": self.cfg["server_url"].rstrip("/") + "/mcp",
-               "WS_MAX_CHARS": str(self.cfg["obs_cap"]), "WS_SESSION": self.cfg.get("client", "ws")}
+               "WS_MAX_CHARS": str(self.cfg["obs_cap"]), "WS_SESSION": self.cfg.get("client", "ws"),
+               **({"MCP_AUTH_TOKEN": self.cfg["token"]} if self.cfg.get("token") else {})}  # a profile's run acts as that profile
         proc = await asyncio.create_subprocess_exec(self.cfg["ws_path"], *words[1:], env=env,
                                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         try:
@@ -609,7 +611,7 @@ async def run(question: str, cfg: dict, stop: asyncio.Event | None = None, paren
         prov, prov_error = None, e
     if prov:
         cfg = await _fit_to_model(cfg, prov)
-    shown_cfg = {k: v for k, v in cfg.items() if k != "extra_body"} | {"model": prov["model"] if prov else cfg["model"]}
+    shown_cfg = {k: v for k, v in cfg.items() if k not in ("extra_body", "token")} | {"model": prov["model"] if prov else cfg["model"]}
     yield emit(type="start", run_id=run_id, question=question, config=shown_cfg, parent=parent)
     cfg = {**cfg, "client": f"agent-{run_id}"}  # the browser tool keeps this run's tabs apart from other agents'
     try:
@@ -619,7 +621,7 @@ async def run(question: str, cfg: dict, stop: asyncio.Event | None = None, paren
         if cfg["mode"] == "bash-ws":
             tools, schemas = (shell, [Shell.SCHEMA]) if shell else (WsBash(cfg), [WsBash.SCHEMA])
         else:
-            client = MCPClient(cfg["server_url"].rstrip("/") + "/mcp/small", cfg["client"])
+            client = MCPClient(cfg["server_url"].rstrip("/") + "/mcp/small", cfg["client"], cfg.get("token", ""))
             schemas = await client.connect()
             tools, schemas = (Tools(client, shell), [*schemas, Shell.SCHEMA]) if shell else (client, schemas)
     except Exception as e:  # noqa: BLE001 - shown to the user as the run's error
@@ -819,11 +821,11 @@ def panel_config() -> dict:
     return {"defaults": load_config(), "presets": PRESETS, "cloud": cloud}
 
 
-def replay(run_id: str) -> list[dict]:
+def replay(run_id: str, runs_dir: str = DEFAULTS["runs_dir"]) -> list[dict]:
     """The events of one past run (without the training-data messages line); [] for an unknown id."""
     if not re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{4}", run_id):
         return []
-    runs = Path(DEFAULTS["runs_dir"])
+    runs = Path(runs_dir)
     f = (runs if runs.is_absolute() else HERE / runs) / f"{run_id}.jsonl"
     events = [json.loads(line) for line in f.read_text().splitlines()] if f.exists() else []
     return [e for e in events if e["type"] != "messages"]

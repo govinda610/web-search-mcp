@@ -30,6 +30,15 @@ def wrap(source_account: str, text: str) -> str:
     return f"{OPEN}\nsource_account: {source_account}\n{text}\n{CLOSE}"
 
 
+def _owner_only() -> None:
+    """Chrome history and bookmarks are this computer's own Chrome files: the server owner's, never another profile's."""
+    import profiles as wsm_profiles
+
+    if not wsm_profiles.is_owner():
+        raise RuntimeError("Chrome history and bookmarks are the files of this server's own Chrome, so they are its "
+                           "owner's. Your browsing history stays on your own computer.")
+
+
 def profiles() -> list[tuple[str, Path]]:
     """(label, profile dir) for each Chrome profile to read: PERSONAL_CHROME_PROFILES (comma-separated paths),
     else the agent profile (CHROME_PROFILE_DIR) and the default Chrome profile."""
@@ -104,6 +113,7 @@ def _read_history(folder: Path, words: list[str], domain: str, since, until, lim
 async def history_search(query: str = "", domain: str = "", since: str = "", until: str = "", limit: int = 20,
                          profile: str = "") -> str:
     """Pages visited in Chrome, newest first, matching all words of query in title or URL."""
+    _owner_only()
     out = []
     for label, folder in _pick(profile):
         if not (folder / "History").exists():
@@ -126,6 +136,7 @@ def _walk(node: dict, path: str, found: list) -> None:
 
 async def bookmarks(query: str = "", folder: str = "", limit: int = 50, profile: str = "") -> str:
     """Chrome bookmarks, filtered by words in title/URL and by a folder-name substring."""
+    _owner_only()
     out = []
     for label, base in _pick(profile):
         if not (base / "Bookmarks").exists():

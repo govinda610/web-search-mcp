@@ -19,6 +19,7 @@ import chrome
 import fetch
 import hostenv
 import procedures
+import profiles
 import store
 
 NONCE = secrets.token_hex(8)
@@ -46,6 +47,7 @@ class _State:
 
     def __init__(self, key: str):
         self.key = key
+        self.profile = profiles.current()  # whose Chrome its tabs are in
         self.lock = asyncio.Lock()   # one action at a time per client; different clients run in parallel
         self.used = time.time()
         self.page = self.cdp = None
@@ -90,13 +92,24 @@ class _Shared:
         self.secrets = set()
         self.foreign = set()
         self.active = 0   # actions running now, all clients: the connection is released only when none is
+        self.connect_lock = asyncio.Lock()
 
 
-SH = _Shared()
+class _SharedView:
+    """`SH`: the calling profile's _Shared. Each profile (profiles.py) has a Chrome of its own, so a connection of its own."""
+
+    def __getattr__(self, name):
+        return getattr(_SHARED.setdefault(profiles.current(), _Shared()), name)
+
+    def __setattr__(self, name, value):
+        setattr(_SHARED.setdefault(profiles.current(), _Shared()), name, value)
+
+
+_SHARED: dict[str, _Shared] = {}
+SH = _SharedView()
 STATES: dict[str, _State] = {}
 CLIENT: contextvars.ContextVar[str] = contextvars.ContextVar("wsm_browser_client", default="default")
-CONNECT_LOCK = asyncio.Lock()
-_SHARED_NAMES = frozenset(vars(SH))
+_SHARED_NAMES = frozenset(vars(_Shared()))
 CLIENT_IDLE_FORGET = 3600  # a client with no tabs, unused this long, is forgotten
 EVICT_IDLE = int(os.environ.get("BROWSER_EVICT_IDLE", "300"))  # seconds quiet before another agent may take its tabs
 
@@ -145,7 +158,7 @@ def audit(tool: str, outcome: str, **fields) -> None:
     """One JSON line per action. Callers pass secret values as None; they are never written."""
     row = {"time": datetime.now(UTC).isoformat(timespec="seconds"), "client": CLIENT.get(), "tool": tool,
            "url": S.page.url if S.page and not S.page.is_closed() else "", "outcome": outcome, **fields}
-    path = store.STATE / "browser-actions.jsonl"
+    path = profiles.state_dir() / "browser-actions.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a") as f:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -279,7 +292,7 @@ async def _release_connection() -> None:
     if browser and browser.contexts:  # location grants made for emulate(geo=...) must not outlive the agents
         with contextlib.suppress(Exception):
             await browser.contexts[0].clear_permissions()
-    for st in STATES.values():
+    for st in _mine():
         _reset_tabs(st)
     try:
         if bcdp:
@@ -294,7 +307,7 @@ async def _release_connection() -> None:
 
 async def _connect() -> None:
     """The shared connection to Chrome, made once however many clients ask at the same moment."""
-    async with CONNECT_LOCK:
+    async with SH.connect_lock:
         if SH.browser and SH.browser.is_connected():
             return
         await _release_connection()  # a dead connection: forget what belonged to it
@@ -313,8 +326,13 @@ async def _drop(close_tab: bool = False) -> None:
     if cid and SH.bcdp:
         with contextlib.suppress(Exception):
             await SH.bcdp.send("Target.disposeBrowserContext", {"browserContextId": cid})
-    if SH.active <= 1 and not any(_open_count(s) for s in STATES.values()):  # 1 = this very action
+    if SH.active <= 1 and not any(_open_count(s) for s in _mine()):  # 1 = this very action
         await _release_connection()
+
+
+def _mine() -> list[_State]:
+    """The calling profile's clients (another profile's tabs are in another Chrome)."""
+    return [s for s in STATES.values() if s.profile == profiles.current()]
 
 
 def _open_count(st: _State) -> int:
@@ -334,7 +352,7 @@ def _on_download(st: _State, download) -> None:
     st.pending += 1
 
     async def save():
-        folder = store.STATE / "downloads"
+        folder = profiles.state_dir() / "downloads"
         folder.mkdir(parents=True, exist_ok=True)
         name = re.sub(r"[^\w.\- ]", "_", download.suggested_filename or "download")[:100].lstrip(".") or "download"
         path = folder / f"{int(time.time())}-{name}"
@@ -377,6 +395,7 @@ def _on_dialog(st: _State, dialog) -> None:
 async def _answer(st: _State, dialog) -> None:
     """An armed accept for a consequential dialog the user didn't approve: ask, then answer."""
     CLIENT.set(st.key)  # this runs outside the action's task: the approval question is about this client's page
+    profiles.PROFILE.set(st.profile)
     msg, kind = _clean(dialog.message, 150), dialog.type
     plan, st.dialog_plan = st.dialog_plan, None
     try:
@@ -1108,6 +1127,7 @@ async def pasted_from_page(text: str) -> bool:
 async def run(tool: str, body, **log) -> str:
     """Run body(info) alone (one action at a time); audit the outcome. body fills info with ref/role/name."""
     info = dict(log)
+    profiles.touch()  # the profile's Chrome is in use: not idle
     async with S.lock:
         SH.active += 1
         try:
@@ -1836,7 +1856,23 @@ async def form(fields: list) -> str:
     return await run("browser_form", body)
 
 
+def _profile_file(path: str) -> Path:
+    """A non-owner profile uploads only its own files (state/profiles/NAME/files, sent from the person's own computer
+    by `ws browse upload REF ./file.pdf`, or files its browser downloaded): never anything else on this server."""
+    root = profiles.state_dir()
+    for folder in ("files", "downloads"):
+        base = (root / folder).resolve()
+        name = path.strip().removeprefix(f"{folder}/")
+        p = (base / name).resolve()
+        if p.is_relative_to(base) and p.is_file():
+            return p
+    raise BrowserError(f"no file {path!r} in this profile's files. Send it from your computer with "
+                       "ws browse upload REF ./path/to/file, or give an https:// link to the file.")
+
+
 def _upload_path(path: str) -> Path:
+    if not profiles.is_owner() or path.strip().startswith(("files/", "downloads/")):
+        return _profile_file(path)
     p = Path(os.path.expanduser(path))
     home = Path.home()
     if not p.is_absolute() or ".." in p.parts:
@@ -1884,7 +1920,7 @@ async def _fetched_upload(url: str) -> Path:
     if not data or "text/html" in ctype.lower() and not unquote(_urlparse(final).path).lower().endswith((".html", ".htm")):
         raise BrowserError("that link gave a web page (a login or an error), not a file: use a direct download link")
     name = re.sub(r"[^\w.\- ]", "_", unquote(_urlparse(final).path.rsplit("/", 1)[-1])) or "upload.bin"
-    folder = store.STATE / "uploads"
+    folder = profiles.state_dir() / "uploads"
     folder.mkdir(parents=True, exist_ok=True)
     for old in folder.iterdir():
         if _time.time() - old.stat().st_mtime > 3600:
@@ -2095,7 +2131,7 @@ async def rewrite(spec: str) -> str:
 
 
 def _shot_path(kind: str, suffix: str = "png") -> Path:
-    folder = store.STATE / "screenshots"
+    folder = profiles.state_dir() / "screenshots"
     folder.mkdir(parents=True, exist_ok=True)
     return folder / f"{datetime.now().strftime('%Y%m%d-%H%M%S')}-{kind}.{suffix}"
 
@@ -2136,7 +2172,7 @@ async def pdf(landscape: bool = False) -> str:
 
     async def body(info):
         await tab_ready()
-        folder = store.STATE / "downloads"
+        folder = profiles.state_dir() / "downloads"
         folder.mkdir(parents=True, exist_ok=True)
         name = re.sub(r"[^\w.\- ]", "_", await S.page.title() or "page")[:80].strip() or "page"
         path = await bv.pdf(S.cdp, folder / f"{int(time.time())}-{name}.pdf", landscape)
@@ -2294,9 +2330,12 @@ async def handoff(message: str) -> str:
         host = urlparse(page.url).hostname or ""
         asked = (f"The agent needs your help in the agent Chrome (tab {S.cur}, {host}):\n\n{message.strip()[:300]}\n\n"
                  "Do it there, then click Allow when you are done (Deny if you can't).")
-        if os.environ.get("HANDOFF_MODE", "").lower() == "return":  # the calling agent asks its person in its own chat
+        if os.environ.get("HANDOFF_MODE", "").lower() == "return" or not profiles.is_owner():
+            # the calling agent asks its person in its own chat; the sign-in page shows them this Chrome
             S.checked_url = ""
-            view = os.environ.get("HANDOFF_VIEW_URL", "")
+            public = os.environ.get("PUBLIC_URL", "").rstrip("/")
+            view = os.environ.get("HANDOFF_VIEW_URL", "") if profiles.is_owner() else ""
+            view = view or (f"{public}/signin" if public else "")
             where = f" Their view of the browser: {view}" if view else ""
             return (f"[handoff] Ask the user to do this in the agent Chrome (tab {S.cur}, {host}): "
                     f"{message.strip()[:300]}.{where} Wait for their reply, then call browser(action='state') "

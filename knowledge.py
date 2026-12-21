@@ -955,7 +955,12 @@ async def reddit(query: str, limit: int) -> list[dict]:
 
 
 async def history(query: str, limit: int) -> list[dict]:
-    """Pages any agent has already read through this server (the local full-text index)."""
+    """Pages any agent has already read through this server (the local full-text index). The index holds the owner's
+    pages, signed-in ones included, so it is the owner's alone."""
+    import profiles
+
+    if not profiles.is_owner():
+        raise RuntimeError("the local page index is the server owner's; search the web instead")
     return await asyncio.to_thread(index.search, query, limit)
 
 

@@ -795,8 +795,15 @@ def canonical_url(url: str) -> str:
     return urlunparse(p._replace(query=query, fragment=""))
 
 
+def _cache_dir() -> Path:
+    """The owner's CACHE; anyone else's own folder (a page their signed-in Chrome read is theirs alone)."""
+    import profiles
+
+    return CACHE if profiles.is_owner() else profiles.state_dir() / "cache"
+
+
 def _cache_file(url: str) -> Path:
-    return CACHE / (hashlib.md5(canonical_url(url).encode()).hexdigest() + ".txt")
+    return _cache_dir() / (hashlib.md5(canonical_url(url).encode()).hexdigest() + ".txt")
 
 
 def cache_get(url: str, max_age: int | None = None) -> str | None:
@@ -819,13 +826,13 @@ def cache_get(url: str, max_age: int | None = None) -> str | None:
 
 
 CACHE_PRUNE_INTERVAL = 600  # seconds between sweeps for expired entries; not on every write
-_last_prune = 0.0
+_last_prune: dict[Path, float] = {}  # cache folder -> last sweep
 
 
-def _prune_cache(now: float) -> None:
+def _prune_cache(now: float, folder: Path) -> None:
     """Drop expired entries so the cache doesn't grow forever, then the oldest until it fits CACHE_MAX_BYTES."""
     kept = []
-    for f in CACHE.glob("*.txt"):
+    for f in folder.glob("*.txt"):
         try:
             st = f.stat()
         except FileNotFoundError:
@@ -843,14 +850,16 @@ def _prune_cache(now: float) -> None:
 
 
 def cache_put(url: str, text: str, indexed: bool = True) -> None:
-    global _last_prune
-    CACHE.mkdir(parents=True, exist_ok=True)
+    import profiles
+
+    folder = _cache_dir()
+    folder.mkdir(parents=True, exist_ok=True)
     now = time.time()
-    if now - _last_prune > CACHE_PRUNE_INTERVAL:
-        _prune_cache(now)
-        _last_prune = now
+    if now - _last_prune.get(folder, 0) > CACHE_PRUNE_INTERVAL:
+        _prune_cache(now, folder)
+        _last_prune[folder] = now
     store.write_text_atomic(_cache_file(url), text)
-    if indexed:
+    if indexed and profiles.is_owner():  # the local index is searched by everyone: only the owner's pages go in
         index.add_page(url, text)
 
 

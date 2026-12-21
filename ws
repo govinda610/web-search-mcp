@@ -18,6 +18,8 @@ import json
 import os
 import re
 import sys
+import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -69,6 +71,8 @@ HELP = """ws: web tools. Run with the bash tool, e.g. bash: ws search "query". L
   ws jobs SERVICE --salary              freelance rates: Topmate 1:1-call prices, AI-training hourly pay
   ws jobs ROLE --company NAME --interviews   interview rounds and questions there (AmbitionBox, Glassdoor)
   ws browse open URL | state | click N | type N TEXT | read ...   the logged-in browser (ws help browse)
+  ws browse upload N ./resume.pdf       attach a file from this computer to a form field
+  ws files | ws files get NAME [DIR]    your files on the server (downloads, uploads); copy one here
   ws tools | ws help TOOL | ws find "need"   list tools, one tool's card (its arguments), search
   ws TOOL '{"arg": "value"}'            any tool by name with JSON arguments (same as ws call TOOL '{...}'), e.g.
       crawl_site, page_history, watch, setup, personal, server_status, telegram_files, browser
@@ -126,6 +130,48 @@ def call_tool(name: str, arguments: dict) -> tuple[str, bool]:
             parts.append(part.get("text", ""))
     return "\n".join(parts), bool(result.get("isError"))
 
+
+def _ui(path: str, data: bytes | None = None, headers: dict | None = None):
+    """A call to the server's /ui/api (files): the same address and token as the MCP endpoint."""
+    base = MCP_URL.rsplit("/mcp", 1)[0]
+    head = {"x-requested-with": "web-search-ui", **(headers or {})}
+    if TOKEN:
+        head["Authorization"] = f"Bearer {TOKEN}"
+    request = urllib.request.Request(base + "/ui/api/" + path, data, head, method="POST" if data is not None else "GET")
+    try:
+        return urllib.request.urlopen(request, timeout=300)
+    except urllib.error.HTTPError as error:
+        die(f"the server said {error.code}: {error.read().decode(errors='replace')[:200]}")
+    except OSError as error:
+        die(f"cannot reach the search server at {base}: {error}")
+
+
+def _remote() -> bool:
+    host = urllib.parse.urlparse(MCP_URL).hostname or ""
+    return host not in ("127.0.0.1", "localhost", "::1")
+
+
+def send_file(path: str) -> str:
+    """A file on this computer, sent to the server for a form upload; returns its name there (files/NAME)."""
+    local = Path(path).expanduser()
+    data = local.read_bytes()
+    reply = json.loads(_ui("files", data, {"x-file-name": urllib.parse.quote(local.name),
+                                           "Content-Type": "application/octet-stream"}).read())
+    return reply["saved"]
+
+
+def files(rest: list[str]) -> None:
+    """ws files: list your files on the server; ws files get NAME [DEST]: copy one here."""
+    if not rest:
+        rows = json.loads(_ui("files").read())
+        print("\n".join(f"{r['name']}  ({r['bytes']:,} bytes)" for r in rows) or "No files on the server yet.")
+        return
+    if rest[0] != "get" or len(rest) < 2:
+        die("usage: ws files | ws files get NAME [DEST_FOLDER]")
+    dest = Path(rest[2] if len(rest) > 2 else ".").expanduser() / Path(rest[1]).name
+    with _ui("files?name=" + urllib.parse.quote(rest[1])) as response, open(dest, "wb") as out:
+        out.write(response.read())
+    print(f"saved {dest.resolve()}")
 
 def save_image(data: str, mime: str) -> Path:
     """A base64 image from the server, written to WS_OUT_DIR (never overwriting another call's file)."""
@@ -503,6 +549,11 @@ def main():
     if argv[:2] == ["help", "browse"]:
         print(BROWSE_HELP)
         return
+    if argv[0] == "files":
+        files(argv[1:])
+        return
+    if argv[:2] == ["browse", "upload"] and len(argv) >= 4 and _remote() and Path(argv[3]).expanduser().is_file():
+        argv = [*argv[:3], send_file(argv[3])]  # the server can't read this computer's disk: send the file first
     tool, args = request_for(argv[0], argv[1:])
     text, is_error = call_tool(tool, args)
     print_capped(text)

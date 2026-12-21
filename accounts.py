@@ -14,6 +14,7 @@ import httpx
 from dotenv import dotenv_values, load_dotenv
 
 import hostenv
+import profiles
 from store import STATE, load_json, save_json
 
 ROOT = Path(__file__).parent
@@ -60,6 +61,8 @@ def set_key(name: str, value: str) -> dict:
     Returns the masked result; the value is never echoed back."""
     if name not in ENV_NAMES:
         raise ValueError(f"{name} is not a setting this server reads")
+    if not profiles.is_owner():  # .env is the whole server's: keys are shared, and only the owner sets them
+        raise ValueError("API keys belong to the whole server; ask its owner to add this one")
     value = value.strip()
     if not value or "\n" in value or "\r" in value or "\x00" in value:
         raise ValueError("value must be one non-empty line")
@@ -542,13 +545,14 @@ OPTIONAL_KEY_NOTE = "optional: the feature still works without it"
 # ---- agent Chrome logins ---------------------------------------------------------------------------
 
 def _state() -> dict:
-    return load_json(STATE / "accounts.json")
+    """What the login checks found: the calling profile's own (its Chrome, its sign-ins)."""
+    return load_json(profiles.state_dir() / "accounts.json")
 
 
 def _remember(name: str, **fields) -> None:
     state = _state()
     state.setdefault("sites", {}).setdefault(name, {}).update(fields)
-    save_json(STATE / "accounts.json", state)
+    save_json(profiles.state_dir() / "accounts.json", state)
 
 
 async def _probe_sites(sites: list[str]) -> None:
@@ -668,7 +672,8 @@ def _record(s: dict, status: str, detail: str, error: str, checked: float) -> di
 
 
 async def _one(name: str, deep: bool, force: bool) -> dict:
-    hit = _cache.get(name)
+    key = name if REGISTRY[name]["group"] not in ("logins", "personal") else f"{profiles.current()}:{name}"
+    hit = _cache.get(key)
     if hit and not deep and not force and time.time() - hit[0] < CACHE_SECONDS:
         return hit[1]
     s = REGISTRY[name]
@@ -677,7 +682,7 @@ async def _one(name: str, deep: bool, force: bool) -> dict:
     except TimeoutError:
         status, detail, error = "broken", "", f"health check timed out after {DEEP_TIMEOUT if deep else CHECK_TIMEOUT}s"
     rec = _record(s, status, detail, error, time.time())
-    _cache[name] = (time.time(), rec)
+    _cache[key] = (time.time(), rec)
     return rec
 
 
@@ -737,7 +742,8 @@ async def begin_connect(source: str) -> dict:
             await _open_login(s["site"])
             _remember(source, waiting_since=time.time())
             out.update(status="waiting_for_user", url=_J[s["site"]][0], instructions=
-                       f"The {s['site']} login page is open in the agent Chrome. Sign in there yourself, then run test {source}.")
+                       f"The {s['site']} login page is open in the agent Chrome. Sign in there yourself, then run test {source}."
+                       + _signin_link())
         else:
             out["instructions"] = "Already signed in."
     elif source == "chrome" and rec["status"] != "ready":
@@ -749,8 +755,14 @@ async def begin_connect(source: str) -> dict:
     elif s["env"] and rec["status"] == "needs_key":
         out["instructions"] = (f"Get it: {s['how_to_get']}. Then store it with `uv run setup_cli.py set-key "
                                f"{s['env'][0]}` (or the Accounts tab); the agent never sees the value.")
-    _cache.pop(source, None)
+    _cache.pop(source if s["group"] not in ("logins", "personal") else f"{profiles.current()}:{source}", None)
     return out
+
+
+def _signin_link() -> str:
+    """Where a person reaches their own agent Chrome from their own browser (the sign-in page)."""
+    public = os.environ.get("PUBLIC_URL", "").rstrip("/")
+    return f" From your own browser: {public}/signin" if public else ""
 
 
 async def _open_login(site: str) -> None:

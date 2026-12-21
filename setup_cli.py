@@ -10,6 +10,9 @@
   uv run setup_cli.py export-env F       a .env for a Linux server (LLM keys resolved, auth token added)
   uv run setup_cli.py login-save SITE    save a site's username and password for the browser tool (asked here,
                                          never through the agent); login-list, login-remove SITE
+  uv run setup_cli.py profile-add NAME   a profile for another person: own token, Chrome, logins, watches, files;
+                                         profile-list, profile-token NAME (a new token), profile-remove NAME
+  uv run setup_cli.py --profile NAME CMD any command above for that person (e.g. telegram-login, login-save SITE)
 Set WSM_ENV_FILE to use another env file (tests)."""
 import argparse
 import asyncio
@@ -167,9 +170,39 @@ async def run(args) -> int:
     return 0
 
 
+def profile_cmd(args) -> int:
+    """Profiles: one per person, each with its own token, Chrome, logins, watches and files (profiles.py)."""
+    import profiles
+
+    if args.cmd == "profile-list":
+        for name in profiles.names():
+            info = profiles.registry().get(name, {})
+            where = "state/" if name == profiles.OWNER else f"state/profiles/{name}/"
+            print(f"{name:<16} {where:<26} chrome {profiles.chrome_url(name) or '(none on this server)'}"
+                  + (f"  since {info['created']}" if info.get("created") else "  (token: MCP_AUTH_TOKEN)"))
+        return 0
+    if args.cmd == "profile-remove":
+        profiles.remove(args.name, delete_files=args.delete_files)
+        print(f"removed {args.name}" + (" and its files" if args.delete_files else
+                                        f"; its files stay in state/profiles/{args.name}/ (--delete-files removes them)"))
+        return 0
+    token = profiles.add(args.name) if args.cmd == "profile-add" else profiles.new_token(args.name)
+    print(f"{'made profile' if args.cmd == 'profile-add' else 'new token for'} {args.name}. Its token, shown only now:\n\n"
+          f"  {token}\n\nGive it to that person only. It works at once (no restart). "
+          f"Their sign-in page: PUBLIC_URL/signin?token=<token>")
+    return 0
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description="web-search-mcp setup")
+    p.add_argument("--profile", default="", help="act for this profile (setup_cli.py profile-list)")
     sub = p.add_subparsers(dest="cmd")
+    sub.add_parser("profile-add", help="a profile for another person; prints its token once").add_argument("name")
+    sub.add_parser("profile-list", help="the profiles on this server")
+    sub.add_parser("profile-token", help="a new token for a profile (the old one stops working)").add_argument("name")
+    pr = sub.add_parser("profile-remove", help="forget a profile (its token stops working)")
+    pr.add_argument("name")
+    pr.add_argument("--delete-files", action="store_true", help="also delete its folder, logins included")
     st = sub.add_parser("status")
     st.add_argument("group", nargs="?", default="")
     st.add_argument("--json", action="store_true")
@@ -193,6 +226,18 @@ def main() -> int:
     sub.add_parser("export-env", help="a .env for a Linux server into FILE (0600): LLM keys resolved, auth token added"
                    ).add_argument("file")
     args = p.parse_args()
+    if args.profile:
+        import profiles
+        if args.profile not in profiles.names():
+            print(f"error: no profile {args.profile!r}; see profile-list", file=sys.stderr)
+            return 2
+        profiles.PROFILE.set(args.profile)
+    if args.cmd and args.cmd.startswith("profile-"):
+        try:
+            return profile_cmd(args)
+        except ValueError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
     if args.cmd == "telegram-login":  # runs its own event loop, so it must not be inside run()
         import personal_chat
         try:

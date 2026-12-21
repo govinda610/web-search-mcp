@@ -7,6 +7,13 @@ import fetch
 from store import STATE, load_json, save_json
 
 PAGES = STATE / "pagewatch.json"
+
+
+def _pages_file():
+    """The calling profile's list (profiles.py): each person has their own watches."""
+    import profiles
+
+    return PAGES if profiles.is_owner() else profiles.state_dir() / PAGES.name
 DIFF_CHAR_LIMIT = 4000
 
 
@@ -28,15 +35,15 @@ async def check(url: str, query: str = "") -> str:
     _via, text = await fetch.fetch_text(url, timeout=15, max_age=0, interactive=False)
     if query:
         text = _filter(text, query)
-    pages = load_json(PAGES)
+    pages = load_json(_pages_file())
     now = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
     entry = pages.get(url)
     if entry is None:
         pages[url] = {"text": text, "checked": now, "query": query}
-        save_json(PAGES, pages)
+        save_json(_pages_file(), pages)
         return f"Baseline stored for {url} ({now}). Check again later to see changes."
     pages[url] = {"text": text, "checked": now, "query": query}
-    save_json(PAGES, pages)
+    save_json(_pages_file(), pages)
     if entry["text"] == text:
         return f"unchanged since {entry['checked']} ({url})"
     diff = "\n".join(difflib.unified_diff(
@@ -46,15 +53,15 @@ async def check(url: str, query: str = "") -> str:
 
 
 def forget(url: str) -> str:
-    pages = load_json(PAGES)
+    pages = load_json(_pages_file())
     if pages.pop(url, None) is None:
         return f"No watch stored for {url}."
-    save_json(PAGES, pages)
+    save_json(_pages_file(), pages)
     return f"Stopped watching {url}."
 
 
 def list_pages() -> str:
-    pages = load_json(PAGES)
+    pages = load_json(_pages_file())
     if not pages:
         return "No pages being watched."
     return "\n".join(f"{url}: last checked {p['checked']}" + (f", filter {p['query']!r}" if p.get("query") else "")

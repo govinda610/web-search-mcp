@@ -78,7 +78,13 @@ def _send_telegram(text: str) -> bool:
 
 
 def notify(title: str, message: str) -> None:
-    """Tell the user something happened (a release is out, a service went down). Blocking; call it in a thread."""
+    """Tell the user something happened (a release is out, a service went down). Blocking; call it in a thread.
+    The Telegram bot and this computer's notifications are the owner's: another profile's news stays in its queue."""
+    import profiles
+
+    if not profiles.is_owner():
+        log.info("notification for %s: %s: %s", profiles.current(), title, message)
+        return
     sent = _send_telegram(f"{title}\n{message}")
     if IS_MAC:
         def esc(s: str) -> str:
@@ -95,13 +101,18 @@ APPROVALS: dict[str, dict] = {}  # id -> {"text", "title", "created", "answer": 
 
 
 def pending() -> list[dict]:
+    """The calling profile's open questions (another person's are never shown)."""
+    import profiles
+
     return [{"id": k, "title": v["title"], "text": v["text"], "created": v["created"]}
-            for k, v in APPROVALS.items() if v["answer"] is None]
+            for k, v in APPROVALS.items() if v["answer"] is None and v.get("profile") == profiles.current()]
 
 
 def answer(approval_id: str, allow: bool) -> bool:
+    import profiles
+
     item = APPROVALS.get(approval_id)
-    if not item or item["answer"] is not None:
+    if not item or item["answer"] is not None or item.get("profile") != profiles.current():
         return False
     item["answer"] = bool(allow)
     item["event"].set()
@@ -130,12 +141,16 @@ async def _dialog(title: str, text: str, timeout: int) -> bool:
 
 
 async def _web(title: str, text: str, timeout: int) -> bool:
+    import profiles
+
     approval_id = secrets.token_hex(4)
-    item = {"title": title, "text": text[:600], "created": time.time(), "answer": None, "event": asyncio.Event()}
+    item = {"title": title, "text": text[:600], "created": time.time(), "answer": None, "event": asyncio.Event(),
+            "profile": profiles.current()}
     APPROVALS[approval_id] = item
     where = os.environ.get("PUBLIC_URL", "").rstrip("/")
-    await asyncio.to_thread(_send_telegram, f"{title}\n{text[:600]}\n\nAllow or deny on the search page"
-                            + (f": {where}/?tab=agent" if where else "") + f" (within {timeout // 60} min).")
+    if profiles.is_owner():  # the Telegram bot is the owner's: another person's questions wait on their own search page
+        await asyncio.to_thread(_send_telegram, f"{title}\n{text[:600]}\n\nAllow or deny on the search page"
+                                + (f": {where}/?tab=agent" if where else "") + f" (within {timeout // 60} min).")
     try:
         await asyncio.wait_for(item["event"].wait(), timeout)
     except TimeoutError:
@@ -149,7 +164,9 @@ async def _web(title: str, text: str, timeout: int) -> bool:
 async def ask_user(text: str, title: str = "Browser action needs your approval", timeout: int | None = None) -> bool:
     """Allow/Deny from the user. Denies on timeout or any error, so nothing consequential happens unseen.
     timeout: seconds to wait (default APPROVAL_TIMEOUT: 90 for a dialog, 180 on the search page)."""
-    if _approval_mode() == "dialog" and IS_MAC:
+    import profiles
+
+    if _approval_mode() == "dialog" and IS_MAC and profiles.is_owner():  # a dialog on this Mac reaches only its owner
         return await _dialog(title, text, timeout or int(os.environ.get("APPROVAL_TIMEOUT", "90")))
     return await _web(title, text, timeout or int(os.environ.get("APPROVAL_TIMEOUT", "180")))
 
@@ -165,7 +182,9 @@ async def ask_or_pending(text: str, title: str = "Browser action needs your appr
     now = time.time()
     for key in [k for k, v in _ASKED.items() if v.get("answered") and now - v["answered"] > 600]:
         del _ASKED[key]
-    key = f"{title}\n{text}"
+    import profiles
+
+    key = f"{profiles.current()}\n{title}\n{text}"  # two people asking the same thing get their own answers
     item = _ASKED.get(key)
     if item is None:
         item = _ASKED[key] = {"task": asyncio.ensure_future(ask_user(text, title))}
