@@ -10,8 +10,10 @@
   uv run setup_cli.py export-env F       a .env for a Linux server (LLM keys resolved, auth token added)
   uv run setup_cli.py login-save SITE    save a site's username and password for the browser tool (asked here,
                                          never through the agent); login-list, login-remove SITE
-  uv run setup_cli.py profile-add NAME   a profile for another person: own token, Chrome, logins, watches, files;
-                                         profile-list, profile-token NAME (a new token), profile-remove NAME
+  uv run setup_cli.py profile-add NAME [--message FILE]   a profile for another person: own token, Chrome, logins,
+                                         watches, files; --message writes the onboarding message for their agent;
+                                         profile-list, profile-token NAME [--message FILE], profile-remove NAME
+  uv run setup_cli.py onboarding FILE    the same message for the owner's own computers (MCP_AUTH_TOKEN)
   uv run setup_cli.py --profile NAME CMD any command above for that person (e.g. telegram-login, login-save SITE)
 Set WSM_ENV_FILE to use another env file (tests)."""
 import argparse
@@ -20,6 +22,7 @@ import getpass
 import json
 import os
 import sys
+from pathlib import Path
 
 import accounts
 
@@ -170,6 +173,22 @@ async def run(args) -> int:
     return 0
 
 
+def write_onboarding(target: str, token: str) -> str:
+    """deploy/ONBOARDING.md with this server's address and the person's token filled in, written 0600: the one
+    message a person's agent needs to install ws and walk them through every login."""
+    server = os.environ.get("PUBLIC_URL", "").rstrip("/")
+    if not server:
+        raise ValueError("PUBLIC_URL is not set in .env: the message needs the server's public address")
+    text = (Path(__file__).with_name("deploy") / "ONBOARDING.md").read_text()
+    path = Path(target).expanduser()
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as out:
+        out.write(text.replace("__SERVER__", server).replace("__TOKEN_LINE__", "MCP_AUTH" + f"_TOKEN={token}")
+                  .replace("__TOKEN__", token))
+    os.chmod(path, 0o600)
+    return str(path)
+
+
 def profile_cmd(args) -> int:
     """Profiles: one per person, each with its own token, Chrome, logins, watches and files (profiles.py)."""
     import profiles
@@ -193,10 +212,14 @@ def profile_cmd(args) -> int:
         print(f"removed {args.name}" + (" and its files" if args.delete_files else
                                         f"; its files stay in state/profiles/{args.name}/ (--delete-files removes them)"))
         return 0
+    if args.message and not os.environ.get("PUBLIC_URL"):  # checked before any token is made or replaced
+        raise ValueError("PUBLIC_URL is not set in .env: the message needs the server's public address")
     token = profiles.add(args.name) if args.cmd == "profile-add" else profiles.new_token(args.name)
     print(f"{'made profile' if args.cmd == 'profile-add' else 'new token for'} {args.name}. Its token, shown only now:\n\n"
           f"  {token}\n\nGive it to that person only. It works at once (no restart). "
           f"Their sign-in page: PUBLIC_URL/signin?token=<token>")
+    if args.message:
+        print(f"\nThe message for their agent (install, sign-ins, Google, history): {write_onboarding(args.message, token)}")
     return 0
 
 
@@ -204,9 +227,14 @@ def main() -> int:
     p = argparse.ArgumentParser(description="web-search-mcp setup")
     p.add_argument("--profile", default="", help="act for this profile (setup_cli.py profile-list)")
     sub = p.add_subparsers(dest="cmd")
-    sub.add_parser("profile-add", help="a profile for another person; prints its token once").add_argument("name")
+    for name, text in (("profile-add", "a profile for another person; prints its token once"),
+                       ("profile-token", "a new token for a profile (the old one stops working)")):
+        pa = sub.add_parser(name, help=text)
+        pa.add_argument("name")
+        pa.add_argument("--message", metavar="FILE", help="also write the onboarding message for their agent (0600)")
     sub.add_parser("profile-list", help="the profiles on this server")
-    sub.add_parser("profile-token", help="a new token for a profile (the old one stops working)").add_argument("name")
+    sub.add_parser("onboarding", help="the onboarding message for the owner's own computers, with MCP_AUTH_TOKEN"
+                   ).add_argument("file")
     pr = sub.add_parser("profile-remove", help="forget a profile (its token stops working)")
     pr.add_argument("name")
     pr.add_argument("--delete-files", action="store_true", help="also delete its folder, logins included")
@@ -239,6 +267,12 @@ def main() -> int:
             print(f"error: no profile {args.profile!r}; see profile-list", file=sys.stderr)
             return 2
         profiles.PROFILE.set(args.profile)
+    if args.cmd == "onboarding":
+        if not os.environ.get("MCP_AUTH_TOKEN"):
+            print("error: MCP_AUTH_TOKEN is not set: this server has no token to hand out", file=sys.stderr)
+            return 2
+        print(f"written: {write_onboarding(args.file, os.environ['MCP_AUTH_TOKEN'])}")
+        return 0
     if args.cmd and args.cmd.startswith("profile-"):
         try:
             return profile_cmd(args)
