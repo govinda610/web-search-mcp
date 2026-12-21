@@ -34,6 +34,19 @@ def binary() -> str | None:
     return found if os.access(found, os.X_OK) else None
 
 
+def gws_env() -> dict:
+    """gwscli's environment. Another profile's gwscli gets a home of its own (state/profiles/NAME/home), so its
+    Google sign-in (~/.config/gws) is its own; the owner's is this account's."""
+    import profiles
+
+    env = {k: v for k, v in os.environ.items() if k in ("HOME", "PATH", "TMPDIR", "LANG")}
+    if not profiles.is_owner():
+        home = profiles.state_dir() / "home"
+        (home / ".config").mkdir(parents=True, exist_ok=True)
+        env |= {"HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config")}
+    return env
+
+
 def _clean(text: str) -> str:
     """Drop gwscli's 'SYSTEM INSTRUCTION FOR AGENTS' lines and keep the tail: never repeat them to an agent."""
     keep = [ln for ln in text.splitlines() if ln.strip() and "SYSTEM INSTRUCTION" not in ln and not ln.startswith("Refreshing")]
@@ -66,7 +79,7 @@ async def run(service: str, command: str, **flags) -> dict:
     if not exe:
         raise NeedsLogin(f"gwscli is not installed. Install: {INSTALL}")
     args = [exe, service, command, *[f"--{k}={v}" for k, v in flags.items() if v not in ("", None, False)]]
-    env = {k: v for k, v in os.environ.items() if k in ("HOME", "PATH", "TMPDIR", "LANG")}
+    env = gws_env()
     feed = b""
     for _ in range(3):
         proc = await asyncio.create_subprocess_exec(*args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
@@ -181,7 +194,8 @@ async def status() -> tuple[str, str]:
     if not binary():
         return "needs_login", "gwscli not installed"
     proc = await asyncio.create_subprocess_exec(binary(), "auth", "status", stdin=asyncio.subprocess.DEVNULL,
-                                                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+                                                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                                                env=gws_env())
     out, _ = await asyncio.wait_for(proc.communicate(), 20)
     scopes = re.findall(r"googleapis\.com/auth/([\w.\-]+)", out.decode(errors="replace"))
     ready = [s for s in ALLOWED if any(x.split(".")[0] == s or x.startswith(s) for x in scopes)]

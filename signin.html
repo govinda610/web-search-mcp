@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in: your agent browser</title>
+<style>
+body{margin:0;font:14px system-ui,sans-serif;background:#f4f4f5;color:#18181b}
+header{display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:8px;background:#fff;border-bottom:1px solid #ddd;position:sticky;top:0}
+input,select,button{font:inherit;padding:6px 8px;border:1px solid #ccc;border-radius:6px;background:#fff}
+button{cursor:pointer}#url{flex:1;min-width:200px}#text{min-width:160px}
+#screen{display:block;max-width:100%;margin:8px auto;border:1px solid #ccc;cursor:pointer;outline:none}
+#screen:focus{border-color:#2563eb}#msg{padding:4px 8px;color:#555}
+</style></head><body>
+<header>
+<button id="back" title="Back">&larr;</button>
+<input id="url" placeholder="Site to sign in to, e.g. linkedin.com/login"><button id="go">Open</button>
+<select id="tabs" title="Tabs"></select>
+<input id="text" placeholder="Type here, then Send (passwords too)"><button id="send">Send</button>
+<button data-key="Enter">Enter</button><button data-key="Tab">Tab</button><button data-key="Backspace">&#9003;</button>
+<button id="close" title="Close this tab">Close tab</button>
+</header>
+<div id="msg">This is your own agent browser on the server. Click in the picture to click there; click it once,
+then type with your keyboard, or use the box above. Your agents use whatever you sign in to here.</div>
+<img id="screen" tabindex="0" alt="your agent browser">
+<script>
+const H = {"x-requested-with": "web-search-ui"}, $ = id => document.getElementById(id);
+let info = {}, busy = false, typed = "";
+async function act(body) {
+  const r = await fetch("/ui/api/signin", {method: "POST", headers: {...H, "content-type": "application/json"}, body: JSON.stringify(body)});
+  if (!r.ok) $("msg").textContent = (await r.json()).error || r.statusText;
+  setTimeout(frame, 250);
+}
+async function frame() {
+  if (busy) return; busy = true;
+  try {
+    const r = await fetch("/ui/api/signin", {headers: H, cache: "no-store"});
+    if (!r.ok) { $("msg").textContent = (await r.json()).error || r.statusText; return; }
+    info = JSON.parse(r.headers.get("x-info") || "{}");
+    const old = $("screen").src; $("screen").src = URL.createObjectURL(await r.blob());
+    if (old) URL.revokeObjectURL(old);
+    if (document.activeElement !== $("url")) $("url").value = info.url || "";
+    const sel = $("tabs"), ids = (info.tabs || []).map(t => t.id).join();
+    if (sel.dataset.ids !== ids) { sel.dataset.ids = ids; sel.innerHTML = "";
+      for (const t of info.tabs || []) sel.add(new Option(t.title || "(blank)", t.id)); }
+    sel.value = info.tab || "";
+  } finally { busy = false; }
+}
+const img = $("screen");
+img.addEventListener("click", e => {
+  const box = img.getBoundingClientRect(), scale = (info.width || img.naturalWidth) / box.width;
+  img.focus(); act({type: "click", x: (e.clientX - box.left) * scale, y: (e.clientY - box.top) * scale});
+});
+img.addEventListener("wheel", e => { e.preventDefault(); act({type: "scroll", dy: e.deltaY}); }, {passive: false});
+function flush() { if (typed) { const t = typed; typed = ""; act({type: "text", text: t}); } }
+img.addEventListener("keydown", e => {
+  if (e.metaKey || e.ctrlKey) return;
+  if (e.key.length === 1) { typed += e.key; e.preventDefault(); clearTimeout(img.t); img.t = setTimeout(flush, 300); return; }
+  if (["Enter","Backspace","Tab","Escape","Delete","ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End","PageUp","PageDown"].includes(e.key)) {
+    e.preventDefault(); flush(); act({type: "key", key: e.key}); }
+});
+img.addEventListener("paste", e => { act({type: "text", text: e.clipboardData.getData("text")}); e.preventDefault(); });
+$("go").onclick = () => act({type: "open", url: $("url").value});
+$("url").addEventListener("keydown", e => { if (e.key === "Enter") act({type: "open", url: $("url").value}); });
+$("send").onclick = () => { act({type: "text", text: $("text").value}); $("text").value = ""; };
+$("text").addEventListener("keydown", e => { if (e.key === "Enter") $("send").click(); });
+document.querySelectorAll("[data-key]").forEach(b => b.onclick = () => act({type: "key", key: b.dataset.key}));
+$("back").onclick = () => act({type: "back"});
+$("close").onclick = () => act({type: "close"});
+$("tabs").onchange = () => act({type: "tab", id: $("tabs").value});
+setInterval(() => { if (!document.hidden) frame(); }, 800);
+frame();
+</script></body></html>

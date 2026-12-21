@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 import httpx
 
 import hostenv
+import profiles
 import store
 
 START_WAIT = 15 if sys.platform == "darwin" else 40  # seconds for a Chrome we started to open its debugging port
@@ -39,7 +40,8 @@ class LoginRequired(Exception):
 
 
 def endpoint() -> str | None:
-    return os.environ.get("CHROME_CDP_URL") or None
+    """The calling profile's Chrome (profiles.py): the owner's is CHROME_CDP_URL, anyone else's a port of their own."""
+    return profiles.chrome_url()
 
 
 async def _up(url: str) -> bool:
@@ -58,9 +60,10 @@ async def ensure_running() -> str:
         raise RuntimeError("No agent Chrome on this server (CHROME_CDP_URL is not set). The browser tool, logged-in "
                            "sites and Z-Library downloads need the machine that runs the logged-in Chrome: use its "
                            "web-search MCP (on the Mac: http://127.0.0.1:8765/mcp).")
+    profiles.touch()
     if await _up(url):
         return url
-    profile = os.environ.get("CHROME_PROFILE_DIR")
+    profile = profiles.chrome_dir()
     if not profile:
         raise RuntimeError(f"Chrome is not reachable at {url} and CHROME_PROFILE_DIR is not set to start it")
     host = urlparse(url).hostname or ""
@@ -79,8 +82,7 @@ async def ensure_running() -> str:
             raise RuntimeError("no Chrome or Chromium found: install one, or run `uv run playwright install chromium`, "
                                "or set CHROME_BIN")
         argv, env = await asyncio.to_thread(hostenv.chrome_command, binary, profile, port)
-        store.STATE.mkdir(parents=True, exist_ok=True)
-        with open(store.STATE / "chrome.log", "ab") as out:  # noqa: ASYNC230 - opened once, handed to Chrome
+        with open(profiles.state_dir() / "chrome.log", "ab") as out:  # noqa: ASYNC230 - opened once, handed to Chrome
             subprocess.Popen(argv, env=env, stdout=out, stderr=out, stdin=subprocess.DEVNULL,  # noqa: ASYNC220, S603
                              start_new_session=True)
     end = time.monotonic() + START_WAIT
@@ -95,7 +97,7 @@ async def ensure_running() -> str:
 # it is gone, so a tab left behind by a timeout, a cancelled call or a dropped connection is closed by sweep()
 # instead of piling up and eating memory.
 # One file for every process sharing this Chrome (tests use their own state/ dir, so not under it).
-TABS_FILE = Path(tempfile.gettempdir()) / "web-search-mcp" / "chrome-tabs.json"
+TABS_FILE = Path(tempfile.gettempdir()) / "web-search-mcp" / "chrome-tabs.json"  # the owner's Chrome; others: _tabs_file()
 TAB_MAX_AGE = 20 * 60  # a working tab open longer than this is stuck (the longest download waits about 7 min)
 LOGIN_TAB_TTL = 30 * 60  # a login page left open for the user
 IDLE_TAB_TTL = 15 * 60  # the browser tool's tab, unused this long
@@ -105,18 +107,26 @@ MAX_TABS = int(os.environ.get("CHROME_MAX_TABS", "6"))  # working tabs one proce
 _tab_slots = asyncio.Semaphore(MAX_TABS)
 _tab_ids: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()  # page -> target id
 _blank_seen: dict[str, float] = {}
-_last_sweep = 0.0
+_last_sweep: dict[str, float] = {}  # Chrome address -> last sweep
+
+
+def _tabs_file() -> Path:
+    """The calling profile's tab records: one file per Chrome, so one Chrome's sweep never sees another's tabs."""
+    if profiles.is_owner():
+        return TABS_FILE
+    return TABS_FILE.with_name(f"chrome-tabs-{urlparse(endpoint() or '').port}.json")
 
 
 @contextmanager
 def _tabs_locked():
     """The shared tab records, read and written under a file lock (tests and scripts share this Chrome)."""
-    TABS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with open(TABS_FILE.with_suffix(".lock"), "w") as lock:
+    path = _tabs_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_suffix(".lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        records = store.load_json(TABS_FILE)
+        records = store.load_json(path)
         yield records
-        store.save_json(TABS_FILE, records)
+        store.save_json(path, records)
 
 
 def _record(target_id: str, kind: str) -> None:
@@ -149,12 +159,11 @@ async def sweep(force: bool = False) -> list[str]:
     """Close the agent Chrome's leftover tabs: ones whose process is gone, stuck working tabs, login pages
     nobody used, the browser tool's idle tab, and orphaned blank tabs. Never the user's own tabs (they are
     not recorded), and never the last tab. Returns the URLs closed."""
-    global _last_sweep
-    base = os.environ.get("CHROME_CDP_URL", "").rstrip("/")
+    base = (endpoint() or "").rstrip("/")
     now = time.time()
-    if not base or (not force and now - _last_sweep < SWEEP_EVERY):
+    if not base or (not force and now - _last_sweep.get(base, 0) < SWEEP_EVERY):
         return []
-    _last_sweep = now
+    _last_sweep[base] = now
     try:
         async with httpx.AsyncClient(timeout=3) as c:
             pages = {t["id"]: t for t in (await c.get(f"{base}/json/list")).json() if t.get("type") == "page"}
@@ -189,14 +198,37 @@ async def sweep(force: bool = False) -> list[str]:
     return closed
 
 
+async def stop(url: str) -> None:
+    """Close a Chrome (Browser.close over its DevTools socket): its profile folder keeps the logins."""
+    import websockets  # installed with playwright
+
+    async with httpx.AsyncClient(timeout=3) as c:
+        ws_url = (await c.get(f"{url.rstrip('/')}/json/version")).json()["webSocketDebuggerUrl"]
+    async with websockets.connect(ws_url, max_size=None) as ws:
+        await ws.send(json.dumps({"id": 1, "method": "Browser.close"}))
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(ws.recv(), 5)
+
+
 async def sweep_forever() -> None:
-    """The HTTP server's background janitor."""
+    """The HTTP server's background janitor: every profile's leftover tabs; a profile's Chrome (never the owner's)
+    unused for PROFILE_IDLE_MINUTES is closed, and starts again on its next use."""
     while True:
         await asyncio.sleep(SWEEP_EVERY)
-        try:
-            await sweep(force=True)
-        except Exception:  # noqa: BLE001, S110 - a bad sweep must not stop the next one
-            pass
+        for name in profiles.names():
+            mark = profiles.PROFILE.set(name)
+            try:
+                url = endpoint()
+                if not url or not await _up(url):
+                    continue
+                if not profiles.is_owner(name) and profiles.idle_for(name) > profiles.IDLE_MINUTES * 60:
+                    await stop(url)
+                    continue
+                await sweep(force=True)
+            except Exception:  # noqa: BLE001, S110 - a bad sweep must not stop the next one
+                pass
+            finally:
+                profiles.PROFILE.reset(mark)
 
 
 async def _ensure_page(url: str) -> None:

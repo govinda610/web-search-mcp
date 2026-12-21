@@ -20,7 +20,13 @@ from pathlib import Path
 import personal_chat as pc
 from store import STATE
 
-SENT_LOG = STATE / "telegram-sent.jsonl"
+SENT_LOG = STATE / "telegram-sent.jsonl"  # the owner's; _sent_log() is the caller's
+
+
+def _sent_log():
+    import profiles
+
+    return SENT_LOG if profiles.is_owner() else profiles.state_dir() / SENT_LOG.name
 REPLY_WAIT = 25  # seconds to wait for a bot's reply
 MAX_FILE_BYTES = 2 * 1024**3
 BOT_TEXT_CAP = 2000
@@ -36,7 +42,7 @@ async def _session(work):
 
     from telethon import errors
 
-    if not pc.LOGIN_MARK.exists():
+    if not pc._login_mark().exists():
         raise pc.NeedsLogin("Telegram is not logged in. " + pc.TELEGRAM_STEPS)
     async with pc._tg_lock:
         await asyncio.sleep(max(0.0, pc._tg_last + pc.PACE_SECONDS - time.monotonic()))
@@ -44,7 +50,7 @@ async def _session(work):
         try:
             await client.connect()
             if not await client.is_user_authorized():
-                pc.LOGIN_MARK.unlink(missing_ok=True)
+                pc._login_mark().unlink(missing_ok=True)
                 raise pc.NeedsLogin("The Telegram session is no longer valid. " + pc.TELEGRAM_STEPS)
             return await work(client)
         except errors.RPCError as e:
@@ -56,8 +62,8 @@ async def _session(work):
 
 
 def _log(**row) -> None:
-    SENT_LOG.parent.mkdir(parents=True, exist_ok=True)
-    with SENT_LOG.open("a") as f:
+    _sent_log().parent.mkdir(parents=True, exist_ok=True)
+    with _sent_log().open("a") as f:
         f.write(json.dumps({"time": datetime.now(UTC).isoformat(timespec="seconds"), **row}, ensure_ascii=False) + "\n")
 
 

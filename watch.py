@@ -14,23 +14,30 @@ from store import STATE, load_json, save_json
 WATCHES = STATE / "watches.json"
 
 
+def _watches_file():
+    """The calling profile's list (profiles.py): each person has their own watches."""
+    import profiles
+
+    return WATCHES if profiles.is_owner() else profiles.state_dir() / WATCHES.name
+
+
 def add(query: str, category: str = "movies", min_quality: str = "WEB-DL") -> str:
-    watches = load_json(WATCHES)
+    watches = load_json(_watches_file())
     watches[query.lower()] = {"query": query, "category": category, "min_quality": min_quality}
-    save_json(WATCHES, watches)
+    save_json(_watches_file(), watches)
     return f"watching: {query} ({category}, min quality {min_quality})"
 
 
 def remove(query: str) -> str:
-    watches = load_json(WATCHES)
+    watches = load_json(_watches_file())
     if watches.pop(query.lower(), None) is None:
         return f"not watching: {query}"
-    save_json(WATCHES, watches)
+    save_json(_watches_file(), watches)
     return f"stopped watching: {query}"
 
 
 def list_watches() -> str:
-    watches = load_json(WATCHES)
+    watches = load_json(_watches_file())
     if not watches:
         return "no watches"
     return "\n".join(f"- {w['query']} ({w['category']}, min quality {w['min_quality']})"
@@ -40,7 +47,7 @@ def list_watches() -> str:
 async def check_all() -> list[str]:
     """Re-search every watch; notify (once per hit) on the best clean (non-cam, unflagged) result
     at or above its min_quality tier. Returns one status line per watch."""
-    watches = load_json(WATCHES)
+    watches = load_json(_watches_file())
     results = []
     for w in watches.values():
         try:
@@ -60,11 +67,11 @@ async def check_all() -> list[str]:
             w["last_notified"] = hit["title"]
             results.append(f"{w['query']}: notified ({hit['title']})")
     # re-read: a check takes minutes, and watches may have been added or removed meanwhile
-    latest = load_json(WATCHES)
+    latest = load_json(_watches_file())
     for key, w in watches.items():
         if key in latest and "last_notified" in w:
             latest[key]["last_notified"] = w["last_notified"]
-    save_json(WATCHES, latest)
+    save_json(_watches_file(), latest)
     return results
 
 
@@ -76,9 +83,18 @@ def notify(title: str, message: str) -> None:
 
 
 async def run_forever(interval_hours: float = 6) -> None:
+    import profiles
+
     while True:
-        for line in await check_all():
-            print(line)
+        for name in profiles.names():  # every person's release watches
+            mark = profiles.PROFILE.set(name)
+            try:
+                for line in await check_all():
+                    print(f"{name}: {line}")
+            except Exception as e:  # noqa: BLE001 - one profile's list must not stop the others
+                print(f"{name}: watch check failed: {e}")
+            finally:
+                profiles.PROFILE.reset(mark)
         await asyncio.sleep(interval_hours * 3600)
 
 

@@ -149,13 +149,17 @@ _route_cache: dict = {}
 
 
 def _cache_get(key):
-    hit = _route_cache.get(key)
+    import profiles
+
+    hit = _route_cache.get((profiles.current(), key))  # a route may be someone's signed-in Chrome: theirs alone
     if hit and time.time() - hit[0] < _CACHE_TTL:
         return hit[1]
 
 
 def _cache_put(key, value):
-    _route_cache[key] = (time.time(), value)
+    import profiles
+
+    _route_cache[(profiles.current(), key)] = (time.time(), value)
     trim(_route_cache)
 
 

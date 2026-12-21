@@ -66,7 +66,8 @@ CONTAINER_WAIT = 60  # seconds SearXNG then gets to answer before its own probe 
 LATEST = "alerts://latest"
 
 DB = STATE / "alerts.db"
-_conn: sqlite3.Connection | None = None
+_conn: sqlite3.Connection | None = None  # the owner's queue (DB)
+_others: dict[str, sqlite3.Connection] = {}  # other profiles' queues: state/profiles/NAME/alerts.db
 _bus = None  # the server's SubscriptionBus (set_bus); None = no push, the queue only
 
 SCHEMA = """
@@ -97,15 +98,28 @@ CREATE TABLE IF NOT EXISTS services (
 """
 
 
+def _open(path: Path) -> sqlite3.Connection:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, timeout=10, isolation_level=None, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.executescript(SCHEMA)
+    return conn
+
+
 def db() -> sqlite3.Connection:
-    """One connection per process; WAL, so stdio sessions can read while the HTTP server writes."""
+    """The calling profile's queue, one connection per process; WAL, so stdio sessions can read while the HTTP
+    server writes. Each profile (profiles.py) has its own watches and alerts."""
     global _conn
+    import profiles
+
+    if not profiles.is_owner():
+        name = profiles.current()
+        if name not in _others:
+            _others[name] = _open(profiles.state_dir(name) / "alerts.db")
+        return _others[name]
     if _conn is None:
-        DB.parent.mkdir(parents=True, exist_ok=True)
-        _conn = sqlite3.connect(DB, timeout=10, isolation_level=None, check_same_thread=False)
-        _conn.row_factory = sqlite3.Row
-        _conn.execute("PRAGMA journal_mode=WAL")
-        _conn.executescript(SCHEMA)
+        _conn = _open(DB)
     return _conn
 
 
@@ -381,9 +395,18 @@ async def run_forever(tick_seconds: int = 60) -> None:
     every HEALTH_INTERVAL seconds."""
     health_task = asyncio.create_task(_health_forever())
     try:
+        import profiles
+
         while True:
-            for line in await check_due():
-                log.info("alerts: %s", line)
+            for name in profiles.names():  # every profile's watches, each with its own Chrome and queue
+                mark = profiles.PROFILE.set(name)
+                try:
+                    for line in await check_due():
+                        log.info("alerts (%s): %s", name, line)
+                except Exception as e:  # noqa: BLE001 - one profile's broken queue must not stop the others
+                    log.warning("alerts (%s): %s", name, e)
+                finally:
+                    profiles.PROFILE.reset(mark)
             await asyncio.sleep(tick_seconds)
     finally:
         health_task.cancel()

@@ -15,6 +15,7 @@ import re
 from datetime import UTC, datetime
 from urllib.parse import urlparse
 
+import profiles
 import store
 
 NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
@@ -26,11 +27,11 @@ LOGIN = {"username", "password"}  # {{username}} and {{password}} are the saved 
 def path_of(name: str):
     if not NAME.fullmatch(name):
         raise ValueError(f"a procedure name is lowercase letters, digits, - or _ (got {name[:40]!r})")
-    return store.STATE / "procedures" / f"{name}.json"
+    return profiles.state_dir() / "procedures" / f"{name}.json"
 
 
 def names() -> list[str]:
-    return sorted(p.stem for p in (store.STATE / "procedures").glob("*.json"))
+    return sorted(p.stem for p in (profiles.state_dir() / "procedures").glob("*.json"))
 
 
 def load(name: str) -> dict:

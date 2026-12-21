@@ -53,9 +53,49 @@ def _allowed(request: Request, api: bool) -> bool:
 
     # With MCP_AUTH_TOKEN set, the middleware has already checked the token, so any host name may serve the page
     # (a domain behind nginx); without one, only this machine. API calls also need the page's own header (CSRF).
+    import profiles
+
     local = request.url.hostname in LOCAL_HOSTS or bool(httpauth.token())
+    profiles.PROFILE.set(request.headers.get(profiles.HEADER) or profiles.OWNER)  # whose page this is (httpauth set it)
     return local and (not api or request.headers.get(HEADER[0]) == HEADER[1])
 
+
+FILE_MAX = 25_000_000
+
+
+def _profile_files() -> dict:
+    """The caller's folders on this server: files (sent up for forms) and downloads (what its downloads saved)."""
+    import profiles
+
+    root = profiles.state_dir()
+    return {"files": root / "files", "downloads": root / "downloads"}
+
+
+async def _files(request: Request) -> Response:
+    """GET: list (or ?name=downloads/x.pdf: that file). POST raw bytes with x-file-name: saved under files/."""
+    folders = _profile_files()
+    if request.method == "POST":
+        name = re.sub(r"[^\w.\- ]", "_", Path(request.headers.get("x-file-name", "")).name)[:120]
+        if not name or name.startswith("."):
+            return JSONResponse({"error": "send the file name in x-file-name"}, status_code=400)
+        data = await request.body()
+        if not data or len(data) > FILE_MAX:
+            return JSONResponse({"error": f"a file of 1 byte to {FILE_MAX // 1_000_000} MB"}, status_code=400)
+        folders["files"].mkdir(parents=True, exist_ok=True)
+        (folders["files"] / name).write_bytes(data)
+        return JSONResponse({"saved": f"files/{name}", "bytes": len(data)})
+    wanted = request.query_params.get("name", "")
+    if wanted:
+        kind, _, rest = wanted.partition("/")
+        base = folders.get(kind)
+        path = (base / rest).resolve() if base and rest else None
+        if not path or not path.is_relative_to(base.resolve()) or not path.is_file():
+            return JSONResponse({"error": f"no file {wanted!r}"}, status_code=404)
+        return FileResponse(path, filename=path.name)
+    listing = [{"name": f"{kind}/{p.relative_to(base).as_posix()}", "bytes": p.stat().st_size,
+                "modified": int(p.stat().st_mtime)}
+               for kind, base in folders.items() if base.exists() for p in sorted(base.rglob("*")) if p.is_file()]
+    return JSONResponse(listing)
 
 def _json(data) -> str:
     return json.dumps(data, default=lambda o: sorted(o) if isinstance(o, set) else str(o))
@@ -246,6 +286,12 @@ def register(mcp, env: dict, fetch_page, media_download, book_download, server=N
             return Response("Open this page as http://127.0.0.1 or http://localhost.", status_code=403)
         return FileResponse(PAGE)
 
+    @mcp.custom_route("/signin", methods=["GET"], include_in_schema=False)
+    async def signin_page(request: Request) -> Response:
+        if not _allowed(request, api=False):
+            return Response("Open this page with your token: /signin?token=...", status_code=403)
+        return FileResponse(PAGE.with_name("signin.html"))
+
     @mcp.custom_route("/ui/api/{action}", methods=["GET", "POST"], include_in_schema=False)
     async def api(request: Request) -> Response:
         if not _allowed(request, api=True):
@@ -262,6 +308,18 @@ def register(mcp, env: dict, fetch_page, media_download, book_download, server=N
                 body = await request.json()
                 return JSONResponse({"ok": hostenv.answer(str(body.get("id", "")), bool(body.get("allow")))})
             return JSONResponse(hostenv.pending())
+        if action == "signin":  # the sign-in page: this profile's own Chrome, as pictures, with clicks and typing
+            import signin
+            try:
+                if request.method == "POST":
+                    return JSONResponse(await signin.act(await request.json()))
+                jpeg, info = await signin.frame()
+                return Response(jpeg, media_type="image/jpeg",
+                                headers={"x-info": json.dumps(info, ensure_ascii=True), "cache-control": "no-store"})
+            except Exception as e:  # noqa: BLE001 - shown on the page
+                return JSONResponse({"error": f"{type(e).__name__}: {str(e)[:200]}"}, status_code=502)
+        if action == "files":  # the caller's own files on this server: a resume to upload in, downloads to take out
+            return await _files(request)
         if action == "busy":  # deploy/restart.sh waits until this says idle, so a restart never cuts work off
             calls = {k: v for k, v in getattr(_server, "IN_FLIGHT", {}).items() if k not in ("server_status",)}
             downloads = [j["label"] for j in _jobs.values() if j["status"] == "running"]
@@ -317,12 +375,16 @@ def register(mcp, env: dict, fetch_page, media_download, book_download, server=N
         if not _allowed(request, api=True):
             return JSONResponse({"error": "forbidden"}, status_code=403)
         op = request.path_params["op"]
+        import profiles
+
+        person = profiles.current()  # _allowed set it from the request's token
+        runs_dir = agent.DEFAULTS["runs_dir"] if profiles.is_owner(person) else str(profiles.state_dir(person) / "agent-runs")
         if op == "config":
             return JSONResponse(agent.panel_config())
         if op == "runs":
-            return JSONResponse(agent.history())
+            return JSONResponse(agent.history(runs_dir))
         if op == "replay":
-            events = agent.replay(request.query_params.get("id", ""))
+            events = agent.replay(request.query_params.get("id", ""), runs_dir)
             return JSONResponse(events) if events else JSONResponse({"error": "no such run"}, status_code=404)
         if request.method != "POST":
             return JSONResponse({"error": f"unknown action {op}"}, status_code=404)
@@ -336,6 +398,8 @@ def register(mcp, env: dict, fetch_page, media_download, book_download, server=N
             return JSONResponse({"error": "send a question to run"}, status_code=400)
         cfg = agent.load_config(None, **agent.panel_overrides(body.get("config") or {}),
                                 server_url=f"{request.url.scheme}://{request.url.netloc}")
+        if not profiles.is_owner(person):  # someone else's run: their access only, ws commands only, their history
+            cfg = {**cfg, "token": profiles.run_token(person), "shell": "ws", "runs_dir": runs_dir}
 
         async def events():
             stop = asyncio.Event()

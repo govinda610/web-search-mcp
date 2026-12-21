@@ -1,7 +1,8 @@
 """Saved site logins for the browser tool. The agent never sees a password: it writes {{username}} and
 {{password}} (or calls browser(action='login')) and the server fills them in, only on the site the login belongs
 to. Stored in the macOS Keychain (service web-search-mcp-login) or, on Linux, in state/credentials.json (0600).
-Add one in a terminal: uv run setup_cli.py login-save github.com"""
+Add one in a terminal: uv run setup_cli.py login-save github.com
+Each profile (profiles.py) has its own: state/profiles/NAME/ and the Keychain service web-search-mcp-login:NAME."""
 import json
 import os
 import subprocess
@@ -9,9 +10,26 @@ import sys
 
 import store
 
-SERVICE = "web-search-mcp-login"
-SITES = store.STATE / "login-sites.json"      # site -> username (names only; the passwords are elsewhere)
-FILE = store.STATE / "credentials.json"        # the Linux store: site -> {"u", "p"}
+import profiles
+
+
+class _Where:
+    """The calling profile's store, looked up on each use."""
+
+    @property
+    def service(self) -> str:
+        return "web-search-mcp-login" + ("" if profiles.is_owner() else f":{profiles.current()}")
+
+    @property
+    def sites(self):
+        return profiles.state_dir() / "login-sites.json"   # site -> username (names only; the passwords are elsewhere)
+
+    @property
+    def file(self):
+        return profiles.state_dir() / "credentials.json"   # the Linux store: site -> {"u", "p"}
+
+
+_W = _Where()
 
 
 def _keychain() -> bool:
@@ -39,8 +57,8 @@ def covers(site: str, host: str) -> bool:
 def sites() -> dict:
     """Saved sites and their usernames."""
     if not _keychain():
-        return {k: v["u"] for k, v in store.load_json(FILE).items()}
-    return store.load_json(SITES)
+        return {k: v["u"] for k, v in store.load_json(_W.file).items()}
+    return store.load_json(_W.sites)
 
 
 def save(site: str, username: str, password: str) -> str:
@@ -48,29 +66,29 @@ def save(site: str, username: str, password: str) -> str:
     if not site or not password:
         raise ValueError("a site and a password are needed")
     if _keychain():
-        subprocess.run(["security", "add-generic-password", "-U", "-s", SERVICE, "-a", site,
+        subprocess.run(["security", "add-generic-password", "-U", "-s", _W.service, "-a", site,
                         "-w", json.dumps({"u": username, "p": password})], check=True, capture_output=True)
-        names = store.load_json(SITES)
+        names = store.load_json(_W.sites)
         names[site] = username
-        store.save_json(SITES, names)
+        store.save_json(_W.sites, names)
     else:
-        data = store.load_json(FILE)
+        data = store.load_json(_W.file)
         data[site] = {"u": username, "p": password}
-        store.save_json(FILE, data, private=True)
+        store.save_json(_W.file, data, private=True)
     return site
 
 
 def remove(site: str) -> bool:
     site = _norm(site)
     if _keychain():
-        subprocess.run(["security", "delete-generic-password", "-s", SERVICE, "-a", site], capture_output=True, check=False)
-        names = store.load_json(SITES)
+        subprocess.run(["security", "delete-generic-password", "-s", _W.service, "-a", site], capture_output=True, check=False)
+        names = store.load_json(_W.sites)
         found = names.pop(site, None) is not None
-        store.save_json(SITES, names)
+        store.save_json(_W.sites, names)
         return found
-    data = store.load_json(FILE)
+    data = store.load_json(_W.file)
     found = data.pop(site, None) is not None
-    store.save_json(FILE, data, private=True)
+    store.save_json(_W.file, data, private=True)
     return found
 
 
@@ -78,9 +96,9 @@ def get(site: str) -> tuple[str, str] | None:
     """(username, password) of a saved site, or None."""
     site = _norm(site)
     if not _keychain():
-        entry = store.load_json(FILE).get(site)
+        entry = store.load_json(_W.file).get(site)
         return (entry["u"], entry["p"]) if entry else None
-    r = subprocess.run(["security", "find-generic-password", "-s", SERVICE, "-a", site, "-w"],
+    r = subprocess.run(["security", "find-generic-password", "-s", _W.service, "-a", site, "-w"],
                        capture_output=True, text=True, check=False)
     if r.returncode != 0:
         return None

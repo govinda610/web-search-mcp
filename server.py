@@ -48,6 +48,7 @@ import mirrors
 import monitor
 import papers
 import personal
+import profiles
 import personal_chat
 import personal_google
 import providers
@@ -285,6 +286,12 @@ def _download_dir(save_dir: str) -> Path:
     if os.environ.get("DOWNLOADS", "1") == "0":  # a server whose disk is not where the user wants files
         raise ToolError("Downloads are off on this server (DOWNLOADS=0): files would land on the server, not on your "
                         "devices. Download through the web-search MCP on your own machine.")
+    if not profiles.is_owner():  # another person's files go to their own folder, never into the owner's (or Calibre's)
+        base = (profiles.state_dir() / "downloads").resolve()
+        sub = Path(save_dir).expanduser().name if save_dir else ""
+        folder = (base / sub).resolve() if sub and sub not in (".", "..") else base
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
     folder = Path(save_dir).expanduser().resolve()
     if os.environ.get("DOWNLOAD_ALLOW_ANY_DIR") == "1":
         return folder
@@ -1571,12 +1578,12 @@ async def alerts_subscribe(
     except ValueError as e:
         raise ToolError(str(e)) from e
     return (f"Watching #{w['id']} ({kind} {query!r}) every {interval_hours:g} h. The first check, within a minute, "
-            "only records what exists; new items after that appear in alerts(action=\"list\").")
+            "only records what exists; new items after that appear in watch(action=\"list\").")
 
 
 @mcp.tool(title="Stop a subscription", annotations=WRITES_FILES, structured_output=False)
 async def alerts_unsubscribe(
-    watcher_id: Annotated[int, Field(description="The watcher's number, as alerts(action=\"list\") shows it.")],
+    watcher_id: Annotated[int, Field(description="The watcher's number, as watch(action=\"list\") shows it.")],
 ) -> str:
     """Stop watching a source. Its alerts stay until read and cleared."""
     try:
@@ -1876,13 +1883,24 @@ def _client_key(context) -> str:
     tabs, element numbers and dialogs per client, so agents working at once don't disturb each other."""
     try:
         request = context.request_context.request
-        return (request.headers.get("x-wsm-client") or request.headers.get("mcp-session-id") or "default")[:80]
+        client = (request.headers.get("x-wsm-client") or request.headers.get("mcp-session-id") or "default")[:80]
     except Exception:  # noqa: BLE001 - stdio, or a call made inside the server
-        return "default"
+        client = "default"
+    name = profiles.current()
+    return client if profiles.is_owner(name) else f"{name}:{client}"  # two people's agents both called "ws"
+
+
+def _profile_of(context) -> str:
+    """The profile httpauth put on this request (from its token); the owner for stdio and calls made inside."""
+    try:
+        return context.request_context.request.headers.get(profiles.HEADER) or profiles.OWNER
+    except Exception:  # noqa: BLE001 - stdio, or a call made inside the server
+        return profiles.OWNER
 
 
 async def _call_tool_counted(name, arguments, context=None):
-    if context is not None:  # a call made inside the server (no request) keeps the client of whoever made it
+    if context is not None:  # a call made inside the server (no request) keeps the profile and client of whoever made it
+        profiles.PROFILE.set(_profile_of(context))
         browser_actions.CLIENT.set(_client_key(context))
     arguments = _normalize_args(name, arguments or {})
     arguments, ignored = _drop_unknown(name, arguments)
@@ -1908,6 +1926,17 @@ async def _call_tool_counted(name, arguments, context=None):
 
 
 mcp.call_tool = _call_tool_with_teaching_errors
+_read_resource = mcp.read_resource
+
+
+async def _read_resource_as_caller(uri, context=None):
+    """alerts://latest is per profile: read it as the profile the request's token belongs to."""
+    if context is not None:
+        profiles.PROFILE.set(_profile_of(context))
+    return await _read_resource(uri, context)
+
+
+mcp.read_resource = _read_resource_as_caller
 
 _list_tools = mcp.list_tools
 
