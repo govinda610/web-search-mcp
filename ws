@@ -7,8 +7,13 @@ longer than WS_MAX_CHARS: then the first WS_MAX_CHARS characters are printed, fo
 notice line, and the full text is saved to a file the agent can explore with grep/sed/head.
 Every server tool is reachable: `ws tools`, `ws help TOOL`, `ws find "need"`, `ws call TOOL '{json}'`.
 
-Env: MCP_URL (default http://127.0.0.1:8765/mcp), WS_MAX_CHARS (6000), WS_OUT_DIR (/tmp/ws-<user id>: one per user, so two users of one server never lock each other out).
+Env: MCP_URL (default http://127.0.0.1:8765/mcp), MCP_AUTH_TOKEN, WS_SESSION, WS_MAX_CHARS (6000), WS_OUT_DIR
+(/tmp/ws-<user id>: one per user, so two users of one server never lock each other out). Each is read from the
+environment, else from a .env beside this script, else from ~/.config/ws/env (NAME=value lines): an agent's bash
+often skips the shell profile, so a remote server's URL and token live in that file.
 """
+from __future__ import annotations  # python 3.7+: the stock macOS python3 is 3.9
+
 import json
 import os
 import re
@@ -16,26 +21,31 @@ import sys
 import urllib.request
 from pathlib import Path
 
-MCP_URL = os.environ.get("MCP_URL", "http://127.0.0.1:8765/mcp")
+_FILES = (os.path.join(os.path.dirname(os.path.realpath(__file__)), ".env"), os.path.expanduser("~/.config/ws/env"))
 
 
-def _token() -> str:
-    """MCP_AUTH_TOKEN from the environment, else from the .env beside this script (a server behind a token)."""
-    if os.environ.get("MCP_AUTH_TOKEN"):
-        return os.environ["MCP_AUTH_TOKEN"]
-    try:
-        with open(os.path.join(os.path.dirname(os.path.realpath(__file__)), ".env")) as f:
-            for line in f:
-                if line.startswith("MCP_AUTH_TOKEN="):
-                    return line.split("=", 1)[1].strip().strip("'\"")
-    except OSError:
-        pass
-    return ""
+def setting(name: str, default: str = "") -> str:
+    """A setting from the environment, else the .env beside this script, else ~/.config/ws/env."""
+    if os.environ.get(name):
+        return os.environ[name]
+    for path in _FILES:
+        try:
+            with open(path) as f:
+                for line in f:
+                    line = re.sub(r"^export\s+", "", line.strip())
+                    if line.startswith(f"{name}="):
+                        return line.split("=", 1)[1].strip().strip("'\"")
+        except OSError:
+            pass
+    return default
 
 
-TOKEN = _token()
-MAX_CHARS = int(os.environ.get("WS_MAX_CHARS", "6000"))
-OUT_DIR = Path(os.environ.get("WS_OUT_DIR") or (f"/tmp/ws-{os.getuid()}" if hasattr(os, "getuid") else "/tmp/ws"))
+MCP_URL = setting("MCP_URL", "http://127.0.0.1:8765/mcp")
+TOKEN = setting("MCP_AUTH_TOKEN")
+SESSION = setting("WS_SESSION", "ws")
+MAX_CHARS = int(setting("WS_MAX_CHARS", "6000"))
+OUT_DIR = Path(setting("WS_OUT_DIR") or (f"/tmp/ws-{os.getuid()}" if hasattr(os, "getuid") else os.path.join(
+    os.environ.get("TEMP", "."), "ws")))
 
 HELP = """ws: web tools. Run with the bash tool, e.g. bash: ws search "query". Long output is saved to a file; the notice says where.
   ws search QUERY [-n 5] [--days d] [--sites a.com,b.org]   web search; d = day|week|month|year
@@ -72,7 +82,7 @@ def die(message: str):
 def post(body: dict, session: str = "") -> tuple[dict | None, str]:
     """One JSON-RPC POST. Returns (reply or None, session id)."""
     headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
-               "X-WSM-Client": os.environ.get("WS_SESSION", "ws")}  # the browser's tabs belong to this name, not to this call
+               "X-WSM-Client": SESSION}  # the browser's tabs belong to this name, not to this call
     if session:
         headers["mcp-session-id"] = session
     if TOKEN:
