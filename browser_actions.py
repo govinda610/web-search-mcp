@@ -178,6 +178,8 @@ async def gate(tool: str, action: str, consequential: bool, force: bool = False,
     are only delete/remove and the page shows no sign of a signed-in user, it goes ahead (see ACCOUNT_ONLY)."""
     mode = os.environ.get("BROWSER_CONFIRM", "consequential").lower()
     if not force and (mode == "never" or (mode != "always" and not consequential)):
+        if consequential:  # nobody is asked; logged so an approvals audit can compare it with what was approved
+            audit(tool, "unasked", gated=False, action=action, **({"words": sorted(words)} if words else {}), **log)
         return ""
     if not force and mode != "always" and words and words <= ACCOUNT_ONLY and not _BIG_DELETE.search(action):
         log["signed_in"] = await signed_in_here()
