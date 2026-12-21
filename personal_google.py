@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import time
 from datetime import date, timedelta
 from pathlib import Path
@@ -250,6 +251,9 @@ async def connect(public_url: str = "") -> dict:
     exe = binary() or shutil.which("gwscli")
     if not exe:
         return {"status": "needs_setup", "url": None, "instructions": f"gwscli is not installed on this server. {INSTALL}"}
+    if sys.platform == "darwin" and not profiles.is_owner():  # macOS gwscli keeps tokens in the login Keychain, shared
+        return {"status": "needs_setup", "url": None, "instructions": "A second person's Google sign-in needs the Linux "
+                "server: on a Mac, gwscli keeps its tokens in the owner's Keychain."}
     signin = f"{public_url.rstrip('/')}/signin" if public_url else "the sign-in page (/signin)"
     new_client = _client_file()
     if new_client:  # register it (auth setup asks Y/N on stdin), then keep it out of the uploadable files
