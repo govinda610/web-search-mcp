@@ -609,8 +609,6 @@ async def _personal_status(name: str, deep: bool) -> tuple[str, str, str]:
     import personal_google
 
     if not profiles.is_owner():  # what another person can connect here, said plainly
-        if name == "chrome_history":
-            return "disabled", "the server's Chrome history is its owner's; yours stays on your own computer", ""
         if name in ("whatsapp", "telegram", "slack", "notion"):
             return "disabled", f"{name} can't be connected for this profile yet (ask the server's owner)", ""
     try:
@@ -669,6 +667,8 @@ def _record(s: dict, status: str, detail: str, error: str, checked: float) -> di
     ref = ".env: " + ", ".join(s["env"]) if s["env"] else (CREDENTIAL_REFS.get(s["name"], "keychain: web-search-mcp." + s["name"]) if s["group"] == "personal"
                                                          else "agent Chrome profile" if s["site"] else "")
     how = s["how_to_get"]
+    if s["name"] == "chrome_history" and (not profiles.is_owner() or not hostenv.IS_MAC):
+        how = "on your own computer: ws history push (again, or daily, to refresh)"
     if s["name"] == "google_account" and (not profiles.is_owner() or not hostenv.IS_MAC):
         how = "ws setup '{\"action\":\"connect\",\"source\":\"google_account\"}' walks you through it (about 10 minutes, once)"
     return {"source": s["name"], "title": s["title"], "group": s["group"], "status": status, "detail": detail,

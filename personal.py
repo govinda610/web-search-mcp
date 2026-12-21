@@ -30,18 +30,30 @@ def wrap(source_account: str, text: str) -> str:
     return f"{OPEN}\nsource_account: {source_account}\n{text}\n{CLOSE}"
 
 
-def _owner_only() -> None:
-    """Chrome history and bookmarks are this computer's own Chrome files: the server owner's, never another profile's."""
+PUSH_HINT = ("No Chrome history here yet. On your own computer run: ws history push (it sends a copy of your Chrome "
+             "history and bookmarks to your profile on this server; run it again, or daily, to refresh).")
+
+
+def pushed() -> list[tuple[str, Path]]:
+    """(label, folder) of the Chrome profiles the calling profile pushed from its own computer (ws history push)."""
     import profiles as wsm_profiles
 
-    if not wsm_profiles.is_owner():
-        raise RuntimeError("Chrome history and bookmarks are the files of this server's own Chrome, so they are its "
-                           "owner's. Your browsing history stays on your own computer.")
+    root = wsm_profiles.state_dir() / "chrome-history"
+    return [(f"laptop:{d.name}", d) for d in sorted(root.iterdir()) if d.is_dir()] if root.exists() else []
 
 
 def profiles() -> list[tuple[str, Path]]:
-    """(label, profile dir) for each Chrome profile to read: PERSONAL_CHROME_PROFILES (comma-separated paths),
-    else the agent profile (CHROME_PROFILE_DIR) and the default Chrome profile."""
+    """(label, profile dir) for each Chrome profile to read: what the caller pushed from its own computer, and for
+    the server's owner also this machine's Chrome: PERSONAL_CHROME_PROFILES (comma-separated paths), else the agent
+    profile (CHROME_PROFILE_DIR) and the default Chrome profile. Another person never sees this machine's Chrome."""
+    import profiles as wsm_profiles
+
+    if not wsm_profiles.is_owner():
+        return pushed()
+    return _local() + pushed()
+
+
+def _local() -> list[tuple[str, Path]]:
     spec = os.environ.get("PERSONAL_CHROME_PROFILES", "")
     paths = [p.strip() for p in spec.split(",") if p.strip()] or [os.environ.get("CHROME_PROFILE_DIR", ""), DEFAULT_CHROME]
     agent = os.environ.get("CHROME_PROFILE_DIR", "")
@@ -61,7 +73,10 @@ def profiles() -> list[tuple[str, Path]]:
 
 
 def _pick(profile: str) -> list[tuple[str, Path]]:
-    chosen = [p for p in profiles() if not profile or profile in p[0]]
+    found = profiles()
+    if not found:
+        raise RuntimeError(PUSH_HINT)
+    chosen = [p for p in found if not profile or profile in p[0]]
     if not chosen:
         raise ValueError(f"no Chrome profile matches {profile!r}; available: {[p[0] for p in profiles()] or 'none'}")
     return chosen
@@ -113,7 +128,6 @@ def _read_history(folder: Path, words: list[str], domain: str, since, until, lim
 async def history_search(query: str = "", domain: str = "", since: str = "", until: str = "", limit: int = 20,
                          profile: str = "") -> str:
     """Pages visited in Chrome, newest first, matching all words of query in title or URL."""
-    _owner_only()
     out = []
     for label, folder in _pick(profile):
         if not (folder / "History").exists():
@@ -136,7 +150,6 @@ def _walk(node: dict, path: str, found: list) -> None:
 
 async def bookmarks(query: str = "", folder: str = "", limit: int = 50, profile: str = "") -> str:
     """Chrome bookmarks, filtered by words in title/URL and by a folder-name substring."""
-    _owner_only()
     out = []
     for label, base in _pick(profile):
         if not (base / "Bookmarks").exists():
@@ -155,7 +168,12 @@ async def bookmarks(query: str = "", folder: str = "", limit: int = 50, profile:
 
 def chrome_status() -> tuple[str, str]:
     """(status, detail) for the accounts registry."""
+    import profiles as wsm_profiles
+
     found = profiles()
     if not found:
-        return "broken", "no Chrome History file found; set PERSONAL_CHROME_PROFILES"
-    return "ready", "profiles: " + ", ".join(label for label, _ in found)
+        return ("needs_login", PUSH_HINT) if not wsm_profiles.is_owner() else (
+            "broken", "no Chrome History file found; set PERSONAL_CHROME_PROFILES, or ws history push from your computer")
+    when = [time.strftime("%Y-%m-%d %H:%M", time.localtime((d / "History").stat().st_mtime))
+            for label, d in found if label.startswith("laptop:") and (d / "History").exists()]
+    return "ready", "profiles: " + ", ".join(label for label, _ in found) + (f" (pushed {max(when)})" if when else "")

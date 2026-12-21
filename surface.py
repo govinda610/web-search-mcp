@@ -302,7 +302,8 @@ def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged too
             domain: Annotated[str, Field(description="chrome_history only: one site, e.g. github.com.")] = "",
             folder: Annotated[str, Field(description="bookmarks only: one folder.")] = "",
             profile: Annotated[Literal["", "agent", "default"], Field(description=(
-                "chrome_history, bookmarks: which Chrome profile; empty = both."))] = "",
+                "chrome_history, bookmarks: which Chrome profile; empty = all (this machine's, and any pushed from "
+                "your computer with ws history push)."))] = "",
         ) -> str:
             """Read-only access to the user's own mail, calendar, Drive files, Chrome history and bookmarks,
             WhatsApp and Telegram. item reads one thing, query searches, neither lists (recent mail, chats,

@@ -97,6 +97,58 @@ async def _files(request: Request) -> Response:
                for kind, base in folders.items() if base.exists() for p in sorted(base.rglob("*")) if p.is_file()]
     return JSONResponse(listing)
 
+HISTORY_MAX = 300_000_000  # bytes once unpacked: a slim history of a few years is far less
+
+
+async def _history_push(request: Request) -> Response:
+    """POST gzip bytes; x-chrome-profile: a label, x-kind: history (a SQLite file with Chrome's urls table) or bookmarks
+    (Chrome's Bookmarks JSON). Saved in the caller's own state/.../chrome-history/LABEL/ for personal's history tools."""
+    import gzip
+    import sqlite3
+    import tempfile
+
+    import profiles
+
+    label = re.sub(r"[^a-z0-9-]+", "-", request.headers.get("x-chrome-profile", "").lower()).strip("-")[:40]
+    kind = request.headers.get("x-kind", "")
+    if not label or kind not in ("history", "bookmarks"):
+        return JSONResponse({"error": "send x-chrome-profile and x-kind: history|bookmarks"}, status_code=400)
+    body = await request.body()
+    if not body or len(body) > FILE_MAX:
+        return JSONResponse({"error": f"1 byte to {FILE_MAX // 1_000_000} MB, gzipped"}, status_code=400)
+    try:
+        data = gzip.decompress(body)
+    except (OSError, EOFError):
+        return JSONResponse({"error": "the body must be gzip"}, status_code=400)
+    if len(data) > HISTORY_MAX:
+        return JSONResponse({"error": "too big once unpacked; push fewer days (--days)"}, status_code=400)
+    folder = profiles.state_dir() / "chrome-history" / label
+    folder.mkdir(parents=True, exist_ok=True)
+    if kind == "bookmarks":
+        try:
+            if not isinstance(json.loads(data).get("roots"), dict):
+                raise ValueError
+        except (ValueError, AttributeError):
+            return JSONResponse({"error": "not a Chrome Bookmarks file"}, status_code=400)
+        target, count = folder / "Bookmarks", 0
+    else:
+        with tempfile.NamedTemporaryFile(dir=folder, suffix=".tmp", delete=False) as tmp:
+            tmp.write(data)
+        try:
+            db = sqlite3.connect(f"file:{tmp.name}?mode=ro", uri=True)
+            try:
+                count = db.execute("SELECT count(*) FROM urls WHERE last_visit_time >= 0 AND hidden >= 0 "
+                                   "AND url IS NOT NULL AND title IS NOT NULL AND visit_count >= 0").fetchone()[0]
+            finally:
+                db.close()
+        except sqlite3.Error:
+            Path(tmp.name).unlink(missing_ok=True)
+            return JSONResponse({"error": "not a Chrome history database"}, status_code=400)
+        Path(tmp.name).replace(folder / "History")
+        return JSONResponse({"saved": f"laptop:{label}", "kind": kind, "pages": count})
+    target.write_bytes(data)
+    return JSONResponse({"saved": f"laptop:{label}", "kind": kind, "pages": count})
+
 def _json(data) -> str:
     return json.dumps(data, default=lambda o: sorted(o) if isinstance(o, set) else str(o))
 
@@ -318,6 +370,8 @@ def register(mcp, env: dict, fetch_page, media_download, book_download, server=N
                                 headers={"x-info": json.dumps(info, ensure_ascii=True), "cache-control": "no-store"})
             except Exception as e:  # noqa: BLE001 - shown on the page
                 return JSONResponse({"error": f"{type(e).__name__}: {str(e)[:200]}"}, status_code=502)
+        if action == "history" and request.method == "POST":  # ws history push: the caller's own Chrome history
+            return await _history_push(request)
         if action == "files":  # the caller's own files on this server: a resume to upload in, downloads to take out
             return await _files(request)
         if action == "busy":  # deploy/restart.sh waits until this says idle, so a restart never cuts work off
