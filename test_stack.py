@@ -2817,6 +2817,58 @@ async def egress_tests():
        expired == "" and gone == "" and forgotten[0] is None, (expired, gone, forgotten))
     ok("egress: labels say exit or tor", egress.label(egress.TOR) == "tor" and egress.label("socks5h://127.0.0.1:1081") == "exit")
 
+    # YouTube captions: blocked directly -> the user's exit, remembered; a dead exit -> direct; all blocked -> direct's error
+    import requests
+    import youtube_transcript_api as yta
+
+    import sources
+    exit1, tried, blocked = "socks5h://127.0.0.1:1081", [], set()
+
+    class FakeCaptions:
+        def __init__(self, proxy_config=None):
+            self.proxy = proxy_config.to_requests_dict()["https"] if proxy_config else None
+
+        def fetch(self, vid, languages):
+            tried.append(self.proxy)
+            if self.proxy in blocked:
+                raise requests.ConnectionError("exit down") if self.proxy else yta.RequestBlocked(vid)
+            if vid == "nocaptions0":
+                raise yta.TranscriptsDisabled(vid)
+            return f"captions via {self.proxy}"
+
+    def captions(vid="aaaaaaaaaaa"):
+        tried.clear()
+        try:
+            return sources._fetch_captions(vid, ["en"]), list(tried)
+        except Exception as e:  # noqa: BLE001
+            return type(e).__name__, list(tried)
+
+    real_api = yta.YouTubeTranscriptApi
+    egress.ROUTES, egress._learned, egress._loaded = Path(tempfile.mkdtemp()) / "egress.json", {}, True
+    os.environ["EGRESS_PROXY"] = exit1
+    yta.YouTubeTranscriptApi = FakeCaptions
+    try:
+        open_ = captions()
+        blocked.add(None)
+        first, second, none_, pages = captions(), captions(), captions("nocaptions0"), egress.learned("youtube.com")
+        blocked.clear(); blocked.add(exit1)
+        dead, after = captions(), egress.learned(sources._CAPTIONS)
+        blocked.update({None, egress.TOR})
+        every = captions()
+    finally:
+        yta.YouTubeTranscriptApi = real_api
+        egress.ROUTES, egress._learned, egress._loaded = real_routes, real_learned, real_loaded
+        if real_env is None:
+            os.environ.pop("EGRESS_PROXY", None)
+        else:
+            os.environ["EGRESS_PROXY"] = real_env
+    ok("egress: YouTube captions go direct when YouTube allows it", open_ == ("captions via None", [None]), open_)
+    ok("egress: blocked YouTube captions leave from the user's exit, which is tried first next time (captions only)",
+       first == (f"captions via {exit1}", [None, exit1]) and second == (f"captions via {exit1}", [exit1]) and pages == "", (first, second, pages))
+    ok("egress: a video without captions is not retried through other exits", none_ == ("TranscriptsDisabled", [exit1]), none_)
+    ok("egress: a remembered captions exit that is down is forgotten and direct is used", dead == ("captions via None", [exit1, None]) and after == "", (dead, after))
+    ok("egress: when every route is blocked, YouTube's own error is shown", every == ("RequestBlocked", [None, exit1, egress.TOR]), every)
+
     # html_page: plain HTTP when it shows the marker; the stub (LibGen's nginx page) falls through to the browser stage
     class R:
         def __init__(self, text):

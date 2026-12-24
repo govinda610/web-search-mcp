@@ -8,6 +8,7 @@ from urllib.parse import quote, urlparse
 import httpx
 
 import chrome
+import egress
 import harvest
 import transcribe
 from providers import ProviderError
@@ -457,15 +458,40 @@ def _yt_id(url: str) -> str:
     return m.group(1)
 
 
+_CAPTIONS = "youtube-captions"  # egress route name: YouTube blocks an address for captions only, its pages still open
+
+
+def _fetch_captions(vid: str, languages: list[str]):
+    """A video's captions. YouTube refuses captions to many server addresses: then leave from another exit,
+    and remember the one that worked. When every route fails, the direct route's error is raised."""
+    from requests import RequestException
+    from youtube_transcript_api import RequestBlocked, YouTubeTranscriptApi
+    from youtube_transcript_api.proxies import GenericProxyConfig
+
+    known, errors = egress.learned(_CAPTIONS), {}
+    for proxy in egress.order(_CAPTIONS):
+        config = GenericProxyConfig(http_url=proxy, https_url=proxy) if proxy else None
+        try:
+            fetched = YouTubeTranscriptApi(proxy_config=config).fetch(vid, languages=languages)
+        except (RequestBlocked, RequestException) as e:  # this route is blocked or down
+            errors[proxy] = e
+            if proxy and proxy == known:
+                egress.forget(_CAPTIONS)
+            continue
+        if proxy and proxy != known:
+            egress.learn(_CAPTIONS, proxy)
+        return fetched
+    raise errors[None]
+
+
 async def youtube_transcript(url: str, lang: str = "en") -> str:
     """Transcript for a YouTube video (captions or auto-generated), one [mm:ss] mark about every
     30 seconds so passages can be cited. Free, no API key."""
-    from youtube_transcript_api import NoTranscriptFound, TranscriptsDisabled, YouTubeTranscriptApi
+    from youtube_transcript_api import NoTranscriptFound, TranscriptsDisabled
 
     vid = _yt_id(url)
-    api = YouTubeTranscriptApi()
     try:
-        fetched = await asyncio.to_thread(api.fetch, vid, languages=[lang, "en", "hi"])
+        fetched = await asyncio.to_thread(_fetch_captions, vid, [lang, "en", "hi"])
     except (NoTranscriptFound, TranscriptsDisabled):  # no captions at all: listen to the audio instead
         segments = await transcribe.transcribe(f"https://www.youtube.com/watch?v={vid}")
         return f"(video {vid}, no captions; transcribed locally with Whisper)\n" + _timed(segments)

@@ -512,7 +512,8 @@ instead of hitting the banner (`force=true` clicks by script). Every action is l
 Some sites are cut at the network level (an ISP blocklist: the connection never opens, or a filtering proxy swaps the
 certificate). A browser on the same network can't help; a second route out does. `egress.py` tries, for a host that can't be
 reached directly: **your own exit** (`EGRESS_PROXY=socks5h://127.0.0.1:1081`), then Tor. A host that needed an exit goes straight
-to it next time, and the `via` line says `+exit` or `+tor`.
+to it next time, and the `via` line says `+exit` or `+tor`. YouTube transcripts use the same exits when YouTube blocks this
+machine's address for captions, which it does to most servers.
 
 The exit is an SSH tunnel to a VPS you already have (an Oracle free-tier instance works): free, and the same on every OS
 because they all ship `ssh`. `deploy/egress/exit-server.sh` (on the VPS, as root) creates a user that can do nothing but open
