@@ -61,7 +61,7 @@ HELP = """ws: web tools. Run with the bash tool, e.g. bash: ws search "query". L
   ws live KIND QUERY                    stock currency crypto weather flights sports economy
   ws reviews KIND QUERY                 ratings: product place film tv book game app employer
   ws social URL [-n 10]                 reddit, x, bluesky, telegram, instagram, @handle, r/subreddit, whole lists
-  ws download TARGET [--format mp3]     save a book (md5 / Z-Library key), torrent (magnet) video (URL) or Telegram file (tg:...)
+  ws download TARGET [--format mp3] [--dir FOLDER]   save a book (md5 / Z-Library key), torrent (magnet) video (URL) or Telegram file (tg:...)
   ws telegram_files '{"action":"bots"}'   Telegram book bots (bots, ask, click, find)
   ws transcript URL [--episode words]   text of a video or podcast episode
   ws prices PRODUCT [--country US] [--history]   prices across stores, or price history
