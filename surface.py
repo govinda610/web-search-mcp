@@ -1,6 +1,7 @@
 """The merged tool surface: one tool per job, each dispatching to the existing single-purpose tools, which stay
 registered (callable by old clients, left out of tools/list). Fewer, clearer choices for small models."""
 import asyncio
+import os
 import re
 from typing import Annotated, Literal
 
@@ -160,6 +161,13 @@ def normalize_browser(args: dict) -> dict:
 def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged tool
     """Add the merged tools to mcp. s is the server module (its tool functions, policies and constants)."""
 
+    if os.environ.get("DOWNLOAD_ALLOW_ANY_DIR") == "1":  # what save_dir may be on this server
+        folders = ("Folder. Empty = ~/Downloads/books or ~/Downloads/media. Any folder works, e.g. an external drive "
+                   "(on a Mac: /Volumes/NAME/...) or Google Drive (~/Library/CloudStorage/GoogleDrive-ACCOUNT/My Drive/...).")
+    else:
+        folders = ("Folder inside the home folder, not hidden and not ~/Library. Empty = ~/Downloads/books or "
+                   "~/Downloads/media.")
+
     @mcp.tool(title="Download a file", annotations=WRITES, structured_output=False)
     async def download(
         target: Annotated[str, Field(description=(
@@ -170,7 +178,7 @@ def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged too
             description="Video/audio only: file format.")] = "mp4",
         max_height: Annotated[int, Field(description="Video only: highest resolution, e.g. 720, 1080. 0 = best.",
                                          ge=0, le=4320)] = 1080,
-        save_dir: Annotated[str, Field(description="Folder. Empty = ~/Downloads/books or ~/Downloads/media.")] = "",
+        save_dir: Annotated[str, Field(description=folders)] = "",
         playlist: Annotated[bool, Field(description="Video only: download a whole playlist/channel.")] = False,
         subtitles: Annotated[bool, Field(description="Video only: embed English subtitles.")] = False,
         wait_seconds: Annotated[int, Field(description=(
