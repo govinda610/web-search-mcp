@@ -513,8 +513,8 @@ NUDGE = "(Step budget used up.) Write your final answer now in plain text, from 
 
 
 def route_hint(question: str, cfg: dict) -> str:
-    """A nudge appended to a question that asks for a file: small models otherwise web-search for it, and web
-    search does not reach torrent indexes or app stores."""
+    """A nudge appended to a question that asks for a file: small models otherwise web-search for it, which finds
+    pages about the file; media_search searches the torrent indexes and app stores themselves."""
     import media  # the same intent rules the search page uses
 
     category = media.download_category(question)

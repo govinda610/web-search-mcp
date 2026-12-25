@@ -288,7 +288,7 @@ def format_results(catalog: list[dict], found: list[dict], notes: list[str], lim
         out = f"{head}\n  {meta}" if meta else head
         if r.get("url"):
             out += f"\n  {r['url']}"
-        if r.get("magnet"):  # the hash is enough for media_download; the title is already above
+        if r.get("magnet"):  # the hash is enough for download(target=...); the title is already above
             out += f"\n  {r['magnet'].split('&')[0]}"
         if r.get("download"):
             out += f"\n  download: {r['download']}"
@@ -329,6 +329,8 @@ def format_results(catalog: list[dict], found: list[dict], notes: list[str], lim
             head = "TORRENTS AND FILES" + (f" (every torrent: {'; '.join(sorted(common))})" if common else "")
             more = f"\n({len(primary) - limit} more; raise num_results to see them)" if len(primary) > limit else ""
             parts.append(f"{head}:\n" + "\n".join(line(r) for r in primary[:limit]) + more)
+            if any(r.get("magnet") for r in primary[:limit]):
+                parts.append('(To save a torrent: download(target="magnet:?xt=...") with its magnet line as shown.)')
         if secondary:
             more = f"\n({len(secondary) - limit} more)" if len(secondary) > limit else ""
             parts.append("STORES, APK AND DOWNLOAD PAGES:\n" + "\n".join(line(r) for r in secondary[:limit]) + more)

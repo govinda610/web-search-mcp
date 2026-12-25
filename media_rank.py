@@ -196,7 +196,7 @@ def query_platform(query: str) -> str:
 
 def download_category(query: str) -> str:
     """The media category a web query is really after ("red dead redemption apk" -> software), or "" when it
-    doesn't look like a download. Web search never reaches torrent indexes or app stores; media_search does."""
+    doesn't look like a download. media_search, not web search, is the tool that searches torrent indexes and app stores."""
     q = query.lower()
     return next((category for pattern, category in _INTENT if re.search(pattern, q)), "")
 
