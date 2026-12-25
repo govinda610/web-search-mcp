@@ -168,7 +168,8 @@ INSTRUCTIONS = """Local, keyless web research tools. Which to use:
 - the words of a video or podcast episode -> transcript
 - Reddit, X, Bluesky, Mastodon, Telegram, Instagram, LinkedIn, Facebook, Threads, TikTok, Quora, Discord -> social_fetch
 - research papers -> paper_search, then paper_fetch; pictures -> image_search
-- books, comics, film, TV, anime, games, music, software, subtitles -> media_search; to save one -> download;
+- books, comics, film, TV, anime, games, music, software/apps, subtitles, torrents -> media_search (it searches
+  torrent indexes, app stores, book libraries and download sites directly); to save one -> download(target=...);
   a book bot or file channel on Telegram -> telegram_files
 - use a web page (click, type, fill a form, scroll, upload) -> browser(action="open", url=...), then action="state",
   "click", "type" or "form"; action="close" when done. The user is asked before buying/sending/deleting
@@ -342,7 +343,8 @@ async def web_search(
     """Search the web. Returns numbered results: title, URL, date (when known) and snippet.
     For recent events use news_search.
     For papers use paper_search.
-    For books, films, anime and games use media_search."""
+    To find a book, film, episode, game, app, album or other file, use media_search: it searches the torrent
+    indexes, app stores, book libraries and download sites directly. Then download(target=...) saves it."""
     queries = [query] + [q for q in (more_queries or []) if q.strip()][:9]
     extras: dict = {}
     _extras_sink.set(extras)
@@ -411,8 +413,9 @@ async def web_search(
     if related := [r for r in extras.get("suggestions", []) if r.strip().lower() not in asked][:6]:
         out += "\nRelated searches: " + " · ".join(related) + "\n"
     if wanted := next((c for c in map(media.download_category, queries) if c), ""):
-        out += (f"\n(For the file itself use media_search category={wanted}: web search does not reach torrent "
-                "indexes or app stores.)\n")
+        out += (f'\n(To get the file: media_search(query="NAME", category="{wanted}") with only the item\'s name '
+                "searches the torrent indexes, app stores, book libraries and download sites directly; then "
+                "download(target=...) saves what it finds.)\n")
     if tip := hints.for_query(" ".join(queries), ENABLED):
         out += f"\n{tip}\n"
     if errors:
@@ -1210,7 +1213,8 @@ async def media_search(
     max_size_mb: Annotated[float, Field(description="Only files at most this big (MB), e.g. 4000. 0 = no limit.", ge=0)] = 0,
 ) -> str:
     """Find books, comics, magazines, manga, anime, films, TV, games, audiobooks, music, podcasts,
-    software and subtitles across many sources. Returns what it is (format, episodes, status) and where
+    software and subtitles. Searches the torrent indexes, app stores and package catalogs, book libraries
+    (LibGen, Anna's Archive, Z-Library) and download sites directly. Returns what it is (format, episodes, status) and where
     to get it: torrents with magnet and seeders, books with an md5 (both saved with download(target=...)),
     install commands for packages and app stores, or direct links."""
     catalog, found, notes = await media.search(query, category, num_results, sites, platform, format,

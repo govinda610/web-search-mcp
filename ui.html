@@ -1413,7 +1413,7 @@ function downloadsBlock() {  // a web query asking for a file: the media sources
   const h = state.hint, dl = state.downloads, label = MEDIA_LABEL[h.category] || pretty(h.category);
   const more = `<button class="act" type="button" data-hint>${icon("search")}<span>All results in Media → ${esc(label)}</span></button>`;
   if (h.category === "all") return notice("", "download", "Looking for a download?",
-    "Web search doesn't reach torrent indexes, book or app sites. Media searches them.", more);
+    "Media searches the torrent indexes, book libraries and app stores directly.", more);
   let body;
   if (!dl) body = `<p class="dim dl-wait">Searching the ${esc(label.toLowerCase())} sources…</p>` + skeleton(2);
   else if (!dl.results.length && !dl.catalog.length)
