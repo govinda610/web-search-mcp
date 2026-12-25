@@ -567,7 +567,7 @@ body[data-mode="agent"] #main, body[data-mode="agent"] #tools { display: none; }
          border-right: 1px solid var(--line-soft); background: var(--bg); }
 .chats-head { display: flex; gap: var(--s2); margin-bottom: var(--s3); }
 .chats-head .main { flex: 1; justify-content: center; }
-.side-open { position: sticky; top: calc(var(--head) + var(--s3)); justify-self: start; margin: var(--s3) 0 0 var(--s3); z-index: 2; }
+.side-open { position: sticky; top: calc(var(--head) + var(--s3)); justify-self: start; align-self: flex-start; margin: var(--s3) 0 0 var(--s3); z-index: 2; }
 .agent:not(.side-hidden) .side-open { display: none; }
 .chat { display: flex; flex-direction: column; min-width: 0; }
 .convo { flex: 1; width: 100%; max-width: 780px; margin: 0 auto; padding: var(--s5) var(--s4) var(--s4); display: grid;
@@ -590,17 +590,48 @@ body[data-mode="agent"] #main, body[data-mode="agent"] #tools { display: none; }
             cursor: pointer; }
 .more-btn:hover { color: var(--ink); }
 .msg-ai { display: grid; gap: var(--s3); min-width: 0; }
-.trace > summary { display: inline-flex; align-items: center; gap: var(--s2); max-width: 100%; cursor: pointer; list-style: none;
-                   color: var(--ink-3); font-size: var(--t-sm); }
-.trace > summary::-webkit-details-marker { display: none; }
-.trace > summary:hover { color: var(--ink); }
-.trace > summary .what { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.trace > summary .i { width: 14px; height: 14px; flex: none; transition: transform .2s var(--ease); }
-.trace[open] > summary .i { transform: rotate(180deg); }
-.trace.live > summary .led { animation: pulse 1.1s ease-in-out infinite; background: var(--warn); }
-.trace > .tape { display: grid; gap: var(--s2); margin-top: var(--s3); padding-left: var(--s3); border-left: 2px solid var(--line-soft); }
 .ai-out { display: grid; gap: var(--s3); }
 .ai-out:empty { display: none; }
+.flow { display: grid; gap: var(--s3); min-width: 0; }
+.flow:empty { display: none; }
+.thought { margin: 0; color: var(--ink); font-size: var(--t-md); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.think { border-left: 2px solid var(--line); padding-left: var(--s3); display: grid; gap: 4px; }
+.think-h { color: var(--ink-3); font-size: var(--t-xs); text-transform: uppercase; letter-spacing: .04em; }
+.think-body { color: var(--ink-2); font-size: var(--t-sm); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere;
+              max-height: 7.8em; overflow: hidden; }
+.think.open .think-body { max-height: none; }
+.call-h { display: flex; align-items: center; gap: var(--s2); width: 100%; min-height: 34px; padding: 0 var(--s3); border: 0;
+          background: none; color: inherit; font: inherit; font-size: var(--t-sm); text-align: left; cursor: pointer; }
+.call-h:hover { background: var(--raise); }
+.call-h .i { width: 14px; height: 14px; flex: none; color: var(--ink-3); transition: transform .2s var(--ease); }
+.call.open .call-h .i { transform: rotate(180deg); }
+.call .obs-args { display: none; }
+.call.open .obs-args { display: block; }
+.call .obs.out { max-height: 9.5em; overflow: hidden; }
+.call.open .obs.out { max-height: 480px; overflow: auto; }
+.call.live .obs.out:empty::before { content: "Running…"; color: var(--ink-3); }
+.more-out { justify-self: start; margin: 2px 0 var(--s2) var(--s3); border: 0; background: none; padding: 0; color: var(--ink-3);
+            font-size: var(--t-xs); cursor: pointer; }
+.more-out:hover { color: var(--ink); }
+.think .more-out { margin-left: 0; }
+.turn-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); min-height: 28px; color: var(--ink-3);
+             font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
+.turn-foot .what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }
+.turn-foot [data-agprompt] { margin-left: auto; }
+.turn-foot [data-agprompt][hidden] + [data-agretry] { margin-left: auto; }
+.sys-text { max-height: 360px; border: 1px solid var(--line-soft); border-radius: var(--r-sm); background: var(--panel); }
+.msg-ai.live .turn-foot .led { animation: pulse 1.1s ease-in-out infinite; background: var(--warn); }
+.msg-ai.retrying { opacity: .45; pointer-events: none; }
+.queue { display: grid; gap: var(--s1); }
+.q-head { margin: 0; color: var(--ink-3); font-size: var(--t-xs); }
+.queued { display: flex; align-items: center; gap: var(--s1); padding: var(--s1) var(--s1) var(--s1) var(--s3);
+          border: 1px dashed var(--line); border-radius: var(--r-md); background: var(--panel); }
+.queued .q-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); font-size: var(--t-sm); }
+@media (max-width: 960px) {
+  .side-open { background: var(--bg); border: 1px solid var(--line); box-shadow: 0 2px 10px #0002; }
+  .queued .act span { display: none; }
+  .queued .act[data-qnow] span { display: inline; }
+}
 .chats .hist h3 { margin: var(--s3) var(--s2) var(--s1); font-size: var(--t-xs); font-weight: 600; color: var(--ink-3);
                   text-transform: uppercase; letter-spacing: .04em; }
 .hist button[aria-current="true"] { background: var(--raise); color: var(--ink); }
@@ -631,40 +662,24 @@ body[data-mode="agent"] #main, body[data-mode="agent"] #tools { display: none; }
 .agent-empty { color: var(--ink-3); font-size: var(--t-sm); display: grid; gap: var(--s3); }
 .agent-empty p { margin: 0; max-width: 56ch; }
 .agent-ex { display: flex; flex-wrap: wrap; gap: var(--s2); }
-.stp { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: var(--s3); }
-.stp > .n { font: 500 var(--t-xs)/22px var(--mono); color: var(--ink-3); text-align: right; font-variant-numeric: tabular-nums; }
-.stp-body { display: grid; gap: var(--s2); min-width: 0; padding-bottom: var(--s1); }
 .call { border: 1px solid var(--line-soft); border-radius: var(--r-sm); background: var(--panel); min-width: 0; }
-.call summary { display: flex; align-items: center; gap: var(--s2); min-height: 32px; padding: 0 var(--s3); cursor: pointer;
-                list-style: none; font-size: var(--t-sm); }
-.call summary::-webkit-details-marker { display: none; }
-.call summary:hover { background: var(--raise); }
-.call summary .i { width: 14px; height: 14px; color: var(--ink-3); transition: transform .2s var(--ease); transform-box: fill-box; transform-origin: center; }
-.call[open] summary .i { transform: rotate(180deg); }
 .call b { font-weight: 600; color: var(--ink); white-space: nowrap; }
 .call .args { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
 .call .res { color: var(--ink-3); white-space: nowrap; font-size: var(--t-xs); }
 .call.err .res { color: var(--bad); }
 .call .led { background: var(--warn); }
-.call.sys { margin-bottom: var(--s2); }
 .seg.cats { flex-wrap: wrap; }
 .dl-block { max-width: 880px; margin-bottom: var(--s5); padding: var(--s4); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel); }
 .dl-block > h2.sec { display: flex; align-items: center; gap: var(--s2); margin-top: 0; }
 .dl-block > h2.sec .i { width: 16px; height: 16px; color: var(--accent, var(--ink-2)); }
 .dl-block .row:last-of-type { border-bottom: 0; }
 .obs-args { margin: 0; padding: var(--s2) var(--s3); border-top: 1px solid var(--line-soft); color: var(--ink-2); font-size: var(--t-xs); white-space: pre-wrap; word-break: break-word; }
-.peek { margin: -4px 0 0; padding: 0 var(--s3); color: var(--ink-3); font-size: var(--t-xs); white-space: pre-wrap; word-break: break-word; max-height: 4.8em; overflow: hidden; }
-.peek:empty, details[open] + .peek { display: none; }
-.think { border-left: 2px solid var(--line); padding-left: var(--s3); }
-.think summary { cursor: pointer; color: var(--ink-3); font-size: var(--t-xs); text-transform: uppercase; letter-spacing: .04em; }
-.think-body { margin-top: 4px; color: var(--ink-2); font-size: var(--t-sm); white-space: pre-wrap; max-height: 16em; overflow: auto; }
 .call.done .led { background: var(--ok); }
 .call.err .led { background: var(--bad); }
 .call.live .led { animation: pulse 1.1s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .35; } }
 .obs { margin: 0; padding: var(--s3); max-height: 320px; overflow: auto; border-top: 1px solid var(--line-soft);
        font: var(--t-xs)/1.55 var(--mono); color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; }
-.thought { margin: 0; color: var(--ink-2); font-size: var(--t-sm); }
 .note { display: flex; gap: var(--s2); align-items: baseline; margin: 0; font-size: var(--t-sm); color: var(--ink-2); }
 .note::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); flex: none; translate: 0 -1px; }
 .note.bad::before { background: var(--bad); }
@@ -695,7 +710,7 @@ body[data-mode="agent"] #main, body[data-mode="agent"] #tools { display: none; }
 .hist-empty { margin: 0; color: var(--ink-3); font-size: var(--t-sm); }
 .run > * { min-width: 0; }
 .cite { min-width: 0; }
-@media (prefers-reduced-motion: reduce) { .call.live .led, .call summary .i { animation: none; transition: none; } }
+@media (prefers-reduced-motion: reduce) { .call.live .led, .msg-ai.live .turn-foot .led, .call-h .i { animation: none; transition: none; } }
 </style>
 </head>
 <body>
@@ -812,6 +827,7 @@ body[data-mode="agent"] #main, body[data-mode="agent"] #tools { display: none; }
     <button class="act side-open" id="agentSideOpen" type="button" aria-label="Show chats"><svg class="i"><use href="#i-menu"/></svg><span>Chats</span></button>
     <section class="convo" id="agentRun" aria-live="polite" aria-label="Conversation"></section>
     <form class="agent-ask" id="agentForm" autocomplete="off">
+      <div class="queue" id="agentQueue" hidden></div>
       <div class="agent-box">
         <label class="vh" for="agentQ">Message</label>
         <textarea id="agentQ" rows="1" placeholder="Ask something that needs the web"></textarea>
@@ -2285,17 +2301,21 @@ function agMd(text) {  // the small subset answers use: paragraphs, bullets, **b
   }).join("");
 }
 const agArgs = a => Object.entries(a || {}).map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`).join("  ");
-function agNew(ev) {  // one turn: the question as the user's bubble, then the agent's reply with its steps folded
+function agNew(ev) {  // one turn: the question as the user's bubble, then the agent's work in order, then its answer
   $("agent").classList.remove("fresh");
   $("agentRun").querySelector(".agent-empty")?.remove();
+  if (AG.retrying) { agDropTurn(AG.retrying); AG.retrying = null; }  // the retried answer gives way to the new one
   const u = document.createElement("div");
   u.className = "msg-user";
   u.textContent = ev.question;
   const el = document.createElement("article");
-  el.className = "msg-ai";
+  el.className = "msg-ai live";
   el.dataset.run = ev.run_id;
-  el.innerHTML = `<details class="trace live"><summary><span class="led"></span><span class="what">Starting…</span>${icon("chev")}</summary>
-    <div class="tape"></div></details><div class="ai-out"></div>`;
+  el.innerHTML = `<div class="flow"></div><div class="ai-out"></div>
+    <div class="turn-foot"><span class="led"></span><span class="what">Starting…</span>
+      <button class="act" type="button" data-agprompt hidden aria-expanded="false">Prompt</button>
+      <button class="act" type="button" data-agretry hidden>${icon("retry")}<span>Retry</span></button></div>
+    <pre class="obs sys-text" hidden></pre>`;
   $("agentRun").append(u);
   if (ev.question.length > 600) {
     u.classList.add("long");
@@ -2305,61 +2325,57 @@ function agNew(ev) {  // one turn: the question as the user's bubble, then the a
     $("agentRun").append(more);
   }
   $("agentRun").append(el);
-  AG.cur = { el, tape: el.querySelector(".tape"), body: null, calls: new Map(), out: el.querySelector(".ai-out"),
+  AG.cur = { el, flow: el.querySelector(".flow"), calls: new Map(), out: el.querySelector(".ai-out"),
              what: el.querySelector(".what"), steps: 0, ncalls: 0 };
   AG.runId = ev.run_id;
   agScroll(true);
 }
-function agStatus(text) {  // the folded steps' one-line summary: what the agent is doing now
+function agDropTurn(el) {  // a turn and its question bubble (and its "Show all"), e.g. when it is retried
+  let prev = el.previousElementSibling;  // the page holds: question, its "Show all" (long ones only), the turn
+  if (prev?.classList.contains("more-btn")) { const before = prev.previousElementSibling; prev.remove(); prev = before; }
+  if (prev?.classList.contains("msg-user")) prev.remove();
+  el.remove();
+}
+function agStatus(text) {  // the turn's footer: what the agent is doing now
   const c = AG.cur;
   if (c) c.what.textContent = `${text} · ${plural(c.steps, "step")}${c.ncalls ? ` · ${plural(c.ncalls, "tool call")}` : ""}`;
 }
-function agScroll(force = false) {  // follow the conversation down, unless the reader scrolled up to look at something
+// Follow the conversation down while the reader is at the bottom; scrolling up to read stops it, scrolling back resumes.
+AG.pin = true;
+addEventListener("scroll", () => {
+  if (inAgent() && !AG.replaying) AG.pin = innerHeight + scrollY >= document.documentElement.scrollHeight - 120;
+}, { passive: true });
+function agScroll(force = false) {
   if (AG.replaying) return;
-  const near = innerHeight + scrollY > document.documentElement.scrollHeight - 220;
-  if (force || near) requestAnimationFrame(() => scrollTo({ top: document.documentElement.scrollHeight }));
+  if (force) AG.pin = true;
+  if (AG.pin) requestAnimationFrame(() => scrollTo({ top: document.documentElement.scrollHeight }));
 }
+new ResizeObserver(() => { if (inAgent() && AG.pin && !AG.replaying && AG.busy) agScroll(); }).observe($("agentRun"));
 function agEvent(ev) {
   const cur = AG.cur;
   if (ev.type === "start") return agNew(ev);
   if (!cur) return;
-  const add = html => { const d = document.createElement("div"); d.innerHTML = html; const n = d.firstElementChild; (cur.body || cur.tape).append(n); return n; };
+  const add = html => { const d = document.createElement("div"); d.innerHTML = html; const n = d.firstElementChild; cur.flow.append(n); return n; };
   if (ev.type === "step") {
-    const s = document.createElement("div");
-    s.className = "stp";
-    s.innerHTML = `<span class="n">${ev.n}</span><div class="stp-body"></div>`;
-    cur.tape.append(s);
-    cur.body = s.querySelector(".stp-body");
     cur.steps = ev.n;
     agStatus("Thinking");
-  } else if (ev.type === "prompt") {
-    const d = document.createElement("details");
-    d.className = "call sys";
-    d.innerHTML = `<summary><b>Prompt</b><span class="args">system message, question and ${plural(ev.tools?.length || 0, "tool")}</span>${icon("chev")}</summary>
-      <pre class="obs"></pre>`;
-    d.querySelector(".obs").textContent = `SYSTEM\n${ev.system}\n\nUSER\n${ev.user}\n\nTOOLS\n${(ev.tools || []).join(", ")}`;
-    cur.tape.append(d);
+  } else if (ev.type === "prompt") {  // what the model was given: behind the Prompt button in the turn's footer
+    cur.el.querySelector(".sys-text").textContent = `SYSTEM\n${ev.system}\n\nUSER\n${ev.user}\n\nTOOLS\n${(ev.tools || []).join(", ")}`;
+    cur.el.querySelector("[data-agprompt]").hidden = false;
   } else if (ev.type === "thinking") {
-    const d = document.createElement("details");
-    d.className = "think";
-    d.open = true;
-    d.innerHTML = `<summary>Thinking</summary><div class="think-body"></div>`;
+    const d = add(`<div class="think"><span class="think-h">Thinking</span><div class="think-body"></div></div>`);
     d.querySelector(".think-body").textContent = ev.text;
-    (cur.body || cur.tape).append(d);
+    agClamp(d.querySelector(".think-body"), d);
   } else if (ev.type === "text") add(`<p class="thought">${esc(ev.text)}</p>`);
   else if (ev.type === "tool_call") {
-    const d = document.createElement("details");
-    d.className = "call live";
     // call(tool, args) is the way in to every tool: show the tool it ran, with that tool's own arguments
     const via = ev.name === "call" && ev.args?.tool, name = via ? ev.args.tool : ev.name;
     let args = via ? ev.args.args : ev.args;
     if (typeof args === "string") { try { args = JSON.parse(args); } catch { args = { args }; } }
-    d.innerHTML = `<summary><span class="led"></span><b>${esc(name)}</b><span class="args mono">${esc(agArgs(args))}</span>
-      <span class="res mono num">running</span>${icon("chev")}</summary><pre class="obs-args mono"></pre><pre class="obs"></pre>`;
+    const d = add(`<div class="call live"><button class="call-h" type="button" aria-expanded="false"><span class="led"></span><b>${esc(name)}</b>
+      <span class="args mono">${esc(agArgs(args))}</span><span class="res mono num">running</span>${icon("chev")}</button>
+      <pre class="obs-args mono"></pre><pre class="obs out"></pre></div>`);
     d.querySelector(".obs-args").textContent = (via ? `call("${name}", …)\n` : "") + JSON.stringify(args || {}, null, 2);
-    const peek = document.createElement("p");
-    peek.className = "peek mono";
-    cur.body.append(d, peek);
     cur.calls.set(ev.id, d);
     cur.ncalls++;
     agStatus(`Running ${name} ${agArgs(args)}`.slice(0, 140));
@@ -2369,14 +2385,25 @@ function agEvent(ev) {
     d.classList.remove("live");
     d.classList.add(ev.error ? "err" : "done");
     d.querySelector(".res").textContent = `${ev.error ? "error · " : ""}${fmtN(ev.chars)} chars · ${secs(ev.ms)}`;
-    d.querySelector(".obs").textContent = ev.text.slice(0, 6000);
-    if (d.nextElementSibling?.classList.contains("peek"))
-      d.nextElementSibling.textContent = ev.text.split("\n").filter(l => l.trim()).slice(0, 3).join("\n").slice(0, 400);
+    const out = d.querySelector(".out");
+    out.textContent = ev.text.trim() ? ev.text.slice(0, 6000) + (ev.text.length > 6000 ? "\n…" : "") : "(no output)";
+    agClamp(out, d);
+    agStatus("Thinking");
   } else if (ev.type === "guard") add(`<p class="note">${esc(ev.message)}</p>`);
   else if (ev.type === "error") cur.out.insertAdjacentHTML("beforeend", `<p class="note bad">${esc(agFriendly(ev.message))}</p>`);
   else if (ev.type === "final") agFinal(ev);
   else if (ev.type === "done") agDone(ev);
   agScroll();
+}
+function agClamp(box, holder) {  // long thinking and tool output show their first lines; "Show all" opens the rest
+  requestAnimationFrame(() => {
+    if (box.scrollHeight <= box.clientHeight + 4 || holder.querySelector(":scope > .more-out")) return;
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "more-out"; b.textContent = "Show all";
+    b.onclick = () => { const open = holder.classList.toggle("open"); b.textContent = open ? "Show less" : "Show all";
+      holder.querySelector(".call-h")?.setAttribute("aria-expanded", open); };
+    holder.append(b);
+  });
 }
 function agFriendly(m) {
   if (/ConnectError|All connection attempts failed|Connection refused/i.test(m))
@@ -2385,7 +2412,6 @@ function agFriendly(m) {
 }
 function agFinal(ev) {
   const cur = AG.cur, f = ev.flags || {};
-  if (cur.body && !cur.body.children.length) cur.body.parentElement.remove();  // the answering step made no tool call
   const cites = (ev.urls || []).map(u => `<button class="cite" type="button" data-agurl="${esc(u)}" title="${esc(u)}">${icon("external")}<span>${esc(host(u) + (new URL(u).pathname.length > 1 ? new URL(u).pathname : ""))}</span></button>`).join("");
   const notes = [];
   if (f.urls_unverified?.length) notes.push(`${plural(f.urls_unverified.length, "link")} the model wrote did not come from a tool result, so ${f.urls_unverified.length === 1 ? "it was" : "they were"} removed.`);
@@ -2399,34 +2425,42 @@ function agDone(ev) {
   const c = AG.cur, s = ev.stats || {};
   if (!c) return;
   const bad = ev.status === "error", odd = ev.status === "stopped" || ev.status === "forced";
-  const trace = c.el.querySelector(".trace");
-  trace.classList.remove("live");
-  trace.querySelector(".led").style.background = `var(--${bad ? "bad" : odd ? "warn" : "ok"})`;
+  c.el.classList.remove("live");
+  c.el.querySelector(".turn-foot .led").style.background = `var(--${bad ? "bad" : odd ? "warn" : "ok"})`;
   c.what.textContent = [ev.status === "forced" ? "answered at the step limit" : ev.status === "answered" ? "" : ev.status,
     plural(s.steps || 0, "step"), plural(s.tool_calls || 0, "tool call"),
     `${fmtN((s.tokens_in || 0) + (s.tokens_out || 0))} tokens`, secs((ev.seconds || 0) * 1000)].filter(Boolean).join(" · ");
   // the composer continues this conversation, even after a run cut off part-way: the next turn gets all it found
   if (ev.run_id && (!bad || s.steps)) { AG.chat = ev.run_id; store.set("agent:chat", ev.run_id); }
-  if (!AG.replaying) { agHistory(); agScroll(); }
+  if (!AG.replaying) { agLatest(); agHistory(); agScroll(); }
+}
+function agLatest() {  // only the newest answer of a chat can be retried (a later turn was built on the others)
+  const turns = [...$("agentRun").querySelectorAll(".msg-ai")];
+  turns.forEach((t, i) => { t.querySelector("[data-agretry]").hidden = AG.busy || i !== turns.length - 1 || t.classList.contains("live"); });
 }
 function agBusy(on) {
   AG.busy = on;
-  $("agentGo").hidden = on; $("agentStop").hidden = !on;
+  $("agentStop").hidden = !on;
+  $("agentGo").textContent = on ? "Queue" : "Send";
+  $("agentGo").title = on ? "Send this when the current answer is done" : "";
+  agLatest();
   if (!on) $("agentQ").focus();
 }
 function agNewChat() {
   if (AG.busy) return;
-  AG.chat = ""; AG.cur = null; store.set("agent:chat", "");
+  AG.chat = ""; AG.cur = null; AG.queue = []; store.set("agent:chat", "");
+  agQueueShow();
   agEmpty();
   agHistory();
   $("agentQ").focus();
 }
-async function agRun(question, parent = "") {
+async function agRun(question, parent = "", retry = "") {
   agBusy(true);
+  AG.userStopped = false;
   AG.ctrl = new AbortController();
   try {
     const r = await fetch("/ui/api/agent/run", { method: "POST", headers: JSON_H, signal: AG.ctrl.signal,
-      body: JSON.stringify({ question, config: AG.cfg, ...(parent ? { parent } : {}) }) });
+      body: JSON.stringify({ question, config: AG.cfg, ...(parent ? { parent } : {}), ...(retry ? { retry } : {}) }) });
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `${r.status} ${r.statusText}`);
     const reader = r.body.getReader(), dec = new TextDecoder();
     let buf = "", finished = false;
@@ -2445,12 +2479,57 @@ async function agRun(question, parent = "") {
     }
     if (!finished) throw new TypeError("connection closed");
   } catch (e) {
-    if (e.name !== "AbortError") agEvent({ type: "error", message: e instanceof TypeError  // Safari says "Load failed"
+    if (AG.retrying) { AG.retrying.classList.remove("retrying"); AG.retrying = null; toast(e.message); }  // the old answer stays
+    else if (e.name !== "AbortError") agEvent({ type: "error", message: e instanceof TypeError  // Safari says "Load failed"
       ? "Lost the connection to the server (it was restarted or stopped). The steps so far are saved: ask a follow-up to carry on."
       : e.message });
     else agEvent({ type: "done", status: "stopped", stats: {}, seconds: 0 });
   }
   agBusy(false);
+  agQueueNext();
+}
+// Messages typed while the agent works wait here and go out one by one, each as a follow-up, when a run ends.
+// Stop pauses the queue (the messages stay, each with Send now); Send now stops the current run and sends that one.
+AG.queue = [];
+function agQueueShow() {
+  const box = $("agentQueue"), q = AG.queue;
+  box.hidden = !q.length;
+  box.innerHTML = q.length ? `<p class="q-head">${AG.busy && !AG.userStopped ? "Sends when the current answer is done" : "Waiting: press Send now"}</p>`
+    + q.map((t, i) => `<div class="queued"><span class="q-text">${esc(t)}</span>
+      <button class="act" type="button" data-qnow="${i}"><span>Send now</span></button>
+      <button class="act" type="button" data-qedit="${i}">Edit</button>
+      <button class="act" type="button" data-qdel="${i}" aria-label="Remove">${icon("x")}</button></div>`).join("") : "";
+}
+function agQueueNext() {
+  if (!AG.queue.length) return agQueueShow();
+  if (AG.userStopped) return agQueueShow();  // a Stop the user pressed: keep the rest until they say
+  const next = AG.queue.shift();
+  agQueueShow();
+  agRun(next, AG.chat || "");
+}
+function agQueueAct(t) {
+  const i = +(t.dataset.qnow ?? t.dataset.qedit ?? t.dataset.qdel);
+  const [text] = AG.queue.splice(i, 1);
+  if (text === undefined) return;
+  if (t.dataset.qedit !== undefined) { $("agentQ").value = text; agGrow(); $("agentQ").focus(); }
+  else if (t.dataset.qnow !== undefined) {
+    AG.queue.unshift(text);
+    if (AG.busy) { agStopRun(); AG.userStopped = false; }  // the run ends, then this one goes out first
+    else { AG.userStopped = false; agQueueNext(); return; }
+  }
+  agQueueShow();
+}
+function agStopRun() {
+  AG.userStopped = true;
+  post("agent/stop", { run_id: AG.runId }).catch(() => {});
+  setTimeout(() => AG.busy && AG.ctrl?.abort(), 8000);  // the server ends the run itself; this is only a safety net
+  agQueueShow();
+}
+function agRetry(el) {  // the same question again from the same point; the old answer is deleted once the new one starts
+  if (AG.busy || !el?.dataset.run) return;
+  AG.retrying = el;
+  el.classList.add("retrying");
+  agRun("", "", el.dataset.run);  // the server takes the question and the point to start from out of the old run
 }
 async function agHistory() {  // one entry per conversation: a run and every follow-up of it, newest conversation first
   let rows = [];
@@ -2492,6 +2571,10 @@ async function agOpenThread(rootId) {  // show a whole conversation, oldest turn
     }
   } catch (e) { toast(e.message); }
   AG.replaying = false;
+  AG.pin = true;
+  AG.queue = [];
+  agQueueShow();
+  agLatest();
   AG.chat = runs[runs.length - 1];
   store.set("agent:chat", AG.chat);
   if (!$("agentRun").children.length) agEmpty();
@@ -2543,7 +2626,10 @@ function closeAgent() {
 $("agentForm").addEventListener("submit", e => {
   e.preventDefault();
   const q = $("agentQ").value.trim();
-  if (q && !AG.busy) { $("agentQ").value = ""; agGrow(); agRun(q, AG.chat || ""); }  // continues the open chat
+  if (!q) return;
+  $("agentQ").value = ""; agGrow();
+  if (AG.busy) { AG.queue.push(q); agQueueShow(); agScroll(true); }  // sent as a follow-up when this run ends
+  else agRun(q, AG.chat || "");  // continues the open chat
 });
 $("agentQ").addEventListener("keydown", e => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("agentForm").requestSubmit(); }
@@ -2552,13 +2638,25 @@ $("agentQ").addEventListener("input", agGrow);
 $("agentNew").addEventListener("click", agNewChat);
 $("agentSideClose").addEventListener("click", () => agSide(false));
 $("agentSideOpen").addEventListener("click", () => agSide(true));
-$("agentStop").addEventListener("click", () => {
-  post("agent/stop", { run_id: AG.runId }).catch(() => {});
-  setTimeout(() => AG.busy && AG.ctrl?.abort(), 8000);  // the server ends the run itself; this is only a safety net
-});
+$("agentStop").addEventListener("click", agStopRun);
 $("agent").addEventListener("click", e => {
-  const t = e.target.closest("[data-agmode],[data-agex],[data-agthread],[data-agurl]");
+  const t = e.target.closest("[data-agmode],[data-agex],[data-agthread],[data-agurl],[data-agretry],[data-agprompt],[data-qnow],[data-qedit],[data-qdel],.call-h");
   if (!t) return;
+  if (t.matches(".call-h")) {  // a tool call's header opens its arguments and whole output
+    const d = t.closest(".call"), open = d.classList.toggle("open");
+    t.setAttribute("aria-expanded", open);
+    const more = d.querySelector(":scope > .more-out");
+    if (more) more.textContent = open ? "Show less" : "Show all";
+    return;
+  }
+  if (t.dataset.agretry !== undefined) return agRetry(t.closest(".msg-ai"));
+  if (t.dataset.agprompt !== undefined) {
+    const pre = t.closest(".msg-ai").querySelector(".sys-text");
+    pre.hidden = !pre.hidden;
+    t.setAttribute("aria-expanded", !pre.hidden);
+    return;
+  }
+  if (t.dataset.qnow !== undefined || t.dataset.qedit !== undefined || t.dataset.qdel !== undefined) return agQueueAct(t);
   if (t.dataset.agmode) { AG.cfg.mode = t.dataset.agmode; agSave(); agControls(); agSetSummary(); }
   else if (t.dataset.agex) { $("agentQ").value = t.dataset.agex; $("agentForm").requestSubmit(); }
   else if (t.dataset.agthread) agOpenThread(t.dataset.agthread);

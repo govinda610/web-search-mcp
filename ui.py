@@ -433,8 +433,8 @@ def register(mcp, env: dict, fetch_page, media_download, book_download, server=N
 
         person = profiles.current()  # _allowed set it from the request's token
         runs_dir = agent.DEFAULTS["runs_dir"] if profiles.is_owner(person) else str(profiles.state_dir(person) / "agent-runs")
-        if op == "config":
-            return JSONResponse(agent.panel_config())
+        if op == "config":  # in a thread: listing the plans' models is a few HTTP calls the first time
+            return JSONResponse(await asyncio.to_thread(agent.panel_config))
         if op == "runs":
             return JSONResponse(agent.history(runs_dir))
         if op == "replay":
@@ -448,6 +448,14 @@ def register(mcp, env: dict, fetch_page, media_download, book_download, server=N
             if stop:
                 stop.set()
             return JSONResponse({"stopped": bool(stop)})
+        retry = str(body.get("retry") or "")
+        if op == "run" and retry:  # the same question again, from the same point: the old answer is deleted
+            if retry in _agent_stops:
+                return JSONResponse({"error": "that run is still going: stop it first"}, status_code=400)
+            try:
+                body = {**body, **agent.retry_of(retry, runs_dir)}
+            except ValueError as e:
+                return JSONResponse({"error": str(e)}, status_code=400)
         if op != "run" or not str(body.get("question", "")).strip():
             return JSONResponse({"error": "send a question to run"}, status_code=400)
         cfg = agent.load_config(None, **agent.panel_overrides(body.get("config") or {}),
@@ -463,6 +471,8 @@ def register(mcp, env: dict, fetch_page, media_download, book_download, server=N
                     if ev["type"] == "start":
                         run_id = ev["run_id"]
                         _agent_stops[run_id] = stop
+                        if retry:  # only once the new run has started, so a failed retry keeps the old answer
+                            agent.forget(retry, runs_dir)
                     yield _json(ev) + "\n"
             finally:
                 stop.set()  # the page went away: stop the model call
