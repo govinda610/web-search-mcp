@@ -1,7 +1,7 @@
 """LLM calls: MCP sampling (the connected client's own model) first when available, else
 coding-plan models configured in pi. Graceful: returns None on failure.
 
-Provider chain: zai glm-5.3-flash -> qwen qwen3.8-flash -> minimax MiniMax-M2.7. Endpoints come from
+Provider chain: zai glm-5.3-flash -> qwen qwen3.8-flash -> minimax MiniMax-M2.7 -> kimi k3.2-flash. Endpoints come from
 pi's models-store.json with keys in auth.json (older pi: both in models.json); each speaks
 anthropic-messages or openai-completions. Quota-tracked as llm:<name>."""
 import json
@@ -22,8 +22,9 @@ _PI = Path(os.path.expanduser(os.environ.get("PI_AGENT_DIR") or "~/.pi/agent"))
 _MODELS_FILE = _PI / "models.json"  # older pi: baseUrl and apiKey per provider
 _STORE_FILE, _AUTH_FILE = _PI / "models-store.json", _PI / "auth.json"  # current pi
 last_error = ""  # why the most recent ask() came back empty, for callers that report it
-_CHAIN = [("zai", "glm-5.3-flash"), ("qwen", "qwen3.8-flash"), ("minimax", "MiniMax-M2.7")]
-_ALIASES = {"qwen": ("qwen", "qwen-token-plan-individual")}  # pi's name for the same plan
+_CHAIN = [("zai", "glm-5.3-flash"), ("qwen", "qwen3.8-flash"), ("minimax", "MiniMax-M2.7"), ("kimi", "k3.2-flash")]
+_ALIASES = {"qwen": ("qwen", "qwen-token-plan-individual"), "kimi": ("kimi-coding",)}  # pi's names for the same plans
+_PI_KEY_ENV = {"kimi": "KIMI_API_KEY"}  # pi reads these plans' keys from the environment, not auth.json
 
 
 def _read(path: Path) -> dict:
@@ -58,13 +59,14 @@ _ENDPOINTS = {
     "zai": ("https://api.z.ai/api/coding/paas/v4", "openai-completions"),
     "qwen": ("https://token-plan.maas.qwencloudapi.com/compatible-mode/v1", "openai-completions"),
     "minimax": ("https://api.minimax.io/anthropic", "anthropic-messages"),
+    "kimi": ("https://api.kimi.com/coding/v1", "openai-completions"),
 }
 _KNOWN_LIMITS = {"glm-5.3-flash": (1_000_000, 131_072), "qwen3.8-flash": (1_000_000, 131_072),
                  "MiniMax-M2.7": (204_800, 131_072)}  # (context, max output) when pi's record is absent
 
 
 def _from_env(name: str, model: str):
-    key = os.environ.get(f"LLM_{name.upper()}_API_KEY", "")
+    key = os.environ.get(f"LLM_{name.upper()}_API_KEY", "") or os.environ.get(_PI_KEY_ENV.get(name, "-"), "")
     if not key:
         return None
     base, api = _ENDPOINTS[name]
@@ -95,11 +97,41 @@ def _providers():
     return out
 
 
+_NOT_CHAT = re.compile(r"image|video|audio|tts|asr|^wan|happywan|^auto$|decision-model|legal", re.I)
+# Listed by a plan's /models but refused when called (checked 2026-12-25): not in the subscription, or retired.
+_REFUSED = {"glm-5.3-flashx", "k3.1-pro-highspeed", "kimi-for-coding-highspeed", "MiniMax-M2", "MiniMax-M2.1",
+            "MiniMax-M2.1-highspeed", "MiniMax-M4-Highspeed"}
+_listed: dict[str, tuple[float, list[str]]] = {}  # provider -> (when, model ids its /models endpoint gave)
+
+
+def _plan_models(name: str) -> list[str]:
+    """The chat models a plan's own /models endpoint lists (older and smaller ones pi's catalog leaves out),
+    cached for 6 hours; [] when the endpoint can't be reached."""
+    import time
+    if name in _listed and time.time() - _listed[name][0] < 6 * 3600:
+        return _listed[name][1]
+    ids: list[str] = []
+    for n, _model, base, key, api in _providers():
+        if n != name:
+            continue
+        url = base + ("/v1/models" if api == "anthropic-messages" else "/models")
+        try:
+            r = httpx.get(url, headers={"Authorization": f"Bearer {key}", "x-api-key": key,
+                                        "anthropic-version": "2023-06-01"}, timeout=8)
+            ids = [m["id"] for m in r.json().get("data", []) if m.get("id") and not _NOT_CHAT.search(m["id"])]
+        except Exception:  # noqa: BLE001 - offline or no list: pi's catalog still names the main models
+            ids = []
+    _listed[name] = (time.time(), ids)
+    return ids
+
+
 def provider_models(name: str) -> list[str]:
-    """Every model id pi lists for a chain provider (its default first); the same key and endpoint serve them."""
+    """Every chat model a chain provider serves (its default first): pi's catalog, then the plan's own list,
+    which adds the older and smaller models. The same key and endpoint serve them all."""
     store, default = _read(_STORE_FILE), dict(_CHAIN).get(name, "")
     ids = [m.get("id") for pname in _ALIASES.get(name, (name,)) for m in store.get(pname, {}).get("models", [])]
-    return list(dict.fromkeys([default, *(i for i in ids if i)])) if default else []
+    ids = [i for i in dict.fromkeys([default, *ids, *_plan_models(name)]) if i and i not in _REFUSED]
+    return ids if default else []
 
 
 def model_limits(name: str, model: str) -> tuple[int, int] | None:
@@ -109,7 +141,7 @@ def model_limits(name: str, model: str) -> tuple[int, int] | None:
         m = next((m for m in store.get(pname, {}).get("models", []) if m.get("id") == model), None)
         if m and m.get("contextWindow"):
             return int(m["contextWindow"]), int(m.get("maxTokens") or 8192)
-    return _KNOWN_LIMITS.get(model)
+    return _KNOWN_LIMITS.get(model, (131_072, 16_384))  # every coding-plan model holds at least 128K
 
 
 def llm_available() -> bool:

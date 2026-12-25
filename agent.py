@@ -32,7 +32,8 @@ DEFAULTS = {
     "provider": "llama-server", "base_url": "", "model": "", "api": "", "key_env": "",
     "mode": "mcp", "server_url": "http://127.0.0.1:8765", "ws_path": str(HERE / "ws"),
     "max_steps": 8, "obs_cap": 6000, "context_tokens": 8192, "max_tokens": 1024, "temperature": 0.3,
-    "extra_body": None, "llm_timeout": 180, "runs_dir": "state/agent-runs",
+    "extra_body": None, "llm_timeout": 180,
+    "runs_dir": os.path.join(os.environ["WEB_MCP_STATE_DIR"], "agent-runs") if os.environ.get("WEB_MCP_STATE_DIR") else "state/agent-runs",
     "shell": "full", "shell_timeout": 900,  # shell: full (real bash) | ws (only ws commands, for tiny local models)
 }
 MAX_STEPS_LIMIT = 100_000  # max_steps 0 = no limit; long runs compact old results to stay in context
@@ -45,7 +46,7 @@ PRESETS = {
     "mlx-lm": {"base_url": "http://127.0.0.1:8080/v1", "api": "openai"},
     "custom": {"api": "openai"},
 }
-CLOUD = ("zai", "qwen", "minimax")  # llm.py's chain; provider "cloud:zai" resolves like llm.py does
+CLOUD = ("zai", "qwen", "minimax", "kimi")  # llm.py's chain; provider "cloud:zai" resolves like llm.py does
 
 
 def load_config(path: str | None = None, **overrides) -> dict:
@@ -55,6 +56,8 @@ def load_config(path: str | None = None, **overrides) -> dict:
     if file.exists():
         import yaml  # a transitive dependency (uvicorn/mcp); only needed when a yaml file exists
         cfg.update(yaml.safe_load(file.read_text()) or {})
+    if os.environ.get("WEB_MCP_STATE_DIR"):  # an isolated (test) state: its runs never mix with the real ones
+        cfg["runs_dir"] = DEFAULTS["runs_dir"]
     cfg.update({k: v for k, v in overrides.items() if v not in (None, "")})
     if os.environ.get("AGENT_SHELL") in ("ws", "full"):  # a server's .env: AGENT_SHELL=ws, and no panel can undo it
         cfg["shell"] = os.environ["AGENT_SHELL"]
@@ -97,7 +100,7 @@ def resolve_provider(cfg: dict) -> dict:
         for n, model, base, key, api in llm._providers():
             if n == name:
                 return {"base": base, "key": key, "api": "anthropic" if api == "anthropic-messages" else "openai",
-                        "model": cfg["model"] or model}
+                        "model": cfg["model"] or model, **({"temperature": 1} if n == "kimi" else {})}  # Kimi takes only 1
         raise RuntimeError(f"cloud provider {name!r} is not configured in pi (see llm.py)")
     key = os.environ.get(cfg["key_env"], "") if re.fullmatch(r"[A-Z][A-Z0-9_]*", cfg["key_env"] or "") else ""
     if not cfg["base_url"]:
@@ -151,7 +154,7 @@ async def chat(prov: dict, cfg: dict, messages: list[dict], tools: list[dict]) -
         if prov["api"] == "anthropic":
             system, msgs = _to_anthropic(messages)
             body = {"model": prov["model"], "max_tokens": cfg["max_tokens"], "messages": msgs,
-                    "temperature": cfg["temperature"], **({"system": system} if system else {})}
+                    "temperature": prov.get("temperature", cfg["temperature"]), **({"system": system} if system else {})}
             if tools:
                 body["tools"] = [{"name": t["function"]["name"], "description": t["function"]["description"],
                                   "input_schema": t["function"]["parameters"]} for t in tools]
@@ -167,7 +170,7 @@ async def chat(prov: dict, cfg: dict, messages: list[dict], tools: list[dict]) -
             usage = {"in": u.get("input_tokens", 0), "out": u.get("output_tokens", 0)}
         else:
             body = {"model": prov["model"], "messages": messages, "max_tokens": cfg["max_tokens"],
-                    "temperature": cfg["temperature"], **(cfg.get("extra_body") or {})}
+                    "temperature": prov.get("temperature", cfg["temperature"]), **(cfg.get("extra_body") or {})}
             if tools:
                 body["tools"] = tools
             r = await _post(c, f"{prov['base']}/chat/completions", json=body,
@@ -532,30 +535,31 @@ def route_hint(question: str, cfg: dict) -> str:
             f"searches torrent indexes, app stores and download sites. Use {check} after it to check what you found.)")
 
 
-def conversation(run_id: str) -> list[dict]:
-    """A finished run's messages without its system message, to continue it with a follow-up; [] if unknown."""
+def conversation(run_id: str, runs_dir: str = DEFAULTS["runs_dir"]) -> list[dict]:
+    """A finished run's messages without its system message, to continue it with a follow-up; [] if unknown.
+    runs_dir is the person's own run folder, so a follow-up never reads another profile's runs."""
     if not re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{4}", run_id or ""):
         return []
-    runs = Path(DEFAULTS["runs_dir"])
+    runs = Path(runs_dir)
     f = (runs if runs.is_absolute() else HERE / runs) / f"{run_id}.jsonl"
     if not f.exists():
         return []
     events = [json.loads(line) for line in f.read_text().splitlines() if line.strip()]
     if any(e.get("kind") == "compaction" for e in events):
-        return _rebuilt(events)  # the saved copy lost what compaction dropped; the event log has all of it
+        return _rebuilt(events, runs_dir)  # the saved copy lost what compaction dropped; the event log has all of it
     for ev in reversed(events):
         if ev.get("type") == "messages":
             return [m for m in ev["messages"] if m.get("role") != "system"]
     return []
 
 
-def _rebuilt(events: list[dict]) -> list[dict]:
+def _rebuilt(events: list[dict], runs_dir: str = DEFAULTS["runs_dir"]) -> list[dict]:
     """A run's whole conversation from its event log, every tool result exactly as the model was shown it
     (its parent's first, for a follow-up of a follow-up). Used when the run was compacted to fit a small
     context: continuing it with a bigger model gets back everything compaction dropped."""
     start = next((e for e in events if e.get("type") == "start"), {})
     prompt = next((e for e in events if e.get("type") == "prompt"), {})
-    out = conversation(start["parent"]) if start.get("parent") else []
+    out = conversation(start["parent"], runs_dir) if start.get("parent") else []
     out.append({"role": "user", "content": prompt.get("user") or start.get("question", "")})
     turn = None  # the assistant message the current step's tool calls belong to
     for e in events:
@@ -634,7 +638,7 @@ async def run(question: str, cfg: dict, stop: asyncio.Event | None = None, paren
     system = SYSTEM[cfg["mode"]] + f" Today is {date.today()}." + limit_note
     if cfg["mode"] == "bash-ws":  # the commands, as an MCP client sees its tool list (~500 tokens)
         system += "\n\n" + _ws_help(cfg["ws_path"])
-    earlier = conversation(parent) if parent else []
+    earlier = conversation(parent, cfg["runs_dir"]) if parent else []
     if parent and not earlier:  # never quietly start over: the user believes the model has the earlier turns
         yield emit(type="error", message=f"This chat's earlier messages (run {parent}) could not be found, so "
                    "the model would start without them. Open the chat again from the list, or start a new chat.")
@@ -829,6 +833,29 @@ def replay(run_id: str, runs_dir: str = DEFAULTS["runs_dir"]) -> list[dict]:
     f = (runs if runs.is_absolute() else HERE / runs) / f"{run_id}.jsonl"
     events = [json.loads(line) for line in f.read_text().splitlines()] if f.exists() else []
     return [e for e in events if e["type"] != "messages"]
+
+
+def retry_of(run_id: str, runs_dir: str = DEFAULTS["runs_dir"]) -> dict:
+    """The question and parent of a finished run to retry: the new run starts from the same parent, so the
+    old answer is never in its context. Refuses an unknown run and one that a follow-up continues from."""
+    events = replay(run_id, runs_dir)
+    if not events or events[0].get("type") != "start":
+        raise ValueError("no such run")
+    if any(r.get("parent") == run_id for r in history(runs_dir, limit=10**6)):
+        raise ValueError("only the latest answer in a chat can be retried")
+    return {"question": events[0]["question"], "parent": events[0].get("parent", "")}
+
+
+def forget(run_id: str, runs_dir: str = DEFAULTS["runs_dir"]) -> None:
+    """Delete a run: its transcript and its folder (shell work, saved outputs). Gone from the history and
+    from every later conversation."""
+    import shutil
+    if not re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{4}", run_id):
+        return
+    runs = Path(runs_dir)
+    runs = runs if runs.is_absolute() else HERE / runs
+    (runs / f"{run_id}.jsonl").unlink(missing_ok=True)
+    shutil.rmtree(runs / run_id, ignore_errors=True)
 
 
 async def cli(args) -> int:

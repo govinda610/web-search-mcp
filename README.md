@@ -279,7 +279,9 @@ Other things to install, each only for the feature that needs it:
 
 Optional keys in `.env`; a missing key skips its source quietly. LLM features (`answer`,
 `extract`, `deep_research`) read coding-plan credentials from `~/.pi/agent/models.json`
-(zai → qwen → minimax chain); if none respond, searches return plain result lists.
+(zai → qwen → minimax → kimi chain; on a server, `LLM_<NAME>_API_KEY`, and Kimi also `KIMI_API_KEY`); if none
+respond, searches return plain result lists. The Agent tab's model list for each plan comes from the plan's
+own `/models` (older and smaller models included), minus image/audio models and ones the plan refuses.
 
 | Group | Variables |
 |---|---|
@@ -782,8 +784,13 @@ can't send without a CORS preflight, which these routes never answer, so a web p
 can't make your server search or download things.
 
 The **Agent** tab is a chat: the message box continues the open conversation (the model gets every earlier
-turn, tool results included), and each reply has its steps folded above it (thinking, every tool call with
-its arguments and result). Chats are listed on the left, one per conversation; **New chat** starts fresh.
+turn, tool results included), and each reply shows its work in order as it happens: the model's thinking
+and words, then every tool call with the first lines of its result (click it for the arguments and the whole
+result), then the answer. The page follows the reply down unless you scroll up to read. A message sent while
+the agent works is queued and goes out as the next follow-up when the answer is done (**Edit**, remove, or
+**Send now**, which stops the current run first; **Stop** keeps the queue waiting). **Retry** on the newest
+answer asks the same question again from the same point and deletes the old answer, so it never comes back
+as context. Chats are listed on the left, one per conversation; **New chat** starts fresh.
 A run cut off part-way, or one that was compacted, is continued with everything it found
 (`uv run agent.py --continue RUN_ID "..."` from a terminal). **Steps** sets how
 many steps it may take: 8 by default, 0 for no limit (`uv run agent.py --steps N` from a terminal).
@@ -791,8 +798,8 @@ many steps it may take: 8 by default, 0 for no limit (`uv run agent.py --steps N
 run code, loop over many items and look at what it saved. Keys and passwords from `.env` are not in its
 environment, and a command is stopped after 15 minutes (`shell_timeout`). **MCP tools + shell** adds the same
 shell beside the MCP tools. `shell: ws` in agent.yaml limits it to ws commands, for very small local models. The context
-budget is the model's own (pi's record for a cloud model: 1M tokens for glm-5.3-flash; llama-server's `-c`
-for a local one; 8K only when nothing is known), and old tool results are dropped from the model's
+budget is the model's own (pi's record for a cloud model: 1M tokens for glm-5.3-flash, 128K for a plan model pi
+doesn't know; llama-server's `-c` for a local one; 8K only when nothing is known), and old tool results are dropped from the model's
 context once it is three-quarters full, so long runs keep going.
 
 Restart the server with `deploy/restart.sh`: it waits (up to 30 minutes) until no agent run, download or

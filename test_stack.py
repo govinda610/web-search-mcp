@@ -3140,7 +3140,38 @@ async def agent_tests():
        (final["flags"], done["status"], len(log)))
     ok("agent: stats count steps, calls and tokens", done["stats"]["steps"] == 2 and done["stats"]["tool_calls"] == 1
        and done["stats"]["tokens_in"] == 300, done["stats"])
+    runs, rid = str(tmp / "runs"), done["run_id"]
+    other = str(tmp / "someone-else")
+    ok("agent: a follow-up reads only the person's own runs (never another profile's folder)",
+       agent.conversation(rid, runs) and agent.conversation(rid, other) == [])
+    again = agent.retry_of(rid, runs)
+    child = tmp / "runs" / "20990101-000000-abcd.jsonl"
+    child.write_text(json.dumps({"type": "start", "run_id": child.stem, "question": "and?", "parent": rid, "config": {"mode": "mcp"}}) + "\n")
+    try:
+        agent.retry_of(rid, runs)
+        refused = False
+    except ValueError:
+        refused = True
+    child.unlink()
+    (tmp / "runs" / rid).mkdir(exist_ok=True)
+    agent.forget(rid, runs)
+    ok("agent: retry takes the old question and parent, refuses a run a follow-up builds on, and forget deletes it",
+       again == {"question": "population of Canberra?", "parent": ""} and refused
+       and not (tmp / "runs" / f"{rid}.jsonl").exists() and not (tmp / "runs" / rid).exists(), again)
     shutil.rmtree(tmp, ignore_errors=True)
+
+    import llm
+    os.environ["LLM_KIMI_API_KEY"] = "test-key"
+    try:
+        kimi = agent.resolve_provider(agent.load_config(None, provider="cloud:kimi"))
+    finally:
+        os.environ.pop("LLM_KIMI_API_KEY")
+    ok("agent: Kimi's coding plan is a cloud provider, sent temperature 1 (the only value it takes)",
+       kimi["base"].startswith("https://api.kimi.com/coding") and kimi["temperature"] == 1 and kimi["model"] == "k3.2-flash", kimi["base"])
+    ok("llm: plan model lists drop image/audio/video models and the ones the plans refuse; unknown models get 128K",
+       all(llm._NOT_CHAT.search(m) for m in ("wan2.7-image", "qwen-audio-3.0-tts-plus", "auto"))
+       and not llm._NOT_CHAT.search("glm-4.5-air") and "MiniMax-M2.1" in llm._REFUSED
+       and llm.model_limits("zai", "glm-4.5-air")[0] >= 131_072)
 
     from mcp.server.mcpserver import MCPServer
     from starlette.testclient import TestClient
