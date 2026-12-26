@@ -2419,6 +2419,30 @@ async def profiles_tests():
            len(mine) == 1 and not hostenv.pending() and not hostenv.answer(mine[0]["id"], True))
         item.cancel()
         ok("profiles: watches and alerts have their own queue", (profiles.state_dir("ptest") / "alerts.db").exists())
+        import browser_actions as ba
+        asked, real = [], (ba._ask_user, ba.S.page, os.environ.get("BROWSER_CONFIRM"))
+
+        async def no_answer(text):
+            asked.append(text)
+        page = type("P", (), {"url": "https://jobs.example/apply", "is_closed": lambda self: False})()
+        os.environ["BROWSER_CONFIRM"] = "never"
+        ba._ask_user = no_answer
+        try:
+            ba.S.page = page
+            owners = await ba.gate("browser_click", "click Submit application", True)
+            mark = profiles.PROFILE.set("ptest")
+            try:
+                ba.S.page = page
+                theirs = await ba.gate("browser_click", "click Submit application", True)
+                plain = await ba.gate("browser_click", "click Next", False)
+            finally:
+                ba.S.page = None
+                profiles.PROFILE.reset(mark)
+        finally:
+            ba._ask_user, ba.S.page = real[0], real[1]
+            os.environ.pop("BROWSER_CONFIRM") if real[2] is None else os.environ.update(BROWSER_CONFIRM=real[2])
+        ok("profiles: BROWSER_CONFIRM=never covers the owner only; another profile's person is asked before a submit",
+           owners == "" and theirs.startswith("NOT DONE") and plain == "" and len(asked) == 1, (owners, theirs[:60], plain))
         mark = profiles.PROFILE.set("ptest")
         try:
             import accounts

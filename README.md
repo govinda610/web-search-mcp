@@ -505,7 +505,7 @@ etc., Enter in a chat box or Ctrl/Cmd+Enter (sends a message), opening such a li
 dialog whose text sounds consequential (each dialog: an accept armed for one never covers another), a card
 number, an upload, and a script (shown in full) always ask you first: a native macOS Allow/Deny
 dialog (Deny by default, 90 s timeout), or on a server an Allow/Deny card on the search page (180 s, also
-announced over Telegram when `TELEGRAM_NOTIFY_CHAT_ID` is set). `BROWSER_CONFIRM=always|consequential|never` (default consequential). A page's
+announced over Telegram when `TELEGRAM_NOTIFY_CHAT_ID` is set). `BROWSER_CONFIRM=always|consequential|never` (default consequential; `never` covers only the owner's agents, other profiles are always asked). A page's
 own text is never typed into a password field, and a click whose target is covered by a banner is refused
 instead of hitting the banner (`force=true` clicks by script). Every action is logged to
 `state/browser-actions.jsonl` (secret values never). Navigation is SSRF-checked and paced per host. Drop the tools with `MCP_TOOLS` if not wanted.
