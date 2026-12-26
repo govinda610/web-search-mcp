@@ -4,7 +4,7 @@ You are setting up web access for this computer's owner (called "the person" bel
 
 ## Step 1: install (you can run this)
 
-Needs only python3 (3.7 or newer). On macOS or Linux, run:
+Needs only python3 (3.7 or newer). If `ws` or this server was set up here before, these steps replace it: also remove any older token for this server from agent MCP settings and shell files, since it may belong to someone else's profile. On macOS or Linux, run:
 
 ```sh
 mkdir -p ~/.local/bin ~/.config/ws
@@ -28,7 +28,7 @@ Then run `ws --help` and read it: it lists every command.
 Give them this link to open in their normal browser, and suggest they bookmark it:
 __SERVER__/signin?token=__TOKEN__
 
-It shows **their own browser on the server**. They type a site in the top box and press Open, click in the picture to click there, and type after clicking a field (or use the Type box). After the first visit, the link works without the `?token=...` part.
+It shows **their own browser on the server**. They type a site in the top box and press Open, click in the picture to click there, and type after clicking a field (or use the Type box). Opening it once also signs that browser in to the rest of the server (their approvals page in Step 7); after that the link works without the `?token=...` part.
 
 ## Step 3: their sites **[person]**
 
@@ -76,10 +76,11 @@ Long output is saved to a file on this computer; the last line says where (read 
 
 ## Step 7: their approvals **[person]**
 
-Consequential steps (submitting a form, applying, sending, paying, uploading a file) pause and wait for them. They allow or deny them at __SERVER__/?tab=agent. With no answer, the step doesn't happen and you get "NOT DONE". **Never apply, send or submit anything without them saying so in this chat first.**
+Consequential steps (submitting a form, applying, sending, paying, uploading a file) pause and wait for them. They allow or deny them at __SERVER__/?tab=agent (in the browser where they opened the Step 2 link). Then run the same command again. With no answer, the step doesn't happen and you get "NOT DONE". **Never apply, send or submit anything without them saying so in this chat first.**
 
 ## Notes
 
 - If an agent can't use a shell, MCP works too: Streamable HTTP `__SERVER__/mcp` with the header `Authorization: Bearer __TOKEN__`. The CLI is preferred because it uses about a quarter of the context.
+- WhatsApp and Telegram can't be connected on this profile; everything else above can.
 - Searches share the server's monthly quotas: no huge loops.
 - The token is the password to their profile: keep it private, and don't paste it into websites or other chats.

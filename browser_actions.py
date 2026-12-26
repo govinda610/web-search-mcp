@@ -175,8 +175,11 @@ async def _ask_user(text: str) -> bool | None:
 async def gate(tool: str, action: str, consequential: bool, force: bool = False, words: set | None = None, **log) -> str:
     """"" when the action may go ahead, else the text to return to the agent. force: ask even under
     BROWSER_CONFIRM=never (scripts have their own switch, BROWSER_EVAL). words: what made it consequential; when they
-    are only delete/remove and the page shows no sign of a signed-in user, it goes ahead (see ACCOUNT_ONLY)."""
+    are only delete/remove and the page shows no sign of a signed-in user, it goes ahead (see ACCOUNT_ONLY).
+    BROWSER_CONFIRM=never is the owner's choice for the owner's agents: any other profile's person is still asked."""
     mode = os.environ.get("BROWSER_CONFIRM", "consequential").lower()
+    if mode == "never" and not profiles.is_owner():
+        mode = "consequential"
     if not force and (mode == "never" or (mode != "always" and not consequential)):
         if consequential:  # nobody is asked; logged so an approvals audit can compare it with what was approved
             audit(tool, "unasked", gated=False, action=action, **({"words": sorted(words)} if words else {}), **log)
