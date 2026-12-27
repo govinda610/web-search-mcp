@@ -83,7 +83,7 @@ def _plain_int(value) -> int:
 
 
 def _about(parts: list) -> str:
-    """'Internet · Bangalore · 5,532 employees · nobroker.in', unknown facts dropped."""
+    """'Internet · Bangalore · 5,532 employees · example.com', unknown facts dropped."""
     return " · ".join(_clean(str(x), 60) for x in parts if x)
 
 
@@ -874,7 +874,7 @@ def _ab_slug(name: str) -> str:
 
 async def _employer_name(query: str) -> str:
     """The canonical company name from AmbitionBox's suggest API (Naukri's taxonomy service), which
-    knows how employers abbreviate their names ('NoBroker.com' -> 'NoBroker'). '' when it finds nothing.
+    knows how employers abbreviate their names ('Example.com' -> 'Example'). '' when it finds nothing.
     Other employer sources reuse it to resolve their slugs."""
     try:
         r = await http("https://taxonomy-suggest.naukri.com/suggest/abcommonsuggest?astext="
@@ -1031,7 +1031,7 @@ def _comparably_result(query: str, page: str, url: str) -> dict | None:
     if not name or not _matches(query, name.group(1)):
         return None  # the slug resolved to a different employer
     if not rating or float(rating.group(1)) <= 0:
-        return None  # a claimed-but-empty profile (e.g. NoBroker)
+        return None  # a claimed-but-empty profile
     cats = {key: value for key, value, _ in re.findall(
         r'"categoryKey":"([^"]+)","categoryName":"[^"]*","averageRating":([\d.]+)(?:,"reviewCount":(\d+))?', payload)}
     org = _schema(page, "Organization")

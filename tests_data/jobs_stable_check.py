@@ -1,13 +1,18 @@
-"""Offline tests for jobs_stable.py, using real structured responses saved in fixtures_stable.json.
-Run: PYTHONPATH=. .venv/bin/python -W ignore /tmp/ws-jobs/test_stable.py
+"""Offline tests for jobs_stable.py, using made-up structured responses (made_up.py).
+Run: PYTHONPATH=. .venv/bin/python -W ignore tests_data/jobs_stable_check.py
 """
 import asyncio
 import json
-from pathlib import Path
 
 import jobs_stable as s
+import made_up
 
-FIX = json.loads((Path(__file__).parent / "jobs_stable_fixtures.json").read_text())
+FIX = {"linkedin": made_up.linkedin_search(), "linkedin_detail": made_up.linkedin_job(), "indeed": made_up.indeed_cards(), "naukri": made_up.naukri_results(),
+       "glassdoor_props": made_up.glassdoor_props(), "levels": made_up.levels_props(), "ambition": made_up.ambitionbox_props(),
+       "schema": {"@type": "JobPosting", "title": "Data Scientist", "hiringOrganization": {"@type": "Organization", "name": "Acme"},
+                  "jobLocation": {"address": {"addressLocality": "Bengaluru", "addressRegion": "KA", "addressCountry": "IN"}},
+                  "datePosted": "2026-12-14", "employmentType": "FULL_TIME", "description": "<p>Build models.</p><ul><li>Python</li></ul>",
+                  "baseSalary": {"currency": "INR", "value": {"minValue": 100, "maxValue": 200, "unitText": "YEAR"}}}}
 
 
 def run(coro):
@@ -32,12 +37,12 @@ def complete(rows):
 def test_linkedin():
     rows = s.parse_linkedin_guest(FIX["linkedin"])
     assert len(rows) == 10 and complete(rows)
-    assert rows[0]["title"] == "Staff Machine Learning Engineer" and rows[0]["company"] == "PayPal"
-    assert rows[0]["url"] == "https://www.linkedin.com/jobs/view/4501955159/"
+    assert rows[0]["title"] == "Data Scientist" and rows[0]["company"] == "Northwind Labs"
+    assert rows[0]["url"] == "https://www.linkedin.com/jobs/view/4000/"
     assert rows[0]["date"] == "2026-12-14" and rows[0]["source"] == "linkedin_guest"
     assert s.parse_linkedin_guest("") == []
     d = s.parse_linkedin_guest_detail(FIX["linkedin_detail"], rows[0]["url"])
-    assert d["title"] == "Staff Machine Learning Engineer" and d["company"] == "PayPal"
+    assert d["title"] == "Data Scientist" and d["company"] == "Northwind Labs"
     assert d["location"] == "Bengaluru, Karnataka, India" and len(d["desc"]) > 1000
     assert "Employment type: Full-time" in d["facts"] and d["apply_url"] == ""
 
@@ -45,8 +50,8 @@ def test_linkedin():
 def test_indeed():
     rows = s.parse_indeed_json(FIX["indeed"])
     assert len(rows) == 2 and complete(rows)
-    assert rows[0]["company"] == "Magna International" and rows[0]["location"] == "Bengaluru, Karnataka"
-    assert rows[0]["url"] == "https://in.indeed.com/viewjob?jk=8391aab4116953bb"
+    assert rows[0]["company"] == "Northwind Labs" and rows[0]["location"] == "Bengaluru, Karnataka"
+    assert rows[0]["url"] == "https://in.indeed.com/viewjob?jk=0000000000000000"
     assert rows[0]["date"] == "Just posted" and "Python" in rows[0]["skills"]
     assert s.parse_indeed_json({}) == [] and s.parse_indeed_json(None) == []
 
@@ -54,19 +59,19 @@ def test_indeed():
 def test_naukri():
     rows = s.parse_naukri_json(FIX["naukri"])
     assert len(rows) == 2 and complete(rows)
-    assert rows[0]["company"] == "Optum" and rows[0]["exp"] == "8-13 Yrs"
+    assert rows[0]["company"] == "Northwind Labs" and rows[0]["exp"] == "8-13 Yrs"
     assert rows[0]["location"] == "Hybrid - Bengaluru" and rows[0]["date"] == "Just Now"
     assert rows[0]["url"].startswith("https://www.naukri.com/job-listings-")
-    assert "Data Engineering" in rows[0]["skills"] and s.parse_naukri_json({}) == []
+    assert "Forecasting" in rows[0]["skills"] and s.parse_naukri_json({}) == []
 
 
 def test_glassdoor():
     rows = s.parse_glassdoor_json(FIX["glassdoor_props"])
     assert len(rows) == 2 and complete(rows)
-    assert rows[0]["title"] == "Data Scientist" and rows[0]["company"] == "Takeda Pharmaceuticals"
+    assert rows[0]["title"] == "Data Scientist" and rows[0]["company"] == "Northwind Labs"
     assert rows[0]["location"] == "Bengaluru" and rows[0]["date"] == "Today"
     assert rows[0]["salary"] == "₹285,000–900,000/yr est." and rows[0]["rating"] == "3.7"
-    assert "jl=1010353916106" in rows[0]["url"] and s.parse_glassdoor_json({}) == []
+    assert "jl=900" in rows[0]["url"] and s.parse_glassdoor_json({}) == []
     streamed = '<script>self.__next_f.push(' + json.dumps([1, '6:' + json.dumps(["$", "$L52", None,
                   {"pageProps": FIX["glassdoor_props"]}])]) + ')</script>'
     assert s.parse_glassdoor_json(s._glassdoor_props(streamed))[0]["title"] == "Data Scientist"
@@ -74,11 +79,11 @@ def test_glassdoor():
 
 def test_salaries():
     levels = s.parse_levelsfyi_salary(FIX["levels"])
-    assert levels["company"] == "Google" and levels["currency"] == "USD" and levels["count"] == 130
-    assert levels["median"] == 342520 and levels["percentiles"]["tc"]["p50"] == 342520
+    assert levels["company"] == "Northwind Labs" and levels["currency"] == "USD" and levels["count"] == 130
+    assert levels["median"] == 210000 and levels["percentiles"]["tc"]["p50"] == 210000
     ambition = s.parse_ambitionbox_salary(FIX["ambition"])
-    assert ambition["company"] == "Google" and ambition["currency"] == "INR" and ambition["count"] == 5426
-    assert ambition["percentiles"]["p10"] == 1206657.83399806 and ambition["median"] > 3_000_000
+    assert ambition["company"] == "Northwind Labs" and ambition["currency"] == "INR" and ambition["count"] == 542
+    assert ambition["percentiles"]["p10"] == 600000.25 and ambition["median"] == 1_300_000
     assert s.parse_levelsfyi_salary({}) == {} and s.parse_ambitionbox_salary({}) == {}
 
 
@@ -125,8 +130,8 @@ async def test_source_functions():
         rows = await s.naukri_json_jobs("data scientist", "Bangalore", 1, posted_within=1)
         assert len(rows) == 1 and calls[-1].endswith("data-scientist-jobs-in-bangalore?jobAge=1&sort=f")
         assert await s.glassdoor_json_jobs("data scientist", "Bangalore") == []  # no embedded props
-        assert (await s.levelsfyi_salary("Google", "Software Engineer"))["median"] == 342520
-        assert (await s.ambitionbox_salary("Google", "Software Engineer"))["currency"] == "INR"
+        assert (await s.levelsfyi_salary("Northwind Labs", "Software Engineer"))["median"] == 210000
+        assert (await s.ambitionbox_salary("Northwind Labs", "Software Engineer"))["currency"] == "INR"
     finally:
         s.http, s.chrome.render, s._naukri_response = real_http, real_render, real_naukri
 

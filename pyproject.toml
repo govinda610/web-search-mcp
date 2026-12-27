@@ -1,7 +1,8 @@
 [project]
 name = "web-search-mcp"
 version = "0.1.0"
-description = "Self-owned web search/fetch MCP — SearXNG first, cloud providers as fallback/diversity, quota-tracked"
+description = "Web access for AI agents on your own machine: search, page reading, papers, jobs, prices, social and a real browser, over MCP or the command line"
+license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
     "mcp>=2,<3",

@@ -1,17 +1,13 @@
-"""Employer-review parsing, run against saved real page snippets (no network).
-The fixtures under tests/fixtures/reviews are trimmed copies of live pages fetched while the
-parsers were written; every parser here is the one reviews.py runs in production."""
-import json
+"""Employer-review parsing, run against made-up pages in each site's own shape (made_up_reviews.py; no network).
+Every parser here is the one reviews.py runs in production."""
+import sys
 import unittest
 from pathlib import Path
 
 import reviews
 
-FIXTURES = Path(__file__).resolve().parent / "fixtures" / "reviews"
-
-
-def fixture(name: str) -> str:
-    return (FIXTURES / name).read_text()
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import made_up_reviews as pages  # noqa: E402
 
 
 class HelperTests(unittest.TestCase):
@@ -79,19 +75,19 @@ class FormatTests(unittest.TestCase):
 
 class AmbitionBoxTests(unittest.TestCase):
     def setUp(self):
-        self.page = fixture("ambitionbox-reviews-page.html")
-        self.overview = fixture("ambitionbox-overview-page.html")
-        self.result = reviews._ambitionbox_result("NoBroker.com", self.page, self.overview, 2,
-                                                  "https://www.ambitionbox.com/reviews/nobroker-reviews")
+        self.page = pages.ambitionbox_reviews()
+        self.overview = pages.ambitionbox_overview()
+        self.result = reviews._ambitionbox_result(pages.QUERY, self.page, self.overview, 2,
+                                                  "https://www.ambitionbox.com/reviews/lanternhome-reviews")
 
     def test_overall_rating_line_is_unchanged(self):
-        self.assertEqual(self.result["title"], "NoBroker")
+        self.assertEqual(self.result["title"], "Lanternhome")
         self.assertEqual(self.result["rating"], "3.0/5")
         self.assertEqual(self.result["count"], "3,100+ employee reviews")
 
     def test_about_line(self):
         about = dict(self.result["extras"])["about"]
-        self.assertEqual(about, "Internet · Bangalore · 5,532 employees · www.nobroker.in")
+        self.assertEqual(about, "Internet · Bangalore · 5,532 employees · www.lanternhome.example")
 
     def test_sub_ratings_line(self):
         self.assertEqual(dict(self.result["extras"])["sub-ratings"],
@@ -100,7 +96,7 @@ class AmbitionBoxTests(unittest.TestCase):
 
     def test_by_location_line(self):
         locations = dict(self.result["extras"])["by location"].split(" · ")
-        self.assertLessEqual(len(locations), 12)
+        self.assertEqual(len(locations), 12)
         self.assertEqual(locations[0], "Bengaluru 2.9 (1706)")
         counts = [int(x.rsplit("(", 1)[1].rstrip(")")) for x in locations]
         self.assertEqual(counts, sorted(counts, reverse=True))
@@ -118,7 +114,7 @@ class AmbitionBoxTests(unittest.TestCase):
         self.assertEqual([r["label"] for r in self.result["reviews"]], ["positive", "negative"])
 
     def test_404_page_has_no_result(self):
-        self.assertIsNone(reviews._ambitionbox_result("NoBroker.com", fixture("ambitionbox-404-page.html"),
+        self.assertIsNone(reviews._ambitionbox_result(pages.QUERY, pages.AMBITIONBOX_404,
                                                       "", 2, "https://www.ambitionbox.com/reviews/x-reviews"))
 
     def test_overview_page_is_recognised_as_a_company_page(self):
@@ -127,22 +123,22 @@ class AmbitionBoxTests(unittest.TestCase):
 
 class GlassdoorTests(unittest.TestCase):
     def setUp(self):
-        self.html = fixture("glassdoor-nobroker.html")
-        self.data = json.loads(fixture("glassdoor-nobroker-data.json"))
+        self.html = pages.glassdoor_page()
+        self.data = pages.GLASSDOOR_DATA
         self.extras = dict(reviews._glassdoor_extras(self.html, self.data))
 
     def test_employer_is_found_on_the_search_page(self):
-        self.assertEqual(reviews.glassdoor_employer("NoBroker.com", fixture("glassdoor-search-nobroker.html")),
-                         ("NoBroker", "1299747"))
+        self.assertEqual(reviews.glassdoor_employer(pages.QUERY, pages.GLASSDOOR_SEARCH),
+                         ("Lanternhome", "1000001"))
 
     def test_the_closest_fuzzy_match_wins(self):
-        # the signed-out search for 'Optum Global Solutions' lists no India entity, only near-misses;
+        # the signed-out search for 'Larkspur Global Solutions' lists no India entity, only near-misses;
         # the closest one must win over whatever happened to come first on the page
-        self.assertEqual(reviews.glassdoor_employer("Optum Global Solutions", fixture("glassdoor-search-optum.html")),
-                         ("Optum Global Solutions Colombia", "10042408"))
+        self.assertEqual(reviews.glassdoor_employer("Larkspur Global Solutions", pages.GLASSDOOR_NEAR_MISSES),
+                         ("Larkspur Global Solutions Colombia", "2000003"))
 
     def test_about_line_has_industry_and_website(self):
-        self.assertEqual(self.extras["about"], "Real estate · nobroker.in")
+        self.assertEqual(self.extras["about"], "Real estate · lanternhome.example")
 
     def test_sub_ratings_come_from_the_category_block(self):
         self.assertEqual(self.extras["sub-ratings"],
@@ -155,7 +151,7 @@ class GlassdoorTests(unittest.TestCase):
         self.assertNotIn("by location", self.extras)  # counts exist, per-item ratings do not
         self.assertNotIn("by role", self.extras)
 
-    def test_rating_and_count_regexes_on_the_saved_page(self):
+    def test_rating_and_count_regexes_on_the_page(self):
         rating, count = reviews._glassdoor_rating(self.html)
         self.assertEqual(rating.group(1), "4.2")
         self.assertEqual(count.group(1), "1494")
@@ -163,69 +159,69 @@ class GlassdoorTests(unittest.TestCase):
 
 class IndeedTests(unittest.TestCase):
     def setUp(self):
-        data = reviews._json_scripts(fixture("indeed-nobroker.html"), "comp-initialData")[0]
-        self.result = reviews._indeed_result("NoBroker.com", data, 2, "https://in.indeed.com/cmp/Nobroker/reviews")
+        data = reviews._json_scripts(pages.indeed_page(), "comp-initialData")[0]
+        self.result = reviews._indeed_result(pages.QUERY, data, 2, "https://in.indeed.com/cmp/Lanternhome/reviews")
 
     def test_rating_and_count(self):
         self.assertEqual(self.result["rating"], "3.5/5")
         self.assertEqual(self.result["count"], "51 reviews")
-        self.assertEqual(self.result["title"], "NoBroker")
+        self.assertEqual(self.result["title"], "Lanternhome")
 
     def test_sub_ratings_line(self):
         self.assertEqual(dict(self.result["extras"])["sub-ratings"],
                          "work-life 3.6 · culture 3.8 · job security 3.3 · salary 3.6 · management 3.4")
 
     def test_review_excerpts(self):
-        self.assertTrue(self.result["reviews"][0]["text"].startswith("Overall good experience — Pros: Good pay"))
+        self.assertTrue(self.result["reviews"][0]["text"].startswith("Steady work — Pros: Paid on time"))
 
     def test_a_different_employer_is_no_result(self):
-        data = reviews._json_scripts(fixture("indeed-nobroker.html"), "comp-initialData")[0]
-        self.assertIsNone(reviews._indeed_result("Optum Global Solutions", data, 2, "https://x"))
+        data = reviews._json_scripts(pages.indeed_page(), "comp-initialData")[0]
+        self.assertIsNone(reviews._indeed_result("Larkspur Global Solutions", data, 2, "https://x"))
 
 
 class ComparablyTests(unittest.TestCase):
-    def test_google_ratings_from_the_flight_payload(self):
-        result = reviews._comparably_result("Google", fixture("comparably-google.html"),
-                                            "https://www.comparably.com/companies/google")
-        self.assertEqual(result["title"], "Google")
+    def test_ratings_from_the_flight_payload(self):
+        result = reviews._comparably_result("Northwind Labs", pages.comparably_page("Northwind Labs", 4.1, 7377),
+                                            "https://www.comparably.com/companies/northwind-labs")
+        self.assertEqual(result["title"], "Northwind Labs")
         self.assertEqual(result["rating"], "4.1/5")
         self.assertEqual(result["count"], "7,377 reviews")
-        self.assertEqual(dict(result["extras"])["about"], "google.com")
-        self.assertIn("culture", dict(result["extras"])["sub-ratings"])
+        self.assertEqual(dict(result["extras"])["about"], "northwind.example")
+        self.assertEqual(dict(result["extras"])["sub-ratings"], "culture 4 · management 4.1 · salary 4.2")
 
     def test_a_emptied_profile_is_no_result(self):
-        self.assertIsNone(reviews._comparably_result("NoBroker", fixture("comparably-nobroker.html"),
-                                                     "https://www.comparably.com/companies/nobroker"))
+        self.assertIsNone(reviews._comparably_result("Lanternhome", pages.comparably_page("Lanternhome", 0, 0),
+                                                     "https://www.comparably.com/companies/lanternhome"))
 
 
 class BlindTests(unittest.TestCase):
     def test_rating_visible_signed_out(self):
-        result = reviews._blind_result("Google", fixture("blind-google.html"),
-                                       "https://www.teamblind.com/company/Google")
-        self.assertEqual(result["title"], "Google")
+        result = reviews._blind_result("Northwind Labs", pages.blind_page(),
+                                       "https://www.teamblind.com/company/Northwind-Labs")
+        self.assertEqual(result["title"], "Northwind Labs")
         self.assertEqual(result["rating"], "4.2/5")
         self.assertEqual(result["count"], "12,317 reviews")
         self.assertEqual(dict(result["extras"])["about"], "Internet")
 
     def test_a_different_company_is_no_result(self):
-        self.assertIsNone(reviews._blind_result("Sarvam AI", fixture("blind-google.html"), "https://x"))
+        self.assertIsNone(reviews._blind_result("Sarvam AI", pages.blind_page(), "https://x"))
 
 
 class KununuTests(unittest.TestCase):
     def test_german_score_and_count_markup(self):
-        result = reviews._kununu_result("Amazon", fixture("kununu-de-amazonde.html"),
-                                        "https://www.kununu.com/de/amazonde", 2)
-        self.assertIn("Amazon", result["title"])
+        result = reviews._kununu_result("Marrowstone", pages.KUNUNU,
+                                        "https://www.kununu.com/de/marrowstone", 2)
+        self.assertIn("Marrowstone", result["title"])
         self.assertEqual(result["rating"], "3.3/5")
         self.assertEqual(result["count"], "3,787 reviews")
 
 
 class JobBuzzTests(unittest.TestCase):
-    def test_the_dead_site_yields_no_result_even_from_real_bytes(self):
-        """The archived page is a real JobBuzz review page (an Angular shell whose data loaded via XHR);
+    def test_the_dead_site_yields_no_result(self):
+        """JobBuzz review pages were an Angular shell whose data loaded via XHR;
         the live domain serves a jobs board today, so this must stay a soft miss."""
-        self.assertIsNone(reviews._jobbuzz_result("HDFC Bank", fixture("jobbuzz-hdfc-archived.html"),
-                                                  "https://jobbuzz.timesjobs.com/review/hdfc-bank-ltd", 2))
+        self.assertIsNone(reviews._jobbuzz_result("Marrowstone Bank", pages.JOBBUZZ_SHELL,
+                                                  "https://jobbuzz.timesjobs.com/review/marrowstone-bank", 2))
 
 
 if __name__ == "__main__":

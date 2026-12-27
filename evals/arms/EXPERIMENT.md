@@ -3,7 +3,7 @@
 **Status:** STOPPED by choice on 2026-12-19 after 378 graded runs of the planned 1,377, to save model quota.
 The token result was already settled; more runs would only have narrowed an already near-equal success column.
 `runall.sh` is resumable (finished cells are skipped) if anyone wants the rest of the grid later.
-**Server under test:** the Oracle instance (`https://your-server.example/mcp`), as in the first pass.
+**Server under test:** a deployed instance (a small Linux server, over HTTPS), as in the first pass.
 **Where things are:** this file is the map; `RESULTS.md` is generated; the raw runs live in `state/eval-arms/`
 (untracked; `state/` is blocked from the public repo by the pre-push hook).
 
@@ -146,8 +146,8 @@ then can success separate the arms), and Gemini with MCP through the `agy` CLI d
 
 ```sh
 cd evals/arms
-export WSM_TOKEN=$(security find-generic-password -s web-search-mcp-vps -w)   # the server's token
-export ARMS_MCP_URL=https://your-server.example/mcp                # the server under test
+export WSM_TOKEN=...                            # the server's MCP_AUTH_TOKEN
+export ARMS_MCP_URL=https://your-server/mcp     # the server under test
 ./runall.sh                                     # the full grid; resumable (a finished cell is skipped)
 python3 grade.py                                # grade every finished run
 uv run --with scipy --with numpy python3 analyze2.py   # rebuild RESULTS.md
@@ -190,5 +190,5 @@ run still leaves complete cells.
 4. **Tokens are only comparable within a model**: the Claude bridge reports nearly everything as cache reads.
 5. **The tasks run against the live web**: prices, star counts and the latest releases move. The grader re-fetches
    the moving facts, but a task can still fail for a reason outside the agent's control.
-6. **Two workers' worth of machine**: the grid shares the Mac with the user's other work; the Oracle server does
+6. **Two workers' worth of machine**: the grid shares the Mac with the user's other work; the server does
    the fetching.

@@ -1,13 +1,10 @@
-"""Offline tests for jobs_freelance.py: every source and detail reader runs against saved fixtures
-(tests_data/jobs_freelance_fixtures.json.gz) with net.http monkeypatched; the patch is restored afterwards.
+"""Offline tests for jobs_freelance.py: every source and detail reader runs against made-up pages
+(made_up.py) with net.http monkeypatched; the patch is restored afterwards.
 Run: uv run test_stack.py jobs_sources_tests"""
 import asyncio
-import gzip
 import json
-from pathlib import Path
 
-
-FIXTURES = Path(__file__).parent / "jobs_freelance_fixtures.json.gz"
+import made_up
 
 
 class FakeResponse:
@@ -20,13 +17,9 @@ class FakeResponse:
         return json.loads(self.text)
 
 
-def load_fixtures() -> dict:
-    with gzip.open(FIXTURES, "rt") as f:
-        return json.load(f)
-
-
 def patch_net(fx: dict):
     import jobs_freelance as J
+    import jobs_stable  # html_or_chrome fetches through its own http
 
     async def fake_http(url, **kwargs):
         if "/projects/0.1/jobs/search/" in url:  # Freelancer's skill lookup (the role -> skill ids)
@@ -40,21 +33,21 @@ def patch_net(fx: dict):
                 best, best_len = spec, common
         return FakeResponse(best["text"])
 
-    return J, J.net.http, fake_http
+    return J, jobs_stable, (J.net.http, jobs_stable.http), fake_http
 
 
 async def jobs_freelance_tests():
-    fx = load_fixtures()
-    J, orig, fake = patch_net(fx)
+    fx = made_up.freelance_pages()
+    J, stable, orig, fake = patch_net(fx)
     try:
-        J.net.http = fake
+        J.net.http = stable.http = fake
 
         rows = await J.upwork_jobs("data scientist", limit=5)
         assert len(rows) == 5, f"upwork rows {len(rows)}"
         r = rows[0]
         assert r["title"] and r["url"].startswith("https://www.upwork.com/jobs/")
         assert r["source"] == "upwork" and r["date"]
-        assert rows[0]["salary"] or rows[1]["salary"], "upwork salary missing"
+        assert rows[0]["salary"] == "$20.00-$38.00/hr" and rows[1]["salary"] == "$500.00", "upwork salary missing"
         assert rows[0]["skills"], "upwork skills missing"
 
         rows = await J.freelancer_jobs("machine learning", limit=5)
@@ -86,7 +79,7 @@ async def jobs_freelance_tests():
         assert set(J.FREELANCE) == set(J.SOURCES) - {"guru"} and set(J.DETAIL) == {"upwork.com", "guru.com"}
         print("all jobs_freelance tests passed")
     finally:
-        J.net.http = orig  # restore the monkeypatched attribute
+        J.net.http, stable.http = orig  # restore the monkeypatched attributes
 
 
 if __name__ == "__main__":

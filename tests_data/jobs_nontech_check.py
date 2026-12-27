@@ -1,12 +1,10 @@
-"""Offline: ProZ translation jobs, UrbanPro categories and the Himalayas AI-training board on saved pages."""
-import gzip
-import json
+"""Offline: ProZ translation jobs, UrbanPro categories and the Himalayas AI-training board on made-up pages."""
 import re
-from pathlib import Path
 
 import jobs_nontech
+import made_up
 
-FX = json.loads(gzip.decompress((Path(__file__).parent / "jobs_nontech_fixtures.json.gz").read_bytes()))
+FX = {"proz": made_up.proz_page(), "urbanpro": made_up.urbanpro_page(), "himalayas": made_up.himalayas_markdown()}
 
 
 class _Page:

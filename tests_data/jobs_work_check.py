@@ -1,11 +1,10 @@
-"""Offline: AI-training, Maven, Kaggle and Opire readers on saved responses (jobs_work_fixtures.json.gz)."""
-import gzip
+"""Offline: AI-training, Maven, Kaggle and Opire readers on made-up responses."""
 import json
-from pathlib import Path
 
 import jobs_work
+import made_up
 
-FX = json.loads(gzip.decompress((Path(__file__).parent / "jobs_work_fixtures.json.gz").read_bytes()))
+FX = {"ait": made_up.aitraining_reply(), "maven": made_up.maven_feed(), "kaggle": made_up.kaggle_list(), "opire": made_up.opire_rewards()}
 
 
 class _Reply:
@@ -38,7 +37,7 @@ async def jobs_work_tests():
         topic = await jobs_work.maven_jobs("payment gateways", "", 20)
         assert topic and all("payment" in r["title"].lower() or "gateway" in r["title"].lower() for r in topic), topic
         comps = await jobs_work.kaggle_jobs("llm", "", 10)
-        assert comps and all(r["url"].startswith("https://www.kaggle.com/competitions/") and "ends" in r["jtype"] for r in comps)
+        assert len(comps) == 2 and all(r["url"].startswith("https://www.kaggle.com/competitions/") and "ends" in r["jtype"] for r in comps)
         bounties = await jobs_work.opire_jobs("", "", 10)
         assert bounties and all(r["salary"].startswith("$") and r["url"].startswith("https://github.com/") for r in bounties)
         assert [r["date"] for r in bounties] == sorted((r["date"] for r in bounties), reverse=True)

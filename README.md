@@ -1,10 +1,38 @@
 # web-search-mcp
 
-Self-owned web search + fetch MCP server. Any MCP-capable coding agent (pi, Claude Code,
-Cursor, Codex CLI) can use it. Runs fully locally: self-hosted SearXNG for search, local
+**Web access for AI agents, on your own machine:** search, page and PDF reading, papers, news, jobs, prices, reviews,
+social posts and a real browser, as one MCP server, a command line (`ws`) and a search page.
+
+Any MCP-capable coding agent (pi, Claude Code, Cursor, Codex CLI) can use it. Runs fully locally: self-hosted SearXNG for search, local
 extraction for pages and PDFs, a stealth browser for bot-protected sites, and a Chrome of your
 own (logged in once) for sites that need an account. Cloud search APIs are optional fallbacks,
 used only when local search fails, and every one is quota-tracked.
+
+## Quick start
+
+Needs [uv](https://docs.astral.sh/uv/) (it installs Python if you don't have it) and Docker, which runs your own SearXNG search
+engine. No API keys.
+
+```bash
+git clone https://github.com/govinda610/web-search-mcp && cd web-search-mcp
+uv sync
+cp .env.example .env
+sed "s/GENERATE_ME_openssl_rand_hex_16/$(openssl rand -hex 16)/" deploy/searxng/settings.yml.example > deploy/searxng/settings.yml
+docker compose -f deploy/docker-compose.yml up -d searxng
+MCP_TRANSPORT=http uv run server.py        # leave it running: http://127.0.0.1:8765
+```
+
+In a second terminal, in the same folder:
+
+```bash
+./ws search "python 3.14 release date" -n 3
+./ws fetch https://example.com
+```
+
+Open http://127.0.0.1:8765 for the search page, and give the server to an agent with
+`claude mcp add -s user --transport http web-search http://127.0.0.1:8765/mcp` (others: "Wiring agents").
+This much covers search, page and PDF reading, papers, news and most job boards. "Setup" adds the stealth browser for
+bot-protected sites, downloads, and a logged-in Chrome for sites that need an account.
 
 ## Tools
 
@@ -818,6 +846,9 @@ take the same URL, or the same command and args.
 
 ## Testing
 
+The job-board and review tests run on made-up pages (`tests_data/made_up.py`, `tests/made_up_reviews.py`). Never commit a page
+saved from a real site: it carries that site's keys, session ids and the address of whoever saved it.
+
 ```bash
 uv run test_stack.py                      # every group, local providers only, no paid quota used
 uv run test_stack.py --paid               # also exercises the cloud providers
@@ -859,3 +890,7 @@ uv run eval.py frames 20
 - SearXNG binds to loopback only, JSON API enabled, limiter off
 - Add a search provider: write `async def search_x(...)` in `providers.py`, register it in
   `REGISTRY`, add it to `config.json`
+
+## License
+
+MIT, see `LICENSE`. Dependencies keep their own licences; PyMuPDF (PDF reading) is AGPL-3.0 or commercial.
