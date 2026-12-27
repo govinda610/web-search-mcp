@@ -1,5 +1,7 @@
 .venv/
 .env
+.env.*
+!.env.example
 state/
 PLAN.md
 __pycache__/
