@@ -233,13 +233,6 @@ async def board_jobs(company: str, query: str = "", location: str = "", limit: i
     filtered by the query words. A query with commas is several searches in one: "machine learning, applied scientist"."""
     import jobs
 
-    if "," in query:
-        found: dict = {}
-        for part in filter(None, (p.strip() for p in query.split(","))):
-            for row in await board_jobs(company, part, location, limit):
-                found.setdefault(row["url"], row)
-        return [*found.values()][:limit]
-
     if re.match(r"https?://", company):
         parsed = jobs._parse_board(company)
         if not parsed:
@@ -250,6 +243,12 @@ async def board_jobs(company: str, query: str = "", location: str = "", limit: i
     else:
         entry = _known_board(company) or await jobs.resolve_company(company)
         name = entry.get("company", company)
+    if "," in query and entry["ats"] in ("bigtech", "workday", "oracle"):  # searched on their server: one search each
+        found: dict = {}
+        for part in filter(None, (p.strip() for p in query.split(","))):
+            for row in await board_jobs(company, part, location, limit):
+                found.setdefault(row["url"], row)
+        return [*found.values()][:limit]
     if entry["ats"] == "bigtech":
         rows = await jobs_bigtech.READERS[name](query, location, max(limit, 25))
         return _matching(rows, query, location)[:limit]

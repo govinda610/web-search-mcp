@@ -9,6 +9,7 @@ Tor fallback). Chrome sources are opt-in via `sources`; a login wall raises chro
 """
 import asyncio
 import calendar
+import contextlib
 import html as htmllib
 import json
 import os
@@ -663,7 +664,12 @@ async def job_detail(url: str, max_chars: int = 6000, start: int = 0, follow: bo
             d["url"] = url
             text = _detail_text(d, max_chars, start)
             return text + await _follow_note(url, d, max_chars) if follow else text
-    if host.endswith("linkedin.com") and "/jobs/view/" in url:
+    if host.endswith("linkedin.com") and "/jobs/view/" in url:  # the public page first: the person's account is for what needs it
+        with contextlib.suppress(RuntimeError, OSError):
+            d = await jobs_stable.linkedin_guest_detail(url)
+            if d and len(d["desc"]) >= 300:
+                text = _detail_text(d, max_chars, start)
+                return text + await _follow_note(url, d, max_chars) if follow else text
         _spend_page("linkedin", "LINKEDIN_DAILY_PAGES", 120)
         async with _chrome_lock:
             _, _, raw = await chrome.render(url, timeout=45, retry_hint="call jobs_search again", settle=6,

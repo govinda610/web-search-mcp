@@ -33,6 +33,7 @@ challenge, bm-verify); Japan Dev (fully client-side, no embedded job data); Info
 Italy — infojobs.it is a farewell page); Job Bank Canada (jobsearch.aspx 404s even with browser headers);
 Eluta (HTTP 403).
 """
+from urllib.parse import urljoin
 import json
 import re
 import time
@@ -381,7 +382,7 @@ async def bayt_jobs(query: str, location: str = "", limit: int = 25, posted_with
         posted = time.strftime("%Y-%m-%d", time.gmtime(int(date.group(1)))) if date else ""
         remote = bool(re.search(r'jb-label-remote[^>]*>\s*(Remote|Hybrid)', blob))
         out.append(jobs._job("bayt", link.group(2), company.group(1).strip() if company else "", places,
-                             "https://www.bayt.com" + link.group(1), posted, remote))
+                             urljoin("https://www.bayt.com", link.group(1)), posted, remote))
     return out[:limit]
 
 

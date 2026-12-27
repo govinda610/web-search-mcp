@@ -151,6 +151,15 @@ def parse_linkedin_guest(html_text: str) -> list:
     return out
 
 
+async def _patiently(url: str):
+    """One signed-out LinkedIn page: some calls are answered 429 whatever the pace, and are fine a few seconds later."""
+    for wait in (2, 5, 12, 0):
+        answer = await net.plain(url, timeout=25)
+        if answer.status_code != 429 or not wait:
+            return answer
+        await asyncio.sleep(wait)
+
+
 async def linkedin_guest_jobs(query: str, location: str = "", limit: int = 25, posted_within: int = 0,
                               sort: str = "date", page: int = 1) -> list:
     """Logged-out LinkedIn search. The site gives ten cards a call, so `limit` cards take several calls; page 2 starts
@@ -163,11 +172,7 @@ async def linkedin_guest_jobs(query: str, location: str = "", limit: int = 25, p
         url += "&sortBy=DD"
     out, first = [], max(0, page - 1) * limit
     for start in range(first, first + limit, 10):
-        for wait in (2, 5, 12, 0):
-            answer = await net.plain(f"{url}&start={start}", timeout=25)
-            if answer.status_code != 429 or not wait:
-                break
-            await asyncio.sleep(wait)
+        answer = await _patiently(f"{url}&start={start}")
         if answer.status_code != 200:
             if out:
                 break  # what was read so far is worth having
@@ -203,7 +208,12 @@ async def linkedin_guest_detail(url: str) -> dict | None:
     if not m:
         return None
     api = f"https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{m[1]}"
-    return parse_linkedin_guest_detail((await http(api, timeout=25)).text, url)
+    answer = await _patiently(api)
+    if answer.status_code == 404:
+        raise LookupError("this job is no longer available")
+    if answer.status_code != 200:
+        raise RuntimeError(f"LinkedIn answered HTTP {answer.status_code}")
+    return parse_linkedin_guest_detail(answer.text, url)
 
 
 # ---------------------------------------------------------------- Indeed Mosaic JSON
