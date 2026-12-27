@@ -1,4 +1,12 @@
 {
+ "1X Technologies": {
+  "ats": "ashby",
+  "slug": "1x"
+ },
+ "Abridge": {
+  "ats": "ashby",
+  "slug": "abridge"
+ },
  "Accenture": {
   "ats": "workday",
   "slug": "accenture/wd103/AccentureCareers"
@@ -10,6 +18,14 @@
  "Affirm": {
   "ats": "greenhouse",
   "slug": "affirm"
+ },
+ "Agility Robotics": {
+  "ats": "greenhouse",
+  "slug": "agilityrobotics"
+ },
+ "Agoda": {
+  "ats": "greenhouse",
+  "slug": "agoda"
  },
  "Airbnb": {
   "ats": "greenhouse",
@@ -27,6 +43,26 @@
   "ats": "ashby",
   "slug": "alephalpha"
  },
+ "Allen Institute for AI": {
+  "ats": "greenhouse",
+  "slug": "thealleninstitute"
+ },
+ "AlphaGrep": {
+  "ats": "greenhouse",
+  "slug": "alphagrepsecurities"
+ },
+ "Ambience Healthcare": {
+  "ats": "ashby",
+  "slug": "ambiencehealthcare"
+ },
+ "Amperon": {
+  "ats": "greenhouse",
+  "slug": "amperon"
+ },
+ "Anduril Industries": {
+  "ats": "greenhouse",
+  "slug": "andurilindustries"
+ },
  "Anthropic": {
   "ats": "greenhouse",
   "slug": "Anthropic"
@@ -34,6 +70,18 @@
  "Anyscale": {
   "ats": "ashby",
   "slug": "anyscale"
+ },
+ "Applied Intuition": {
+  "ats": "ashby",
+  "slug": "applied"
+ },
+ "Apptronik": {
+  "ats": "greenhouse",
+  "slug": "apptronik"
+ },
+ "Arize AI": {
+  "ats": "greenhouse",
+  "slug": "arizeai"
  },
  "Asana": {
   "ats": "greenhouse",
@@ -47,6 +95,26 @@
   "ats": "workday",
   "slug": "autodesk/wd1/Ext"
  },
+ "Baseten": {
+  "ats": "ashby",
+  "slug": "baseten"
+ },
+ "Black Forest Labs": {
+  "ats": "ashby",
+  "slug": "black-forest-labs"
+ },
+ "Blue Origin": {
+  "ats": "workday",
+  "slug": "blueorigin/wd5/BlueOrigin"
+ },
+ "Boston Dynamics": {
+  "ats": "workday",
+  "slug": "bostondynamics/wd1/Boston_Dynamics"
+ },
+ "Braintrust": {
+  "ats": "ashby",
+  "slug": "braintrust"
+ },
  "Brex": {
   "ats": "greenhouse",
   "slug": "brex"
@@ -59,9 +127,21 @@
   "ats": "workday",
   "slug": "browserstack/wd3/External"
  },
+ "Canonical": {
+  "ats": "greenhouse",
+  "slug": "canonical"
+ },
+ "Careem": {
+  "ats": "greenhouse",
+  "slug": "careem"
+ },
  "Cerebras": {
   "ats": "ashby",
   "slug": "cerebras"
+ },
+ "Chai Discovery": {
+  "ats": "ashby",
+  "slug": "chaidiscovery"
  },
  "Cisco": {
   "ats": "workday",
@@ -99,9 +179,21 @@
   "ats": "greenhouse",
   "slug": "coursera"
  },
+ "Cradle Bio": {
+  "ats": "ashby",
+  "slug": "cradlebio"
+ },
  "CRED": {
   "ats": "lever",
   "slug": "cred"
+ },
+ "Cresta": {
+  "ats": "greenhouse",
+  "slug": "cresta"
+ },
+ "Crusoe": {
+  "ats": "ashby",
+  "slug": "crusoe"
  },
  "Databricks": {
   "ats": "greenhouse",
@@ -119,9 +211,17 @@
   "ats": "ashby",
   "slug": "decagon"
  },
+ "DeepL": {
+  "ats": "ashby",
+  "slug": "deepl"
+ },
  "Descript": {
   "ats": "greenhouse",
   "slug": "descript"
+ },
+ "Dexterity": {
+  "ats": "lever",
+  "slug": "dexterity"
  },
  "Discord": {
   "ats": "greenhouse",
@@ -143,6 +243,10 @@
   "ats": "greenhouse",
   "slug": "duolingo"
  },
+ "Dyna Robotics": {
+  "ats": "ashby",
+  "slug": "dyna-robotics"
+ },
  "Elastic": {
   "ats": "greenhouse",
   "slug": "elastic"
@@ -150,6 +254,10 @@
  "ElevenLabs": {
   "ats": "ashby",
   "slug": "elevenlabs"
+ },
+ "Ema": {
+  "ats": "ashby",
+  "slug": "ema"
  },
  "Encord": {
   "ats": "ashby",
@@ -159,9 +267,17 @@
   "ats": "greenhouse",
   "slug": "fastly"
  },
+ "Field AI": {
+  "ats": "lever",
+  "slug": "field-ai"
+ },
  "Figma": {
   "ats": "greenhouse",
   "slug": "figma"
+ },
+ "Figure AI": {
+  "ats": "greenhouse",
+  "slug": "figureai"
  },
  "Fireworks AI": {
   "ats": "ashby",
@@ -179,6 +295,18 @@
   "ats": "smartrecruiters",
   "slug": "Freshworks"
  },
+ "GE Vernova": {
+  "ats": "workday",
+  "slug": "gevernova/wd5/Vernova_ExternalSite"
+ },
+ "Generalist": {
+  "ats": "ashby",
+  "slug": "generalist"
+ },
+ "Generate Biomedicines": {
+  "ats": "greenhouse",
+  "slug": "generatebiomedicines"
+ },
  "GitLab": {
   "ats": "greenhouse",
   "slug": "gitlab"
@@ -186,6 +314,14 @@
  "Glean": {
   "ats": "greenhouse",
   "slug": "gleanwork"
+ },
+ "Grab": {
+  "ats": "smartrecruiters",
+  "slug": "grab"
+ },
+ "Graviton Research Capital": {
+  "ats": "greenhouse",
+  "slug": "gravitonresearchcapital"
  },
  "Groww": {
   "ats": "greenhouse",
@@ -195,9 +331,17 @@
   "ats": "greenhouse",
   "slug": "gusto"
  },
+ "Handshake": {
+  "ats": "ashby",
+  "slug": "handshake"
+ },
  "Harvey": {
   "ats": "ashby",
   "slug": "harvey"
+ },
+ "Helsing": {
+  "ats": "greenhouse",
+  "slug": "helsing"
  },
  "Hightouch": {
   "ats": "ashby",
@@ -207,6 +351,10 @@
   "ats": "workday",
   "slug": "hp/wd5/ExternalCareerSite"
  },
+ "Hudson River Trading": {
+  "ats": "greenhouse",
+  "slug": "wehrtyou"
+ },
  "Hugging Face": {
   "ats": "workable",
   "slug": "huggingface"
@@ -215,6 +363,18 @@
   "ats": "ashby",
   "slug": "ideogram"
  },
+ "Imbue": {
+  "ats": "greenhouse",
+  "slug": "imbue"
+ },
+ "Inflection AI": {
+  "ats": "greenhouse",
+  "slug": "inflectionai"
+ },
+ "insitro": {
+  "ats": "ashby",
+  "slug": "insitro"
+ },
  "Instacart": {
   "ats": "greenhouse",
   "slug": "instacart"
@@ -222,6 +382,14 @@
  "Intel": {
   "ats": "workday",
   "slug": "intel/wd1/External"
+ },
+ "Isomorphic Labs": {
+  "ats": "greenhouse",
+  "slug": "isomorphiclabs"
+ },
+ "Jane Street": {
+  "ats": "greenhouse",
+  "slug": "janestreet"
  },
  "Labelbox": {
   "ats": "greenhouse",
@@ -242,6 +410,18 @@
  "Linear": {
   "ats": "ashby",
   "slug": "linear"
+ },
+ "LlamaIndex": {
+  "ats": "ashby",
+  "slug": "llamaindex"
+ },
+ "Lovable": {
+  "ats": "ashby",
+  "slug": "lovable"
+ },
+ "Luma AI": {
+  "ats": "ashby",
+  "slug": "lumaai"
  },
  "Lyft": {
   "ats": "greenhouse",
@@ -295,6 +475,10 @@
   "ats": "ashby",
   "slug": "navi"
  },
+ "Neo4j": {
+  "ats": "greenhouse",
+  "slug": "neo4j"
+ },
  "Neon": {
   "ats": "ashby",
   "slug": "neon"
@@ -339,6 +523,10 @@
   "ats": "greenhouse",
   "slug": "pagerduty"
  },
+ "Palantir": {
+  "ats": "lever",
+  "slug": "palantir"
+ },
  "PayPal": {
   "ats": "workday",
   "slug": "paypal/wd1/jobs"
@@ -346,6 +534,10 @@
  "Paytm": {
   "ats": "lever",
   "slug": "paytm"
+ },
+ "Periodic Labs": {
+  "ats": "ashby",
+  "slug": "periodic-labs"
  },
  "Perplexity": {
   "ats": "ashby",
@@ -359,6 +551,14 @@
   "ats": "ashby",
   "slug": "photoroom"
  },
+ "Physical Intelligence": {
+  "ats": "ashby",
+  "slug": "physicalintelligence"
+ },
+ "Pika": {
+  "ats": "ashby",
+  "slug": "pika"
+ },
  "Pinecone": {
   "ats": "ashby",
   "slug": "pinecone"
@@ -371,9 +571,17 @@
   "ats": "ashby",
   "slug": "plaid"
  },
+ "Planet Labs": {
+  "ats": "greenhouse",
+  "slug": "planetlabs"
+ },
  "PlanetScale": {
   "ats": "greenhouse",
   "slug": "planetscale"
+ },
+ "Poolside": {
+  "ats": "ashby",
+  "slug": "poolside"
  },
  "PostHog": {
   "ats": "ashby",
@@ -403,9 +611,21 @@
   "ats": "greenhouse",
   "slug": "razorpaysoftwareprivatelimited"
  },
+ "Recursion": {
+  "ats": "greenhouse",
+  "slug": "recursionpharmaceuticals"
+ },
  "Reddit": {
   "ats": "greenhouse",
   "slug": "reddit"
+ },
+ "Reflection AI": {
+  "ats": "ashby",
+  "slug": "reflectionai"
+ },
+ "Replit": {
+  "ats": "ashby",
+  "slug": "replit"
  },
  "Robinhood": {
   "ats": "greenhouse",
@@ -415,6 +635,10 @@
   "ats": "ashby",
   "slug": "roboflow"
  },
+ "Rocket Lab": {
+  "ats": "greenhouse",
+  "slug": "rocketlab"
+ },
  "Rubrik": {
   "ats": "greenhouse",
   "slug": "rubrik"
@@ -422,6 +646,10 @@
  "Runway": {
   "ats": "ashby",
   "slug": "runway-ml"
+ },
+ "Safe Superintelligence": {
+  "ats": "ashby",
+  "slug": "ssi"
  },
  "Salesforce": {
   "ats": "workday",
@@ -443,6 +671,10 @@
   "ats": "greenhouse",
   "slug": "scaleai"
  },
+ "Shield AI": {
+  "ats": "ashby",
+  "slug": "shield"
+ },
  "Sierra": {
   "ats": "ashby",
   "slug": "sierra"
@@ -455,13 +687,25 @@
   "ats": "greenhouse",
   "slug": "singlestore"
  },
+ "Skild AI": {
+  "ats": "greenhouse",
+  "slug": "skildai-careers"
+ },
  "Slice": {
   "ats": "greenhouse",
   "slug": "slice"
  },
+ "Snorkel AI": {
+  "ats": "greenhouse",
+  "slug": "snorkelai"
+ },
  "Snowflake": {
   "ats": "ashby",
   "slug": "snowflake"
+ },
+ "SpaceX": {
+  "ats": "greenhouse",
+  "slug": "spacex"
  },
  "Speak": {
   "ats": "ashby",
@@ -483,9 +727,17 @@
   "ats": "greenhouse",
   "slug": "stripe"
  },
+ "Suno": {
+  "ats": "ashby",
+  "slug": "suno"
+ },
  "Supabase": {
   "ats": "ashby",
   "slug": "supabase"
+ },
+ "Surge AI": {
+  "ats": "ashby",
+  "slug": "surge-ai"
  },
  "Synthesia": {
   "ats": "ashby",
@@ -495,6 +747,14 @@
   "ats": "workday",
   "slug": "target/wd5/targetcareers"
  },
+ "Tenstorrent": {
+  "ats": "greenhouse",
+  "slug": "tenstorrent"
+ },
+ "Thinking Machines Lab": {
+  "ats": "ashby",
+  "slug": "thinkingmachines"
+ },
  "Thomson Reuters": {
   "ats": "workday",
   "slug": "thomsonreuters/wd5/External_Career_Site"
@@ -502,6 +762,22 @@
  "Toast": {
   "ats": "greenhouse",
   "slug": "toast"
+ },
+ "Together AI": {
+  "ats": "greenhouse",
+  "slug": "togetherai"
+ },
+ "Tower Research Capital": {
+  "ats": "greenhouse",
+  "slug": "towerresearchcapital"
+ },
+ "Turing": {
+  "ats": "greenhouse",
+  "slug": "turing"
+ },
+ "Twelve Labs": {
+  "ats": "ashby",
+  "slug": "twelve-labs"
  },
  "Twilio": {
   "ats": "greenhouse",
@@ -514,6 +790,14 @@
  "Uniphore": {
   "ats": "workday",
   "slug": "uniphore/wd503/Uniphore"
+ },
+ "Varda Space Industries": {
+  "ats": "greenhouse",
+  "slug": "vardaspace"
+ },
+ "Vast": {
+  "ats": "greenhouse",
+  "slug": "vast"
  },
  "Vercel": {
   "ats": "greenhouse",
@@ -543,9 +827,17 @@
   "ats": "workday",
   "slug": "workday/wd5/Workday"
  },
+ "WorldQuant": {
+  "ats": "greenhouse",
+  "slug": "worldquant"
+ },
  "Writer": {
   "ats": "ashby",
   "slug": "writer"
+ },
+ "Xaira": {
+  "ats": "greenhouse",
+  "slug": "xairatherapeutics"
  },
  "Yugabyte": {
   "ats": "greenhouse",
@@ -558,5 +850,9 @@
  "Zoom": {
   "ats": "workday",
   "slug": "zoom/wd5/Zoom"
+ },
+ "Zoox": {
+  "ats": "lever",
+  "slug": "zoox"
  }
 }

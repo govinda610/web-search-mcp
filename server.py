@@ -604,7 +604,7 @@ async def jobs_search(
         "(65 platforms), micro1, handshake, mindrift, braintrust, mercor; expert-network projects: maven; competitions "
         "and bounties: kaggle, opire; India's non-tech boards: urbanpro (tutoring categories and rates), proz (translation "
         "jobs). Groups: india, internships, freelance, aitraining, experts, bounties, nontech, remote, startups, or a country code (uk, us, ae, sg, ch, au, fr)."))] = None,
-    num_results: Annotated[int, Field(description="Max jobs per source.", ge=1, le=50)] = 20,
+    num_results: Annotated[int, Field(description="Max jobs per source (at most 50). With company: up to 1000, for the whole board.", ge=1, le=1000)] = 20,
     posted_within: Annotated[int, Field(description="Only jobs posted in the last N days (1 = the last 24 hours). 0 = any age.", ge=0, le=30)] = 0,
     sort: Annotated[Literal["date", "relevance"], Field(description="linkedin/naukri/indeed: newest first, or the site's relevance order.")] = "date",
     page: Annotated[int, Field(description="linkedin/naukri/indeed: result page (1 = first). Each page is 10-25 jobs.", ge=1, le=5)] = 1,
@@ -624,7 +624,7 @@ async def jobs_search(
         "AI-training hourly pay by kind of work)."))] = False,
     company: Annotated[str, Field(description=(
         "One company's own board instead of a search: a name (\"Nvidia\", \"Capgemini\") or its careers URL (any Workday site "
-        "https://x.wd5.myworkdayjobs.com/Site, Greenhouse, Lever, Ashby...). query then filters its jobs; empty = newest."))] = "",
+        "https://x.wd5.myworkdayjobs.com/Site, Greenhouse, Lever, Ashby...). query then filters its jobs (commas separate several searches); empty = newest."))] = "",
 ) -> str:
     """Jobs matching the query across LinkedIn, Naukri and Indeed (through the logged-in agent Chrome), foundit, Shine,
     Hirist, iimjobs, Apna, remote boards, companies' own Workday/Greenhouse/Lever/Ashby boards and HN 'Who is hiring'. Lines: title · company · place · remote · salary · experience · type
@@ -644,7 +644,7 @@ async def jobs_search(
             return await jobs.company_search(company, query, location, num_results, posted_within)
         if not query:
             raise ToolError("Give query (what to search), url (one job to read in full) or company (one company's board).")
-        return await jobs.search(query, location, sources, num_results, posted_within, sort, page)
+        return await jobs.search(query, location, sources, min(num_results, 50), posted_within, sort, page)
     except ToolError:
         raise
     except chrome.LoginRequired as e:

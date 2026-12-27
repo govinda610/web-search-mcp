@@ -5,12 +5,14 @@ rows. jobs_company.board_jobs() sends `ws jobs ROLE --company NAME` here.
 Not readable from plain HTTP: Meta (its list comes from a GraphQL call that needs a page token), Flipkart (a SuccessFactors
 iframe), PhonePe and Eternal (Zomato) (no list in the page), Zepto (AWS WAF challenge), Ola Krutrim (no careers page found).
 """
+import asyncio
 import html as htmllib
 import json
 import re
 from datetime import UTC, datetime
 from urllib.parse import urlencode
 
+import net
 from net import http
 
 # Words for India or its cities: an employer's own location filter gets India (Apple: india-INDC, Amazon: country IND).
@@ -54,7 +56,16 @@ async def microsoft_jobs(query: str, location: str = "", limit: int = 25) -> lis
     rows = []
     for start in range(0, limit, 10):
         params = urlencode({"domain": "microsoft.com", "query": query, "location": location, "start": start, "sort_by": "timestamp"})
-        positions = (await http(f"https://apply.careers.microsoft.com/api/pcsx/search?{params}", timeout=25)).json()["data"]["positions"]
+        for wait in (3, 10, 30, 0):  # it answers "try again later" now and then
+            answer = await net.plain(f"https://apply.careers.microsoft.com/api/pcsx/search?{params}", timeout=25)
+            if answer.status_code != 429 or not wait:
+                break
+            await asyncio.sleep(wait)
+        if answer.status_code != 200:
+            if rows:
+                break
+            raise RuntimeError(f"Microsoft answered HTTP {answer.status_code}")
+        positions = answer.json()["data"]["positions"]
         if not positions:
             break
         rows += [jobs._job("microsoft", p.get("name"), "Microsoft", "; ".join(p.get("locations") or []),
@@ -81,7 +92,7 @@ async def apple_jobs(query: str, location: str = "", limit: int = 25) -> list:
     import jobs
     rows = []
     for page in (1, 2):
-        params = {"key": query, "page": page}
+        params = {"search": query, "page": page}
         if INDIA_PLACES.search(location):
             params["location"] = "india-INDC"
         page_html = (await http(f"https://jobs.apple.com/en-in/search?{urlencode(params)}", timeout=25)).text

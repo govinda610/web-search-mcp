@@ -229,8 +229,16 @@ def _matching(rows: list, query: str, location: str) -> list:
 async def board_jobs(company: str, query: str = "", location: str = "", limit: int = 20) -> list:
     """The jobs on one company's own board: `company` is a name (a big employer's own reader, the registry, else its
     careers page is read for a board link) or any careers/board URL (Workday `https://x.wd5.myworkdayjobs.com/Site`,
-    Greenhouse, Lever, Ashby...). Workday searches on the server; the others are filtered by the query words."""
+    Greenhouse, Lever, Ashby...). Workday and the big employers' own sites search on their server; the others are
+    filtered by the query words. A query with commas is several searches in one: "machine learning, applied scientist"."""
     import jobs
+
+    if "," in query:
+        found: dict = {}
+        for part in filter(None, (p.strip() for p in query.split(","))):
+            for row in await board_jobs(company, part, location, limit):
+                found.setdefault(row["url"], row)
+        return [*found.values()][:limit]
 
     if re.match(r"https?://", company):
         parsed = jobs._parse_board(company)
@@ -247,7 +255,7 @@ async def board_jobs(company: str, query: str = "", location: str = "", limit: i
         return _matching(rows, query, location)[:limit]
     if entry["ats"] == "workday":
         tenant, wd, site = entry["slug"].split("/")
-        rows = await jobs.workday(tenant, wd, site, name, query, limit=max(limit * 2, 20))
+        rows = await jobs.workday(tenant, wd, site, name, query, limit=min(max(limit * 2, 20), 100))  # twenty a second
         return _matching(rows, "", location)[:limit] if location else rows[:limit]
     rows = await jobs._company_jobs(name, entry, query)
     return _matching(rows, query, location)[:limit]

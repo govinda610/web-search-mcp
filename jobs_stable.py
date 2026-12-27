@@ -15,6 +15,7 @@ from urllib.parse import quote, urlparse
 
 import chrome
 import fetch
+import net
 from net import http
 
 
@@ -152,15 +153,31 @@ def parse_linkedin_guest(html_text: str) -> list:
 
 async def linkedin_guest_jobs(query: str, location: str = "", limit: int = 25, posted_within: int = 0,
                               sort: str = "date", page: int = 1) -> list:
-    """Logged-out LinkedIn search, 25 cards a page. Site-supported freshness, date sort and start offset."""
+    """Logged-out LinkedIn search. The site gives ten cards a call, so `limit` cards take several calls; page 2 starts
+    after the first `limit`. LinkedIn answers some calls with 429 whatever the pace: those are asked again."""
     url = "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=" + quote(query)
     url += "&location=" + quote(location)
     if posted_within:
         url += f"&f_TPR=r{int(posted_within) * 86400}"
     if sort == "date":
         url += "&sortBy=DD"
-    url += f"&start={max(0, page - 1) * 25}"
-    return parse_linkedin_guest((await http(url, timeout=25)).text)[:limit]
+    out, first = [], max(0, page - 1) * limit
+    for start in range(first, first + limit, 10):
+        for wait in (2, 5, 12, 0):
+            answer = await net.plain(f"{url}&start={start}", timeout=25)
+            if answer.status_code != 429 or not wait:
+                break
+            await asyncio.sleep(wait)
+        if answer.status_code != 200:
+            if out:
+                break  # what was read so far is worth having
+            raise RuntimeError(f"LinkedIn answered HTTP {answer.status_code}")
+        rows = parse_linkedin_guest(answer.text)
+        out += rows
+        if len(rows) < 10:
+            break
+        await asyncio.sleep(1.5)
+    return out[:limit]
 
 
 def parse_linkedin_guest_detail(html_text: str, url: str) -> dict:
