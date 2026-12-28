@@ -48,10 +48,12 @@ def main():
     note = json.loads(NOTE.read_text()) if NOTE.exists() else {"using": "", "tested": 0, "failed": {}}
     status = json.loads(run("tailscale", "status", "--json").stdout or "{}")
     peers = [p for p in (status.get("Peer") or {}).values() if p.get("ExitNodeOption") and p.get("Online")]
+    note["join"] = status.get("AuthURL", "")  # until the owner has let this server in
     now = time.time()
     current = next((p for p in peers if p["ExitNode"] and p["ID"] == note["using"]), None)
     if current and now - note["tested"] < RECHECK:
-        return gate(True)
+        gate(True)
+        return NOTE.write_text(json.dumps(note))
     waiting = [p for p in peers if p is not current and now - note["failed"].get(p["ID"], 0) > RECHECK]
     for peer in [current, *waiting] if current else waiting:
         run("tailscale", "set", f"--exit-node={peer['TailscaleIPs'][0]}")
