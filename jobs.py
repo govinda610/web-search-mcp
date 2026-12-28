@@ -21,6 +21,7 @@ from urllib.parse import parse_qs, quote, urlparse
 
 import chrome
 import fetch
+import jobs_bigtech
 import jobs_company
 import jobs_country
 import jobs_freehire
@@ -708,7 +709,7 @@ async def job_detail(url: str, max_chars: int = 6000, start: int = 0, follow: bo
     return text + await _follow_note(url, d, max_chars) if follow and not start else text
 
 
-_DETAIL_HOSTS: dict = {**jobs_india.DETAIL, **jobs_india2.DETAIL, **jobs_india3.DETAIL, **jobs_global.DETAIL, **jobs_country.DETAIL, **jobs_freelance.DETAIL, "weworkremotely.com": jobs_remote.weworkremotely_detail}  # host suffix -> reader(url) -> dict|None
+_DETAIL_HOSTS: dict = {**jobs_india.DETAIL, **jobs_india2.DETAIL, **jobs_india3.DETAIL, **jobs_global.DETAIL, **jobs_country.DETAIL, **jobs_freelance.DETAIL, "weworkremotely.com": jobs_remote.weworkremotely_detail, "google.com": jobs_bigtech.google_detail}  # host suffix -> reader(url) -> dict|None
 
 
 async def _follow_note(url: str, d: dict, max_chars: int) -> str:

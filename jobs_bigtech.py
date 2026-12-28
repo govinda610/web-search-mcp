@@ -50,6 +50,29 @@ async def google_jobs(query: str, location: str = "", limit: int = 25) -> list:
     return rows[:limit]
 
 
+async def google_detail(url: str) -> dict | None:
+    """One Google posting, whole, from the data its page carries. A posting that was taken down has none, and says so."""
+    if not re.search(r"/careers/applications/jobs/results/\d+", url or ""):
+        return None
+    page = (await http(url, timeout=25)).text
+    found = re.search(r"AF_initDataCallback\(\{key: 'ds:0'.*?data:(.*?), sideChannel", page, re.DOTALL)
+    data = json.loads(found[1]) if found else None
+    if not data:
+        if "Job not found" in page:
+            raise LookupError("this posting is no longer on the company's board (closed or filled)")
+        return None
+    job = data[0]
+    parts = [("About the job", job[10]), ("", job[4]), ("Responsibilities", job[3])]
+    text = "\n\n".join(f"{head}\n{_plain(part[1])}".strip() for head, part in parts if part and part[1])
+    return {"title": job[1], "company": job[7] or "Google", "location": "; ".join(place[0] for place in job[9] or []),
+            "facts": [f"posted {_day(job[12][0])}"] if job[12] else [], "skills": [], "desc": text, "apply_url": url}
+
+
+def _plain(markup: str) -> str:
+    text = re.sub(r"<li>", "- ", re.sub(r"</(?:p|li|h\d|ul|div)>|<br ?/?>", "\n", markup))
+    return re.sub(r"\n\s*\n+", "\n", htmllib.unescape(re.sub(r"<[^>]+>", "", text))).strip()
+
+
 async def microsoft_jobs(query: str, location: str = "", limit: int = 25) -> list:
     """Microsoft's careers search: the JSON its results list calls, newest first, ten a page."""
     import jobs
