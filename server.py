@@ -84,7 +84,7 @@ TOOL_GROUPS = {  # MCP_TOOLS picks from these; server_status is always on
     "research": ["deep_research"],
     "social": ["social_fetch", "transcript", "youtube_transcript", "podcast_transcript"],
     "live": ["live_data", "reviews"],
-    "images": ["image_search"],
+    "images": ["image_search", "reverse_image_search"],
     "media": ["media_search", "download", "book_download", "media_download", "release_watch", "watch", "telegram_files"],
     "browser": ["browser", "browser_open", "browser_state", "browser_click", "browser_type", "browser_select", "browser_press",
                 "browser_scroll", "browser_wait", "browser_form", "browser_upload", "browser_downloads",
@@ -168,6 +168,7 @@ INSTRUCTIONS = """Local, keyless web research tools. Which to use:
 - the words of a video or podcast episode -> transcript
 - Reddit, X, Bluesky, Mastodon, Telegram, Instagram, LinkedIn, Facebook, Threads, TikTok, Quora, Discord -> social_fetch
 - research papers -> paper_search, then paper_fetch; pictures -> image_search
+- a picture you already have (what is it, where is it from, who else uses it, ones like it) -> reverse_image_search
 - books, comics, film, TV, anime, games, music, software/apps, subtitles, torrents -> media_search (it searches
   torrent indexes, app stores, book libraries and download sites directly); to save one -> download(target=...);
   a book bot or file channel on Telegram -> telegram_files
@@ -504,6 +505,26 @@ async def image_search(
            f"  thumb: {r.get('thumbnail') or r.get('img_src') or r['url']}\n  page: {r['url']}"
            for r in raw[:num_results]]
     return "\n\n".join(out) if out else "No image results."
+
+
+@mcp.tool(title="Reverse image search", annotations=READ_ONLY, structured_output=False)
+async def reverse_image_search(
+    image: Annotated[str, Field(description=(
+        "The picture: its link (https://.../photo.jpg), a file in your home folder (~/Pictures/photo.jpg) or a data:image/...;base64 link."))],
+    num_results: Annotated[int, Field(description="Results per group (1-30).", ge=1, le=30)] = 10,
+    match: Annotated[Literal["all", "exact", "similar"], Field(description=(
+        "exact = pages with this same picture (copies, crops, resizes); similar = the closest lookalikes."))] = "all",
+    sources: Annotated[list[Literal["google_lens", "tineye", "yandex"]] | None, Field(description=(
+        "Empty = all three for a link, google_lens and tineye for your own file."))] = None,
+) -> str:
+    """Search the web with a picture instead of words: what it shows, pages that use the same picture (with sizes,
+    dates, the first sighting and the largest copy), and the closest similar pictures, best first. About 20-40 s."""
+    import reverse_image
+
+    try:
+        return await reverse_image.search(image, num_results, match, sources)
+    except (reverse_image.ReverseImageError, fetch.FetchError) as e:
+        raise ToolError(f"Reverse image search: {e}") from e
 
 
 @mcp.tool(title="Knowledge search (Wikipedia, HN, Stack Overflow, GitHub...)", annotations=READ_ONLY,
@@ -1988,10 +2009,10 @@ if __name__ == "__main__":
                 allowed_origins=["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*",
                                  f"{origin.scheme}://{public}"])
         app = mcp.streamable_http_app(host=host, json_response=True, session_idle_timeout=idle,  # /mcp + the page
-                                      transport_security=security)
+                                      transport_security=security, max_request_body_size=ui.FILE_MAX)  # a photo as a data: link
         app.router.routes.append(small.streamable_http_app(streamable_http_path="/mcp/small", host=host,
                                                            json_response=True, session_idle_timeout=idle,
-                                                           transport_security=security).routes[0])
+                                                           transport_security=security, max_request_body_size=ui.FILE_MAX).routes[0])
 
         @contextlib.asynccontextmanager
         async def _both_session_managers(application):

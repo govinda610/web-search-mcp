@@ -14,6 +14,7 @@ often skips the shell profile, so a remote server's URL and token live in that f
 """
 from __future__ import annotations  # python 3.7+: the stock macOS python3 is 3.9
 
+import base64
 import json
 import os
 import re
@@ -55,6 +56,7 @@ HELP = """ws: web tools. Run with the bash tool, e.g. bash: ws search "query". L
   ws news QUERY [-n 5] [--days d]       recent news; d = day|week|month|year
   ws papers QUERY | ws paper-fetch ID   research papers; read one (arXiv id, DOI)
   ws images QUERY [-n 10]               pictures: page, image and thumbnail URLs
+  ws reverse-image PICTURE [--match exact|similar] [-n 10]   search with a picture (link or ./file): what it shows, copies, lookalikes
   ws deep QUESTION                      multi-round cited research report (slow, minutes)
   ws knowledge QUERY [--sites a,b]      wikipedia github stackoverflow hackernews...
   ws media NAME [--category c] [--platform p] [--format f]   files: software games movies tv books...; p = android mac...
@@ -159,6 +161,18 @@ def send_file(path: str) -> str:
     reply = json.loads(_ui("files", data, {"x-file-name": urllib.parse.quote(local.name),
                                            "Content-Type": "application/octet-stream"}).read())
     return reply["saved"]
+
+
+def picture(where: str) -> str:
+    """A picture on this computer as a data: link, so the server needs no access to this disk; a web link stays as it is."""
+    local = Path(where).expanduser()
+    if re.match(r"https?://|data:", where) or not where:
+        return where
+    if not local.is_file():
+        die(f"no file {where}")
+    if local.stat().st_size > 15_000_000:
+        die(f"{where} is over 15 MB: make a smaller copy first")
+    return "data:image/any;base64," + base64.b64encode(local.read_bytes()).decode()
 
 
 def files(rest: list[str]) -> None:
@@ -288,7 +302,7 @@ _POINTERS = (  # the server's tips name MCP calls; in a shell the same thing is 
 )
 
 
-_TOOL_NAMES = ("web_search", "news_search", "image_search", "knowledge_search", "live_data", "reviews", "jobs_search",
+_TOOL_NAMES = ("web_search", "news_search", "image_search", "reverse_image_search", "knowledge_search", "live_data", "reviews", "jobs_search",
                "paper_search", "paper_fetch", "fetch_page", "crawl_site", "page_history", "social_fetch", "deep_research",
                "media_search", "server_status", "download", "transcript", "prices", "watch", "setup", "personal",
                "telegram_files", "browser")
@@ -447,7 +461,7 @@ TOOL_OF = {"search": "web_search", "fetch": "fetch_page", "news": "news_search",
            "paper-fetch": "paper_fetch", "knowledge": "knowledge_search", "live": "live_data", "reviews": "reviews",
            "social": "social_fetch", "media": "media_search", "youtube": "transcript", "transcript": "transcript",
            "download": "download", "prices": "prices", "jobs": "jobs_search", "deep": "deep_research",
-           "browse": "browser", "images": "image_search"}  # `ws help search` shows web_search's card
+           "browse": "browser", "images": "image_search", "reverse-image": "reverse_image_search"}  # `ws help search` shows web_search's card
 WINDOWED = {"web_search", "fetch_page", "paper_fetch"}  # tools with a max_chars argument
 # ws browse SUBCOMMAND ...: the browser tools; the words after the subcommand fill these arguments in order
 # `ws browse SUBCOMMAND ...`: every action of the merged browser tool; words fill arguments in order
@@ -531,6 +545,11 @@ def request_for(command: str, rest: list[str]) -> tuple[str, dict]:
     elif command == "images":
         words, o = parse(rest, {"-n": "num_results"})
         tool, args, needed = "image_search", {"query": " ".join(words), **o}, bool(words)
+    elif command == "reverse-image":
+        words, o = parse(rest, {"-n": "num_results", "--match": "match", "--sources": "sources"})
+        if "sources" in o:
+            o["sources"] = [s.strip() for s in o["sources"].split(",") if s.strip()]
+        tool, args, needed = "reverse_image_search", {"image": picture(" ".join(words)), **o}, bool(words)
     elif command == "deep":
         words, o = parse(rest, {"--depth": "depth"})
         tool, args, needed = "deep_research", {"question": " ".join(words), **o}, bool(words)

@@ -2210,6 +2210,20 @@ async def jobs_sources_tests():
             ok(f"jobs sources: {label}", False, f"{type(e).__name__}: {e}"[:200])
 
 
+async def reverse_image_tests():
+    """Offline: the picture sent out, the likeness measure, each site's rows, and merging and ranking, on drawn pictures."""
+    sys.path.insert(0, str(Path(__file__).parent / "tests_data"))
+    try:
+        import reverse_image_check
+    finally:
+        sys.path.pop(0)
+    try:
+        await reverse_image_check.reverse_image_tests()
+        ok("reverse image search: picture, likeness, site rows, merge and ranking", True)
+    except Exception as e:  # noqa: BLE001 - the assertion message is the finding
+        ok("reverse image search: picture, likeness, site rows, merge and ranking", False, f"{type(e).__name__}: {e}"[:300])
+
+
 async def social_lists_tests():
     """Offline: scroll-and-merge reads every item of a long page (a virtualized list that unloads what scrolled away, a slow
     lazy loader), the line merger, list routing, and the cursor/page paging of the API sites."""
@@ -2533,6 +2547,8 @@ async def ws_cli_tests():
                 ("web_search", {"query": "python release", "recency": "week", "include_domains": ["python.org", "docs.python.org"], "num_results": 2}),
                 ("fetch", "https://x.org --method chrome --as-of 2019"): ("fetch_page", {"url": "https://x.org", "method": "chrome", "as_of": "2019"}),
                 ("images", "red panda -n 3"): ("image_search", {"query": "red panda", "num_results": 3}),
+                ("reverse-image", "https://x.org/a.jpg --match exact --sources tineye,yandex -n 3"):
+                ("reverse_image_search", {"image": "https://x.org/a.jpg", "match": "exact", "sources": ["tineye", "yandex"], "num_results": 3}),
                 ("deep", "is uv ready"): ("deep_research", {"question": "is uv ready"}),
                 ("youtube", "https://youtu.be/x"): ("transcript", {"url": "https://youtu.be/x"}),
                 ("browse", "upload 9 ~/cv.pdf"): ("browser", {"action": "upload", "ref": "9", "path": "~/cv.pdf"}),
@@ -2547,6 +2563,11 @@ async def ws_cli_tests():
         if got_tool != tool or got != want:
             wrong[f"{command} {line}"] = (got_tool, got)
     ok("ws cli: commands map to the right tool and arguments", not wrong, wrong)
+    with tempfile.NamedTemporaryFile(suffix=".jpg") as photo:
+        photo.write(b"pixels")
+        photo.flush()
+        sent = ws.request_for("reverse-image", [photo.name])[1]["image"]
+    ok("ws cli: a picture on this computer is sent as a data: link", sent == "data:image/any;base64,cGl4ZWxz", sent)
     import server
     args, note = server._drop_unknown("web_search", {"query": "x", "bogus": 1, "language": "en"})
     ok("ws cli: a direct call names arguments the tool doesn't take, keeps the hidden ones",
@@ -4234,7 +4255,7 @@ async def browser_full_tests():
 
 async def main():
     _reset()
-    groups = (unit_tests, telegram_files_tests, agent_tests, search_tests, paper_tests, fetch_tests, reddit_tests, social_tests, download_tests, discover_tests,
+    groups = (unit_tests, reverse_image_tests, telegram_files_tests, agent_tests, search_tests, paper_tests, fetch_tests, reddit_tests, social_tests, download_tests, discover_tests,
               llm_tests, research_tests, degradation_tests, media_tests, media_quality_tests, data_tests, usage_test,
               browser_tests, browser_full_tests, jobs_boards_tests, jobs_company_tests, jobs_sources_tests, social_lists_tests, agent_ease_tests, ws_cli_tests, profiles_tests, browser_protocol_tests, egress_tests, solver_click_tests, mirror_sweep_tests, transport_stdio, transport_http, accounts_tests, personal_tests, chat_tests, toolsearch_tests, jobs_tests, shopping_tests,
               ocr_tests, alerts_tests, genuine_tests, searchquality_tests)

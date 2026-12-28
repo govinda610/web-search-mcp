@@ -83,6 +83,8 @@ CASES = [
          query="artificial intelligence", num_results=5, recency="week"),
     case("image_search", "searxng", [r"img: https?://\S+", r"thumb: https?://\S+"], name="image_search",
          query="golden retriever", num_results=5),
+    case("reverse_image_search", "yandex.com", [r"== The same picture \(\d+ of [1-9]", r"asked: .*google_lens"], name="reverse_image_search", timeout=70,
+         image="https://upload.wikimedia.org/wikipedia/commons/e/e3/Eameslounch.jpg", num_results=5),
     # knowledge_search, one call per README group
     knowledge("python", ["wikipedia", "wikidata", "wiktionary", "devdocs", "suggest", "history"],
               {"wikipedia": 1, "wikidata": 1, "wiktionary": 1, "devdocs": 1, "suggest": 1}, ("wikipedia.org", "searxng"),

@@ -36,7 +36,7 @@ bot-protected sites, downloads, and a logged-in Chrome for sites that need an ac
 
 ## Tools
 
-25 tools are advertised. Several merged tools stand in for the narrower ones they replaced (`download`
+27 tools are advertised. Several merged tools stand in for the narrower ones they replaced (`download`
 for `book_download` and `media_download`, `browser` for the 13 `browser_*` tools, and so on; the table
 in "Older tool names" below lists them). The old names still work through `call` and direct MCP calls,
 but are not listed, so a small model sees one tool per job. Parameters shown are the ones agents see.
@@ -46,6 +46,7 @@ but are not listed, so a small model sees one tool per job. Parameters shown are
 | `web_search(query, num_results, include_domains, recency, depth, more_queries)` | Local SearXNG first, other providers only when it fails. `include_domains`: only these sites (subdomains count). `recency`: `day`/`week`/`month`/`year`. `more_queries`: up to 9 extra phrasings run in parallel. `depth="advanced"`: reads the top 5 pages and adds their most relevant passages. Results are numbered, with publish dates when known, reranked by a small local cross-encoder, and de-duplicated by URL, by title and by arXiv id / DOI. SearXNG's own extras are shown when it has them: `Did you mean:` corrections, a `Direct answer:`, and `Related searches:`. **Accepted but not advertised** (to save context): `strategy` (`fallback` / `merge` / `exhaustive`), `exclude_domains`, `filetype` (`pdf`, `pptx`, `csv`: the operator is sent and the URLs are checked too, since several engines ignore it), `page`, `language` (`en`, `en-IN`), `safesearch`, `max_chars` (output budget), `answer` (LLM synthesis with [n] citations). `similar_to` (a URL): pages like that one from other sites, its title and key terms searched and reranked against its opening text |
 | `news_search(query, num_results, recency, trends)` | Recent news from SearXNG's news engines and Google News in parallel (Google's redirect links resolved to the publisher's URL), Tavily as fallback. `trends`: daily coverage volume plus articles from GDELT (it allows one request per 5 seconds per IP: a refusal is retried once after 15 s, answers are cached 2 minutes, and a rate limit is reported in plain words) |
 | `image_search(query, num_results)` | Image results via SearXNG image vertical |
+| `reverse_image_search(image, num_results, match, sources)` | Search with a picture (a link, a file or a `data:` link): what it shows, pages with the same picture, the first sighting and largest copy, and the closest lookalikes. See "Reverse image search" |
 | `knowledge_search(query, sites, num_results)` | Sites that web search indexes poorly, asked through their own APIs in parallel. 36 sources, listed below. Default: wikipedia, hackernews, stackoverflow, github, openreview, huggingface_papers |
 | `live_data(kind, query)` | Current numbers: stocks, currency, crypto, weather, economy, places, SEC filings, flights, sports, weather alerts, Spotify, Twitch. Kinds listed below |
 | `reviews(kind, query, num_results)` | Ratings, counts and 1-4 review excerpts per source, labelled positive or negative, from several review sites at once. Kinds listed below. A source that found a different thing says "no matching result" and the others still count. If the first line is `LOGIN NEEDED: ...`, log in in the agent Chrome and call again |
@@ -367,7 +368,7 @@ the rest, and a prompt is dropped when a tool it needs is off. Empty or `all` me
 
 | `MCP_TOOLS` | Tools |
 |---|---|
-| (empty) | 25 |
+| (empty) | 27 |
 | `search,read,papers,research` | 12 |
 | `lite` | 9 |
 | `search,read` | 9 |
@@ -382,7 +383,7 @@ file, and `save_dir` must be inside your home folder but not a hidden folder or 
 `DOWNLOAD_ALLOW_ANY_DIR=1` to lift that. Batch reads never open a visible browser window and give each page at most 45 seconds.
 ## Tool search and small agents
 
-The 25 listed tools cost about 9.2k tokens of schema. Small-context agents (a 0.8B model with an 8k window) cannot hold that, so the server can show them less and let them look the rest up.
+The 27 listed tools cost roughly 12k tokens of schema. Small-context agents (a 0.8B model with an 8k window) cannot hold that, so the server can show them less and let them look the rest up.
 
 - `find(need)` returns the best 4 tool cards: name, group, one-line purpose, arguments (type, default, choices), what it returns, an example, and what to use instead in confusable cases. `find("tools")` lists every tool in one line each; `find("web_search")` gives that tool's card. Ranking is BM25 over name, purpose, argument names and choices, group and a few hand-written keyword lines per tool (`META` in `toolcards.py`), fused with `bge-small-en-v1.5` embeddings (67 MB, fastembed, lazy) when that loads; `TOOLSEARCH_EMBED=0` turns the embeddings off. Cards are generated from the live registry, so a new tool gets a card at once (add a `META` line for good keywords; `test_stack.py toolsearch_tests` lists tools without one).
 - `call(tool, args)` runs any tool, including ones a client does not see in tools/list, through the same wrapper as a direct call: unknown arguments and bad values return a teaching error listing the allowed arguments. `args` may be an object or a JSON string.
@@ -390,6 +391,30 @@ The 25 listed tools cost about 9.2k tokens of schema. Small-context agents (a 0.
 - Stdio: `MCP_TOOLS=find` lists only `find`, `call` and the always-on tools; all other tools stay reachable through `call`. `MCP_TOOLS=find,lite` also lists the lite group.
 - `ws` (repo root, standard library only) is the same server as a command line, for agents whose only tool is bash: `ws search|fetch|news|papers|paper-fetch|images|deep|knowledge|live|reviews|social|media|download|transcript|prices|jobs|browse`, any tool by name with JSON (`ws crawl_site '{...}'`, `ws watch '{...}'`), `ws tools`, `ws help TOOL`, `ws find "need"`, `ws call TOOL '{json}'`. `ws browse` covers every browser action except `form` and `batch` (their lists of objects go through `ws call browser`). Output over `WS_MAX_CHARS` (6000) is cut and saved to `WS_OUT_DIR` (/tmp/ws-<uid>), with a notice line; screenshots are saved there as files. The server's tips are written for MCP (`browser(action='state')`); `ws` rewrites them as the matching `ws` command, except inside a fetched page's text. A misspelled argument is dropped and named on the first line of the reply (`(ignored days: not an argument of jobs_search; it takes ...)`). `MCP_URL` defaults to `http://127.0.0.1:8765/mcp`; `MCP_AUTH_TOKEN` comes from the environment or the `.env` beside `ws`. `ws --help` is about 650 tokens.
 - `toolsearch_eval.jsonl` holds 240 labelled needs (tool, a hard negative, and the round they were written in). `uv run test_stack.py toolsearch_tests` checks the top-3 accuracy and both endpoints.
+
+## Reverse image search
+
+```bash
+./ws reverse-image ./photo.jpg                      # a file on this computer, or a picture's link
+./ws reverse-image https://example.com/a.jpg --match exact -n 20
+```
+
+`reverse_image.py` asks three sites at once and merges their pages:
+
+| Site | Gives | How |
+|---|---|---|
+| Google Lens | what the picture shows, copies, lookalikes | a signed-out tab of the agent Chrome |
+| TinEye | copies with dates and sizes, the first sighting, the largest copy | its API, called from its own page in the agent Chrome |
+| Yandex | copies and lookalikes | plain HTTP |
+
+- **Ranking:** every thumbnail is compared with the picture itself (its light-and-dark structure and its colours), so a resized or
+  recompressed copy is recognised whichever site found it. Lookalikes are ordered by that, by each site's own rank, and by whether
+  the title names what most other sites say the picture shows; a page that matches on none of them is dropped. At most two pages
+  of one site come ahead of the others. No model is downloaded for this.
+- **What is sent:** a copy of at most 1200 px without metadata, so the place a phone photo was taken stays here. Your own files go
+  to Google Lens and TinEye; Yandex gets them only with `--sources yandex`. A public link goes to all three.
+- **Limits:** without the agent Chrome only Yandex answers. TinEye's bot check turns some data-centre addresses away; the answer
+  then says so and uses the others. Google opens only a few of its exact matches per search, so its count is higher than its list.
 
 ## Transports (MCP SDK v2)
 

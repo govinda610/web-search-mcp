@@ -320,9 +320,9 @@ async def open_isolated(b, bcdp, context_id: str = ""):
     raise RuntimeError("the isolated tab did not appear in Chrome")
 
 
-async def render_clean(url: str, js: str, timeout: int = 45, settle: float = 5, scrolls: int = 0) -> str:
-    """What `js` returns on `url` read in a clean browser context of the agent Chrome: no cookies or login. For a site
-    whose signed-in pages stop doing what is needed (Naukri's premium layout ignores the search words); the user's own
+@asynccontextmanager
+async def clean_session(url: str, timeout: int = 45, settle: float = 5):
+    """A background tab loaded at url in a clean browser context of the agent Chrome: no cookies or login. The user's own
     session is untouched and the context is thrown away afterwards."""
     await pace(urlparse(url).hostname or "")
     async with _tab_slots, browser() as b:
@@ -333,10 +333,7 @@ async def render_clean(url: str, js: str, timeout: int = 45, settle: float = 5, 
                 await goto(page, url, timeout)
                 await asyncio.sleep(settle)
                 await dismiss_consent(page)
-                for _ in range(scrolls):
-                    await page.mouse.wheel(0, random.randint(1400, 2200))
-                    await asyncio.sleep(random.uniform(1.2, 2.6))
-                return await page.evaluate(js)
+                yield page
             finally:
                 with contextlib.suppress(Exception):
                     await page.close()
@@ -345,6 +342,16 @@ async def render_clean(url: str, js: str, timeout: int = 45, settle: float = 5, 
         finally:
             with contextlib.suppress(Exception):
                 await bcdp.detach()
+
+
+async def render_clean(url: str, js: str, timeout: int = 45, settle: float = 5, scrolls: int = 0) -> str:
+    """What `js` returns on `url` read in a clean context (clean_session). For a site whose signed-in pages stop doing
+    what is needed (Naukri's premium layout ignores the search words)."""
+    async with clean_session(url, timeout, settle) as page:
+        for _ in range(scrolls):
+            await page.mouse.wheel(0, random.randint(1400, 2200))
+            await asyncio.sleep(random.uniform(1.2, 2.6))
+        return await page.evaluate(js)
 
 
 async def pace(host: str) -> None:
