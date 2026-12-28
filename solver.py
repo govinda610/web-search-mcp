@@ -116,28 +116,43 @@ _WIDGET = """(() => {  // the Turnstile checkbox, shadow roots included
 
 async def _click_if_asked(page, attempt: int = 0) -> bool:
     """Click a challenge's own control (the Turnstile box, a verify button) if one is on screen. Only
-    called on a page already recognised as a challenge; never clicks ordinary form inputs. A Turnstile frame is clicked
-    where its checkbox is (the left edge, moving the mouse there first); the second attempt clicks its middle."""
-    for selector in ("iframe[src*='challenges.cloudflare.com']", "button#verify", "#challenge-stage input[type=checkbox]",
-                     "input[type=checkbox][name*=captcha i]"):
+    called on a page already recognised as a challenge; never clicks ordinary form inputs."""
+    if await _click_turnstile(page, attempt):
+        return True
+    for selector in ("button#verify", "#challenge-stage input[type=checkbox]", "input[type=checkbox][name*=captcha i]"):
         try:
             el = await page.wait_for_selector(selector, timeout=400, state="visible")
         except Exception:  # noqa: BLE001, S112 - not on this page
             continue
         await asyncio.sleep(random.uniform(0.8, 1.6))
         try:
-            box = await el.bounding_box() if "iframe" in selector else None
-            if box and attempt == 0:
-                x, y = box["x"] + min(32, box["width"] / 4) + random.uniform(-3, 3), box["y"] + box["height"] / 2 + random.uniform(-3, 3)
-                await page.mouse.move(max(1.0, x - random.uniform(60, 140)), max(1.0, y + random.uniform(-40, 40)), steps=8)
-                await page.mouse.move(x, y, steps=12)
-                await asyncio.sleep(random.uniform(0.15, 0.4))
-                await page.mouse.click(x, y)
-            else:
-                await el.click(timeout=2000)
+            await el.click(timeout=2000)
             return True
         except Exception:  # noqa: BLE001 - detached mid-click: the page moved on
             return False
+    return False
+
+
+async def _click_turnstile(page, attempt: int) -> bool:
+    """The Turnstile box, found by its frame: pages keep it in a closed shadow root, where no selector reaches. Clicked where
+    its checkbox is (the left edge, moving the mouse there first); the second attempt clicks its middle."""
+    for frame in page.frames:
+        if urlparse(frame.url).hostname != "challenges.cloudflare.com":
+            continue
+        try:
+            box = await (await frame.frame_element()).bounding_box()
+            if not box or box["width"] < 100 or box["height"] < 40:  # it checks by itself, there is nothing to click
+                continue
+            left = min(32, box["width"] / 4) if attempt == 0 else box["width"] / 2
+            x, y = box["x"] + left + random.uniform(-3, 3), box["y"] + box["height"] / 2 + random.uniform(-3, 3)
+            await asyncio.sleep(random.uniform(0.8, 1.6))
+            await page.mouse.move(max(1.0, x - random.uniform(60, 140)), max(1.0, y + random.uniform(-40, 40)), steps=8)
+            await page.mouse.move(x, y, steps=12)
+            await asyncio.sleep(random.uniform(0.15, 0.4))
+            await page.mouse.click(x, y)
+            return True
+        except Exception:  # noqa: BLE001, S112 - the frame was replaced meanwhile
+            continue
     return False
 
 

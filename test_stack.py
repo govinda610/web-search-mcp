@@ -2972,17 +2972,23 @@ async def egress_tests():
 
 
 async def solver_click_tests():
-    """Offline: the Turnstile frame is clicked at its checkbox (left edge) first and in the middle second."""
+    """Offline: the Turnstile box is found by its frame (no selector reaches into its closed shadow root) and clicked at its
+    checkbox (left edge) first, in the middle second; an invisible one is left alone."""
     import solver
 
-    class Frame:
-        clicks = []
+    class Box:
+        def __init__(self, width):
+            self.width = width
 
         async def bounding_box(self):
-            return {"x": 100, "y": 200, "width": 300, "height": 65}
+            return {"x": 100, "y": 200, "width": self.width, "height": 65}
 
-        async def click(self, timeout=0):
-            Frame.clicks.append("middle")
+    class Frame:
+        def __init__(self, url, width=300):
+            self.url, self.width = url, width
+
+        async def frame_element(self):
+            return Box(self.width)
 
     class Mouse:
         def __init__(self):
@@ -2995,21 +3001,23 @@ async def solver_click_tests():
             self.clicks.append((x, y))
 
     class Page:
-        def __init__(self):
-            self.mouse = Mouse()
+        def __init__(self, *frames):
+            self.mouse, self.frames = Mouse(), frames
 
         async def wait_for_selector(self, selector, timeout=0, state=""):
-            if "iframe" in selector:
-                return Frame()
-            raise TimeoutError
+            raise TimeoutError  # what a real page says
 
-    page = Page()
+    box = "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/x"
+    page = Page(Frame("https://in.indeed.com/"), Frame(box))
     first = await solver._click_if_asked(page, 0)
     x, y = page.mouse.clicks[0]
-    ok("solver: the Turnstile frame is clicked where its checkbox is (left edge, vertically centred), after moving the mouse there",
-       first and 120 < x < 145 and 225 < y < 240 and len(page.mouse.moves) >= 2 and not Frame.clicks, (x, y, page.mouse.moves[:2]))
+    ok("solver: the Turnstile box is clicked where its checkbox is (left edge, vertically centred), after moving the mouse there",
+       first and 120 < x < 145 and 225 < y < 240 and len(page.mouse.moves) >= 2, (x, y, page.mouse.moves[:2]))
     second = await solver._click_if_asked(page, 1)
-    ok("solver: the second attempt clicks the middle of the frame", second and Frame.clicks == ["middle"])
+    ok("solver: the second attempt clicks the middle of the box", second and 240 < page.mouse.clicks[1][0] < 260, page.mouse.clicks)
+    quiet = Page(Frame(box, width=0), Frame("https://challenges.cloudflare.com.evil.example/x"))
+    ok("solver: a box with nothing to click, or another site's frame, is left alone",
+       not await solver._click_if_asked(quiet) and not quiet.mouse.clicks)
 
 
 async def mirror_sweep_tests():
