@@ -553,6 +553,11 @@ user tries (the VPS's own services, SearXNG, Chrome's debug port, private and cl
 prints the line to give the VPS, and installs the tunnel as a login service. Then add `EGRESS_PROXY` to `.env` and restart.
 A second VPS can be a second exit: comma-separate them.
 
+**Sites that stop a browser from a data centre** (Indeed, Glassdoor, JobStreet): `CHROME_EXIT_SITES` leave through `CHROME_EXIT`, SOCKS ports
+tried in order. `deploy/egress/tailscale-exit.sh` (on the server) makes the owner's own phones and computers that way out: any
+device of their tailnet that offers itself as an exit node (Android, iPhone, Mac, Windows, Apple TV), one at a time, checked every minute, the next one taking over.
+`deploy/egress/home-exit.sh` does the same with one Mac and ssh, without Tailscale.
+
 Mirrors: `mirrors.py` keeps seed domains per site and refreshes them from Prowlarr's indexer definitions and the SLUM uptime
 monitor. LibGen answers plain HTTP clients with an nginx stub, so `net.html_page` reads it with the stealth browser, and files
 are saved through the browser too (`media_dl._browser_file`). `CONSENT_DISMISS=0` stops page reads from pressing a cookie

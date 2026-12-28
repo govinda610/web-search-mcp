@@ -541,11 +541,11 @@ def request_for(command: str, rest: list[str]) -> tuple[str, dict]:
         history = "--history" in rest
         words, o = parse([w for w in rest if w != "--history"], {"--country": "country"})
         tool, args, needed = "prices", {"query": " ".join(words), "history": history, **o}, bool(words)
-    elif command == "jobs":  # ws jobs QUERY [--in PLACE] [--sources a,b] [--days N] | ws jobs --url JOB_URL [--follow]
+    elif command == "jobs":  # ws jobs QUERY [--in PLACE] [--sources a,b] [--days N] [--sort relevance] | ws jobs --url JOB_URL [--follow]
         follow = "--follow" in rest
         words, o = parse([w for w in rest if w != "--follow"], {"--in": "location", "--sources": "sources", "--days": "posted_within",
                                                                 "-n": "num_results", "--url": "url", "--company": "company",
-                                                                "--page": "page", "--start": "start"})
+                                                                "--page": "page", "--start": "start", "--sort": "sort"})
         if "--interviews" in rest:
             words = [w for w in words if w != "--interviews"]
             o["interviews"] = True
