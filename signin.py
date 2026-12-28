@@ -6,6 +6,7 @@ import asyncio
 import base64
 import ipaddress
 import json
+import time
 from urllib.parse import urlparse
 
 import httpx
@@ -60,6 +61,15 @@ async def _target(create_url: str = "") -> tuple[str, dict]:
     return base, page
 
 
+def _bot_tab() -> str:
+    """The tab the agent acted on last in the calling profile's Chrome, "" when it has been quiet for two minutes."""
+    import browser_actions
+
+    mine = [s for s in browser_actions.STATES.values() if s.profile == profiles.current() and s.page and not s.page.is_closed()]
+    last = max(mine, key=lambda s: s.used, default=None)
+    return last.tids.get(last.page, "") if last and time.time() - last.used < 120 else ""
+
+
 async def frame() -> tuple[bytes, dict]:
     """A JPEG of the shown tab, plus its url, title, CSS width (clicks are scaled to it) and the open tabs."""
     profiles.touch()
@@ -70,7 +80,7 @@ async def frame() -> tuple[bytes, dict]:
     width, height = (size.get("result", {}).get("value") or [0, 0])[:2]
     tabs = [{"id": p["id"], "title": (p.get("title") or p.get("url", ""))[:60]} for p in await _pages(base)]
     return base64.b64decode(shot["data"]), {"url": page.get("url", ""), "title": page.get("title", ""),
-                                            "width": width, "height": height, "tab": page["id"], "tabs": tabs}
+                                            "width": width, "height": height, "tab": page["id"], "tabs": tabs, "bot": _bot_tab()}
 
 
 def _private_host(url: str) -> bool:

@@ -810,11 +810,12 @@ async def resolve_company(name: str) -> dict:
 
 # ---------------------------------------------------------------- search
 
-def _layered(name: str, *readers):
+def _layered(name: str, *readers, sure=()):
     """A board read several ways, in order: the first reader that returns rows answers; a reader that fails or finds
     nothing hands over to the next. The structured readers (an API, the JSON a page embeds) come first for Naukri,
     Indeed and Glassdoor because a redesign of the page doesn't break them; for LinkedIn the signed-in reader comes
-    first (personalised results), the logged-out guest API second."""
+    first (personalised results), the logged-out guest API second. A reader in `sure` is believed when it finds nothing:
+    without that, a quiet day on Indeed was reported as the next reader's bot check."""
     async def read(query, location="", limit=25, **opts):
         problems = []
         for reader in readers:
@@ -832,6 +833,8 @@ def _layered(name: str, *readers):
                 for row in rows:  # one board name, whichever reader answered
                     row["source"] = name
                 return rows
+            if reader in sure:
+                return []
         if problems:
             raise RuntimeError(f"{name}: " + "; ".join(problems))
         return []
@@ -853,7 +856,7 @@ SOURCES = {"ats": ats_search, "hn": hn_hiring, "remotive": remotive, "himalayas"
            "linkedin": _layered("linkedin", linkedin_jobs, jobs_stable.linkedin_guest_jobs),
            "linkedin_guest": jobs_stable.linkedin_guest_jobs,  # logged out, for unattended scans: never the person's account
            "naukri": _layered("naukri", jobs_stable.naukri_json_jobs, naukri_jobs),
-           "indeed": _layered("indeed", jobs_stable.indeed_graphql_jobs, jobs_stable.indeed_json_jobs, indeed_jobs),
+           "indeed": _layered("indeed", jobs_stable.indeed_graphql_jobs, jobs_stable.indeed_json_jobs, indeed_jobs, sure=(jobs_stable.indeed_graphql_jobs,)),
            **jobs_india.SOURCES, **jobs_india2.SOURCES, **jobs_india3.SOURCES, **jobs_india4.SOURCES, **jobs_freehire.SOURCES, **jobs_remote.SOURCES, **jobs_global.SOURCES, **jobs_country.SOURCES,
            "glassdoor": _layered("glassdoor", jobs_stable.glassdoor_json_jobs, jobs_india2.glassdoor_jobs),
            "companies": jobs_structured.discover,

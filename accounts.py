@@ -227,8 +227,11 @@ _J = {  # site -> (login url, page to test, JS that is true when signed in); sam
     "linkedin": ("https://www.linkedin.com/login", "https://www.linkedin.com/feed/", "location.pathname.startsWith('/feed')"),
     "naukri": ("https://www.naukri.com/nlogin/login", "https://www.naukri.com/mnjuser/homepage",
                "location.pathname.startsWith('/mnjuser')"),  # logged out, Naukri redirects this page to its login
-    "indeed": ("https://secure.indeed.com/auth", "https://in.indeed.com/",
-               "![...document.querySelectorAll('a')].some(a => /^sign in$/i.test(a.innerText.trim()))"),
+    "indeed": ("https://secure.indeed.com/auth", "https://profile.indeed.com/",  # signed out, or stopped by a bot check: not this page
+               "location.hostname === 'profile.indeed.com' && !!document.querySelector('[data-gnav-element-name=AccountMenu]')"),
+    "glassdoor": ("https://www.glassdoor.co.in/member/profile/login", "https://www.glassdoor.co.in/member/home/index.htm",
+                  "/glassdoor/i.test(document.title) && !!document.querySelector('[data-test]')"
+                  " && !document.querySelector('[data-test=sign-in-button], input[type=password]')"),
     "x": ("https://x.com/i/flow/login", "https://x.com/home", "location.pathname === '/home'"),
     "reddit": ("https://www.reddit.com/login", "https://www.reddit.com/",
                "!!document.querySelector('#expand-user-drawer-button, faceplate-tracker[noun=user_menu]')"),
@@ -247,7 +250,7 @@ _J = {  # site -> (login url, page to test, JS that is true when signed in); sam
     "facebook": ("https://www.facebook.com/login", "https://www.facebook.com/",
                  "!document.querySelector('input[name=email]') && !location.pathname.includes('login')"),
 }
-_JS_VALUE = {"github": 6, "reddit": 7, "linkedin": 5, "naukri": 5, "indeed": 4, "x": 5, "instagram": 4, "google": 6, "youtube": 4,
+_JS_VALUE = {"github": 6, "reddit": 7, "linkedin": 5, "naukri": 5, "indeed": 4, "glassdoor": 4, "x": 5, "instagram": 4, "google": 6, "youtube": 4,
              "amazon": 4, "flipkart": 4, "huggingface": 3, "discord": 3, "facebook": 2}
 
 

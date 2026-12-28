@@ -220,6 +220,8 @@ async def linkedin_guest_detail(url: str) -> dict | None:
 
 _INDEED_MOSAIC_JS = """() => JSON.stringify(window.mosaic?.providerData?.['mosaic-provider-jobcards'] || null)"""
 
+_INDEED_MOSAIC = re.compile(r'providerData\["mosaic-provider-jobcards"\]\s*=\s*(\{.*?\});\s*\n', re.DOTALL)
+
 
 def parse_indeed_json(data: dict, host: str = "in.indeed.com") -> list:
     import jobs
@@ -256,8 +258,14 @@ async def indeed_json_jobs(query: str, location: str = "", limit: int = 25, post
         url += "&sort=date"
     if page > 1:
         url += f"&start={(page - 1) * 10}"
-    text = await jobs._render_rows(url, _INDEED_MOSAIC_JS, 5, 1)  # passes a Cloudflare check once, then reads again
-    data = json.loads(text or "null")
+    try:  # the page's own HTML first: its data opens through an exit (EGRESS_PROXY) where a browser window is stopped
+        found = _INDEED_MOSAIC.search((await http(url, timeout=30)).text)
+        data = json.loads(found[1]) if found else None
+    except (RuntimeError, ValueError):
+        data = None
+    if not data:
+        text = await jobs._render_rows(url, _INDEED_MOSAIC_JS, 5, 1)  # passes a Cloudflare check once, then reads again
+        data = json.loads(text or "null")
     if not data:  # a results page always carries the data, even with no jobs: this was the bot check, still standing
         raise RuntimeError(f"{host} showed a bot check (Cloudflare) that didn't clear; it often blocks datacenter "
                            "addresses. Try again later or use the other boards.")
@@ -275,7 +283,8 @@ _INDEED_APP_HEADERS = {
                   "Mobile/15E148 Indeed App 193.1"}
 _INDEED_QUERY = """query GetJobData {{ jobSearch({what} {location} limit: {limit} {cursor} sort: RELEVANCE {filters}) {{
   pageInfo {{ nextCursor }}
-  results {{ job {{ key title sourceEmployerName dateOnIndeed location {{ countryCode admin1Code city }}
+  results {{ job {{ key title sourceEmployerName dateOnIndeed
+    location {{ countryName countryCode admin1Code city formatted {{ long }} }}
     compensation {{ currencyCode baseSalary {{ unitOfWork range {{ {range} }} }}
       estimated {{ currencyCode baseSalary {{ unitOfWork range {{ {range} }} }} }} }}
     attributes {{ key }} employer {{ name }} }} }}
@@ -339,8 +348,9 @@ async def indeed_graphql_jobs(query: str, location: str = "", limit: int = 25, p
     search = await _indeed_api_search(query, location, limit, posted_within, cursor)
     out = []
     for job in search["results"]:
-        loc = job.get("location") or {}
-        place = ", ".join(x for x in (loc.get("city"), loc.get("admin1Code"), loc.get("countryCode")) if x)
+        loc = job.get("location") or {}  # city is empty outside the US; the formatted text names it: "Bengaluru, Karnataka"
+        named = (loc.get("formatted") or {}).get("long") or loc.get("city") or loc.get("admin1Code")
+        place = ", ".join(x for x in (named, loc.get("countryName") or loc.get("countryCode")) if x)
         keys = {a.get("key") for a in job.get("attributes") or []}
         date = time.strftime("%Y-%m-%d", time.gmtime(job["dateOnIndeed"] / 1000)) if job.get("dateOnIndeed") else ""
         out.append(jobs._job("indeed", job.get("title"), (job.get("employer") or {}).get("name") or job.get("sourceEmployerName"),

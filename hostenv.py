@@ -11,6 +11,7 @@
 - log_file(), install_hint(): per-platform defaults.
 """
 import asyncio
+import base64
 import contextlib
 import glob
 import json
@@ -239,6 +240,18 @@ def chrome_binary() -> str:
     return builds[-1] if builds else ""
 
 
+def exit_pac() -> str:
+    """A proxy rule for the agent Chrome, or "": the sites of CHROME_EXIT_SITES (they stop a browser that comes from a data
+    centre) leave through CHROME_EXIT, a comma-separated list of SOCKS ports tried in order; all else goes out directly."""
+    sites = [re.escape(s.strip().lower()) for s in os.environ.get("CHROME_EXIT_SITES", "").split(",") if s.strip()]
+    exits = [e.strip().split("//")[-1] for e in os.environ.get("CHROME_EXIT", "").split(",") if e.strip()]
+    if not sites or not exits:
+        return ""
+    way = "; ".join([*(f"SOCKS5 {e}" for e in exits), "DIRECT"])
+    rule = f'function FindProxyForURL(url, host) {{ return /(^|\\.)({"|".join(sites)})$/.test(host) ? "{way}" : "DIRECT"; }}'
+    return "data:application/x-ns-proxy-autoconfig;base64," + base64.b64encode(rule.encode()).decode()
+
+
 def chrome_command(binary: str, profile: str, port: int) -> tuple[list[str], dict]:
     """(argv, env) to start the agent Chrome on Linux: a normal window on a real or virtual display (sites
     treat headless Chrome as a bot), and headless only when no display can be had."""
@@ -246,6 +259,8 @@ def chrome_command(binary: str, profile: str, port: int) -> tuple[list[str], dic
             "--remote-debugging-address=127.0.0.1", "--no-first-run", "--no-default-browser-check",
             "--password-store=basic",  # no desktop keyring on a server: Chrome would wait for one
             "--disable-dev-shm-usage", "--window-size=1440,900"]
+    if pac := exit_pac():
+        argv.append(f"--proxy-pac-url={pac}")
     if (hasattr(os, "geteuid") and os.geteuid() == 0) or not sandbox_possible():
         argv.append("--no-sandbox")  # as root Chrome refuses its sandbox; in a container it can't build one
     env = dict(os.environ)
