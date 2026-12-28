@@ -5,7 +5,7 @@ minute (wsm-tailscale-exit.timer, installed by tailscale-exit.sh).
 It picks a device that offers itself as an exit node, is online and really carries a request, and keeps it until it stops doing
 so. While there is none the SOCKS port refuses connections, so a program goes on to its next exit at once instead of waiting for
 a phone that sleeps (or leaving from the data centre unnoticed). Whether a device is online is read from Tailscale's own list; a
-real request goes through it only every ten minutes, so a phone's battery hardly notices."""
+real request goes through a working one only every half hour: any traffic keeps a phone's radio awake for about 45 seconds more."""
 import json
 import subprocess
 import sys
@@ -18,7 +18,8 @@ CHAIN = "WSM_TAILSCALE_EXIT"
 NOTE = Path("/run/wsm-tailscale-exit.json")
 WAY_OUT = Path("/run/wsm-way-out")  # there while a device works: other programs look at it
 TEST = "https://www.gstatic.com/generate_204"
-RECHECK = 600  # seconds a tested device is trusted, and one that failed is left alone
+TRUST = 1800  # seconds a device that carried a request is trusted
+RECHECK = 600  # seconds one that failed is left alone
 
 
 def run(*command):
@@ -51,7 +52,7 @@ def main():
     note["join"] = status.get("AuthURL", "")  # until the owner has let this server in
     now = time.time()
     current = next((p for p in peers if p["ExitNode"] and p["ID"] == note["using"]), None)
-    if current and now - note["tested"] < RECHECK:
+    if current and now - note["tested"] < TRUST:
         gate(True)
         return NOTE.write_text(json.dumps(note))
     waiting = [p for p in peers if p is not current and now - note["failed"].get(p["ID"], 0) > RECHECK]
