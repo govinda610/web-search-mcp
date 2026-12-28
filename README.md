@@ -413,7 +413,7 @@ The 27 listed tools cost roughly 12k tokens of schema. Small-context agents (a 0
   of one site come ahead of the others. No model is downloaded for this.
 - **What is sent:** a copy of at most 1200 px without metadata, so the place a phone photo was taken stays here. Your own files go
   to Google Lens and TinEye; Yandex gets them only with `--sources yandex`. A public link goes to all three.
-- **Limits:** without the agent Chrome only Yandex answers. TinEye's bot check turns some data-centre addresses away; the answer
+- **Limits:** without the agent Chrome only Yandex answers. TinEye's bot check turns some Linux servers away; the answer
   then says so and uses the others. Google opens only a few of its exact matches per search, so its count is higher than its list.
 
 ## Transports (MCP SDK v2)
