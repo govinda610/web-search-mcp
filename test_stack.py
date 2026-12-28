@@ -3879,6 +3879,22 @@ async def browser_full_tests():
         out = await E(action="batch", steps=[{"action": "type", "ref": user_ref, "text": "{{username}}"},
                                              {"action": "type", "ref": pass_ref, "text": "{{password}}", "enter": True}])
         ok("browser+: placeholders work in type (and batch)", "Welcome ada" in out and pw_value not in out, out)
+        # a new account: the server makes the password up, keeps it and never shows it
+        credentials.remove("127.0.0.1")
+        await E(action="open", url=f"{local}/login")
+        st = await E(action="state")
+        user_ref, pass_ref = ref(st, 'textbox "Username"'), ref(st, 'textbox "Password"')
+        out = await E(action="type", ref=user_ref, text="{{new_password:eve@example.com}}")
+        ok("browser+: a new password never goes into a text field", "password field" in out and "127.0.0.1" not in credentials.sites(), out)
+        out = await E(action="type", ref=pass_ref, text="{{new_password:eve@example.com}}")
+        made = credentials.get("127.0.0.1") or ("", "")
+        ok("browser+: a new account gets a strong password, saved and not shown", made[0] == "eve@example.com" and len(made[1]) == 20 and made[1] not in out, out)
+        await E(action="type", ref=pass_ref, text="{{new_password:eve@example.com}}")
+        out = await E(action="eval", code="document.querySelector('[type=password]').value.length")
+        ok("browser+: typed again (the repeat box) it is the same one", credentials.get("127.0.0.1") == made and "20" in out, out)
+        out = await E(action="type", ref=pass_ref, text="{{new_password:other@example.com}}")
+        ok("browser+: a saved login is never replaced by a new account", "saved login" in out and credentials.get("127.0.0.1") == made, out)
+        credentials.save("127.0.0.1", "ada", pw_value)
         await E(action="reload")
         st = await E(action="state")
         asked[:] = []

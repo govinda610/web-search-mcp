@@ -953,7 +953,7 @@ async def choose(sess, oid: str, value: str) -> dict:
         return {ok: m.label.trim()};""", value)
 
 
-PLACEHOLDER = re.compile(r"\{\{\s*(username|password)\s*(?::\s*([^}\s]+)\s*)?\}\}", re.IGNORECASE)
+PLACEHOLDER = re.compile(r"\{\{\s*(username|password|new_password)\s*(?::\s*([^}\s]+)\s*)?\}\}", re.IGNORECASE)
 CARD_FIELD = re.compile(r"card ?(?:number|num|no\b)|credit card|debit card|cvv|cvc|security code|expir", re.IGNORECASE)
 
 
@@ -983,7 +983,7 @@ def _hidden(e: dict, d: dict, value: str, secret: bool) -> bool:
 def _stored(text: str, d: dict, e: dict, hidden: bool) -> str:
     """The value a recorded step keeps: as typed, unless it is hidden. A password is never kept: {{password}}, which a
     replay fills from the saved login, as login does. Any other hidden value becomes a param named after its field."""
-    if not hidden or PLACEHOLDER.search(text or ""):
+    if not hidden or PLACEHOLDER.search(text or "") and "new_password" not in text.lower():
         return text
     if d["type"] == "password":
         return "{{password}}"
@@ -995,10 +995,29 @@ def _secrets_mode() -> str:
     return os.environ.get("BROWSER_SECRETS", "allow").lower()
 
 
+def _new_login(host: str, username: str | None, safe: bool, d: dict) -> str:
+    """Make up and save a login for a site that has none yet. Returns the site it is saved for."""
+    import credentials
+
+    site = credentials._norm(host)
+    if not username:
+        raise BrowserError("say whose account it is: {{new_password:EMAIL}}")
+    if not safe or d["type"] != "password":
+        raise BrowserError("refused: {{new_password}} only goes into a password field on an HTTPS page")
+    known = credentials.sites().get(site)
+    if known is None:
+        credentials.save(site, username, credentials.invent())
+    elif known.lower() != username.lower():
+        raise BrowserError(f"there is a saved login for {site} already, as {known}: sign in with browser(action='login')")
+    return site
+
+
 async def _resolve(value: str, sess, oid: str, d: dict) -> tuple[str, str]:
     """Fill {{username}} / {{password}} (or {{password:site}}) from the saved logins. Returns (value, site) with
     site "" when there was no placeholder. A login is used only on its own site, over HTTPS, and a password only
-    goes into a password field: a lookalike page, an iframe from elsewhere or a comment box never gets it."""
+    goes into a password field: a lookalike page, an iframe from elsewhere or a comment box never gets it.
+    {{new_password:EMAIL}} is for a new account: a password made up here, saved for this site under that name before it is
+    typed, and never shown. Typing it again (the "repeat password" box, a second try) gives the same one."""
     if not PLACEHOLDER.search(value or ""):
         return value, ""
     import credentials
@@ -1012,6 +1031,8 @@ async def _resolve(value: str, sess, oid: str, d: dict) -> tuple[str, str]:
 
     def fill(m):
         kind, wanted = m.group(1).lower(), m.group(2)
+        if kind == "new_password":
+            kind, wanted = "password", _new_login(host, wanted, url.scheme == "https" or loopback, d)
         site = credentials._norm(wanted) if wanted else credentials.match(host)
         if not site or site not in credentials.sites():
             saved = ", ".join(credentials.sites()) or "none yet"

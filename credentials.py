@@ -5,6 +5,8 @@ Add one in a terminal: uv run setup_cli.py login-save github.com
 Each profile (profiles.py) has its own: state/profiles/NAME/ and the Keychain service web-search-mcp-login:NAME."""
 import json
 import os
+import secrets
+import string
 import subprocess
 import sys
 
@@ -76,6 +78,15 @@ def save(site: str, username: str, password: str) -> str:
         data[site] = {"u": username, "p": password}
         store.save_json(_W.file, data, private=True)
     return site
+
+
+def invent() -> str:
+    """A password that passes the usual rules: 20 letters and digits, with one of each kind and a symbol."""
+    letters = string.ascii_letters + string.digits
+    must = [secrets.choice(kind) for kind in (string.ascii_lowercase, string.ascii_uppercase, string.digits, "!@#$%")]
+    password = must + [secrets.choice(letters) for _ in range(16)]
+    secrets.SystemRandom().shuffle(password)
+    return "".join(password)
 
 
 def remove(site: str) -> bool:

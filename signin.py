@@ -13,8 +13,10 @@ import httpx
 import websockets
 
 import chrome
+import fetch
 import profiles
 
+HERE = "addresses on this server itself can't be opened here"
 _tab: dict[str, str] = {}  # profile -> the target id shown on its sign-in page
 KEYS = {"Enter": 13, "Backspace": 8, "Tab": 9, "Escape": 27, "Delete": 46, "ArrowLeft": 37, "ArrowUp": 38,
         "ArrowRight": 39, "ArrowDown": 40, "Home": 36, "End": 35, "PageUp": 33, "PageDown": 34}
@@ -125,8 +127,13 @@ async def act(body: dict) -> dict:
         url = str(body.get("url", "")).strip()
         if not url.startswith(("https://", "http://")):
             url = ("http://" if url.startswith(("127.0.0.1", "localhost")) else "https://") + url
-        if _private_host(url) and not _allowed_local(url):
-            raise ValueError("addresses on this server itself can't be opened here")
+        if not _allowed_local(url):
+            if _private_host(url):
+                raise ValueError(HERE)
+            try:
+                await fetch.check_url(url)  # what the name leads to: 127.1, 2130706433 and names that point here are this server too
+            except fetch.FetchError as error:
+                raise ValueError(HERE) from error
         await _target(url)
         return {"ok": True}
     if kind == "tab":

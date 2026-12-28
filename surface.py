@@ -507,7 +507,7 @@ def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged too
                 "login", "logins", "block", "emulate", "handoff", "cdp", "inject", "rewrite", "downloads", "close", "procedure", "help"], Field(description=(
                 "open, then state lists [number] elements and read gives the page text; act by number (or x,y). "
                 "network/request: the page's API data. login: the user's saved password, filled by the server "
-                "({{password}} in type works too). handoff: ask the user to do a captcha/2FA step. block: skip ads/"
+                "({{password}} in type too; new account: {{new_password:EMAIL}}). handoff: ask the user to do a captcha/2FA step. block: skip ads/"
                 "images. emulate: timezone/language/location. batch: several steps in one call."))],
             url: Annotated[str, Field(description="open, new_tab: the page.")] = "",
             ref: Annotated[str, Field(description="The element's [number] from state.")] = "",
