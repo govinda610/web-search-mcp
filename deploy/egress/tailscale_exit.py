@@ -16,6 +16,7 @@ PORT = "19002"
 USER = "websearch"  # the only account that may use the port
 CHAIN = "WSM_TAILSCALE_EXIT"
 NOTE = Path("/run/wsm-tailscale-exit.json")
+WAY_OUT = Path("/run/wsm-way-out")  # there while a device works: other programs look at it
 TEST = "https://www.gstatic.com/generate_204"
 RECHECK = 600  # seconds a tested device is trusted, and one that failed is left alone
 
@@ -33,6 +34,7 @@ def gate(is_open):
     jump = ["OUTPUT", "-o", "lo", "-p", "tcp", "--dport", PORT, "-j", CHAIN]
     if run("iptables", "-C", *jump).returncode:
         subprocess.run(["iptables", "-I", *jump], check=True)
+    WAY_OUT.touch() if is_open else WAY_OUT.unlink(missing_ok=True)
 
 
 def carries():
