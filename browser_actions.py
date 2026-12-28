@@ -172,6 +172,22 @@ async def _ask_user(text: str) -> bool | None:
     return await hostenv.ask_or_pending(text, "Browser action needs your approval")
 
 
+# A page that only signs somebody in or makes an account: a password box, or nothing to fill in but an email address, and
+# nowhere to put a file or a longer text. The approvals audit needs to tell its "Submit" from an application's.
+ACCOUNT_FORM = """() => {
+  const seen = [...document.querySelectorAll('input, textarea, select')].filter(e => e.offsetParent && !['hidden', 'checkbox', 'radio', 'submit', 'button', 'search', 'image'].includes(e.type));
+  if (!seen.length || seen.length > 5 || document.querySelector('input[type=file]') || seen.some(e => e.tagName === 'TEXTAREA')) return false;
+  const mail = e => e.type === 'email' || /e-?mail|user-?name/i.test([e.name, e.id, e.autocomplete, e.placeholder, e.getAttribute('aria-label')].join(' '));
+  return seen.some(e => e.type === 'password') || seen.every(mail);
+}"""
+
+
+async def _account_form() -> bool:
+    with contextlib.suppress(Exception):
+        return bool(await S.page.evaluate(ACCOUNT_FORM))
+    return False
+
+
 async def gate(tool: str, action: str, consequential: bool, force: bool = False, words: set | None = None, **log) -> str:
     """"" when the action may go ahead, else the text to return to the agent. force: ask even under
     BROWSER_CONFIRM=never (scripts have their own switch, BROWSER_EVAL). words: what made it consequential; when they
@@ -182,6 +198,7 @@ async def gate(tool: str, action: str, consequential: bool, force: bool = False,
         mode = "consequential"
     if not force and (mode == "never" or (mode != "always" and not consequential)):
         if consequential:  # nobody is asked; logged so an approvals audit can compare it with what was approved
+            log.update({"account": True} if await _account_form() else {})
             audit(tool, "unasked", gated=False, action=action, **({"words": sorted(words)} if words else {}), **log)
         return ""
     if not force and mode != "always" and words and words <= ACCOUNT_ONLY and not _BIG_DELETE.search(action):
