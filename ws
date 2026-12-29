@@ -45,7 +45,7 @@ def setting(name: str, default: str = "") -> str:
 
 MCP_URL = setting("MCP_URL", "http://127.0.0.1:8765/mcp")
 TOKEN = setting("MCP_AUTH_TOKEN")
-SESSION = setting("WS_SESSION", "ws")
+SESSION = setting("WS_SESSION", "ws") + (f"-{os.environ['POTS_CHILD']}" if os.environ.get("POTS_CHILD") else "")  # a bot's child has tabs of its own
 MAX_CHARS = int(setting("WS_MAX_CHARS", "6000"))
 OUT_DIR = Path(setting("WS_OUT_DIR") or (f"/tmp/ws-{os.getuid()}" if hasattr(os, "getuid") else os.path.join(
     os.environ.get("TEMP", "."), "ws")))

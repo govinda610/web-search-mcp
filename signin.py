@@ -72,8 +72,19 @@ def _bot_tab() -> str:
     return last.tids.get(last.page, "") if last and time.time() - last.used < 120 else ""
 
 
+def driving() -> dict:
+    """Who has the browser: the agent's tab and page while it works in one, how long ago it moved, and whether the person holds it."""
+    import browser_actions
+
+    mine = [s for s in browser_actions.STATES.values() if s.profile == profiles.current() and s.page and not s.page.is_closed()]
+    last = max(mine, key=lambda s: s.used, default=None)
+    return {"held": browser_actions.held(), "bot": _bot_tab(), "url": last.page.url if last else "", "ago": round(time.time() - last.used) if last else None}
+
+
 async def frame() -> tuple[bytes, dict]:
     """A JPEG of the shown tab, plus its url, title, CSS width (clicks are scaled to it) and the open tabs."""
+    import browser_actions
+
     profiles.touch()
     base, page = await _target()
     shot, size = await _send(page["webSocketDebuggerUrl"],
@@ -82,7 +93,7 @@ async def frame() -> tuple[bytes, dict]:
     width, height = (size.get("result", {}).get("value") or [0, 0])[:2]
     tabs = [{"id": p["id"], "title": (p.get("title") or p.get("url", ""))[:60]} for p in await _pages(base)]
     return base64.b64decode(shot["data"]), {"url": page.get("url", ""), "title": page.get("title", ""),
-                                            "width": width, "height": height, "tab": page["id"], "tabs": tabs, "bot": _bot_tab()}
+                                            "width": width, "height": height, "tab": page["id"], "tabs": tabs, "bot": _bot_tab(), "held": browser_actions.held()}
 
 
 def _private_host(url: str) -> bool:
@@ -121,8 +132,15 @@ def _key_events(key: str) -> list[tuple[str, dict]]:
 
 async def act(body: dict) -> dict:
     """One input on the shown tab: click x,y (CSS pixels), text, key, scroll, open url, back, tab (switch), close."""
+    import browser_actions
+
     profiles.touch()
     kind = str(body.get("type", ""))
+    if kind == "hold":  # every agent in this browser stops at once, or may go on
+        browser_actions.hold(bool(body.get("on")))
+        return {"ok": True}
+    if browser_actions.held():
+        browser_actions.hold(True)  # they are using it: it stays theirs
     if kind == "open":
         url = str(body.get("url", "")).strip()
         if not url.startswith(("https://", "http://")):

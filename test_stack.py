@@ -4058,6 +4058,19 @@ async def browser_full_tests():
         out = await E(action="tabs")
         ok("multi: tabs lists only the caller's tabs", out.count(" t") <= 3 and "who=a" not in out, out)
 
+        # the person's brake: every agent stops at once, and goes on when they say so
+        import signin
+        await signin.act({"type": "hold", "on": True})
+        out = [await E(action="state"), await E(action="click", ref="1")]
+        ok("hold: no agent can do anything in a browser the person has taken over", all("STOPPED" in o for o in out) and signin.driving()["held"], out)
+        await signin.act({"type": "hold", "on": False})
+        out = await E(action="state")
+        ok("hold: given back, the work goes on where it was", 'value="from b"' in out and not signin.driving()["held"], out)
+        was, ba.OFF_LIMITS = ba.OFF_LIMITS, r"/msg\S* click .*button"
+        out = await E(action="click", ref=ref(await E(action="state"), "button"))
+        ba.OFF_LIMITS = was
+        ok("off limits: a step the owner ruled out is refused, whatever BROWSER_CONFIRM says", "off limits" in out, out)
+
         # tabs cap across all agents
         real_total = ba.MAX_TABS_TOTAL
         ba.MAX_TABS_TOTAL = 2

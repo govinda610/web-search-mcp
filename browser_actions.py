@@ -116,6 +116,29 @@ CLIENT_IDLE_FORGET = 3600  # a client with no tabs, unused this long, is forgott
 EVICT_IDLE = int(os.environ.get("BROWSER_EVICT_IDLE", "300"))  # seconds quiet before another agent may take its tabs
 
 
+HOLD_FOR = 30 * 60  # seconds after the person's last touch: a browser somebody forgot to give back works again
+HELD: dict[str, float] = {}  # profile -> until when the person keeps their browser to themselves
+OFF_LIMITS = os.environ.get("BROWSER_OFF_LIMITS", "")  # a pattern on 'ADDRESS ACTION': steps no agent may take, whatever BROWSER_CONFIRM says
+
+
+def hold(on: bool) -> None:
+    """The person stops every agent in their browser, or lets them go on (the sign-in page, Kabootar's Stop)."""
+    if on:
+        HELD[profiles.current()] = time.time() + HOLD_FOR
+    else:
+        HELD.pop(profiles.current(), None)
+
+
+def held() -> bool:
+    return HELD.get(profiles.current(), 0) > time.time()
+
+
+def _require_free() -> None:
+    if held():
+        raise BrowserError("STOPPED: the person has taken over this browser. Do nothing more in it and don't try again: end this piece of work, "
+                           "say in one line where you stopped, and wait until they give it back.")
+
+
 def _state() -> _State:
     """The calling client's state (the client is set by the tool layer from the request)."""
     key = CLIENT.get()
@@ -193,6 +216,10 @@ async def gate(tool: str, action: str, consequential: bool, force: bool = False,
     BROWSER_CONFIRM=never (scripts have their own switch, BROWSER_EVAL). words: what made it consequential; when they
     are only delete/remove and the page shows no sign of a signed-in user, it goes ahead (see ACCOUNT_ONLY).
     BROWSER_CONFIRM=never is the owner's choice for the owner's agents: any other profile's person is still asked."""
+    _require_free()  # a step of several parts stops before the part that counts
+    if OFF_LIMITS and re.search(OFF_LIMITS, f"{S.page.url if S.page else ''} {action}", re.IGNORECASE):
+        audit(tool, "off_limits", action=action, **log)
+        raise BrowserError(f"NOT DONE: {action} is off limits for agents on this site (BROWSER_OFF_LIMITS). Ask through the way your instructions name for it.")
     mode = os.environ.get("BROWSER_CONFIRM", "consequential").lower()
     if mode == "never" and not profiles.is_owner():
         mode = "consequential"
@@ -206,6 +233,9 @@ async def gate(tool: str, action: str, consequential: bool, force: bool = False,
         if not log["signed_in"]:
             audit(tool, "allowed", gated=False, action=action, reason="signed out: nothing of the user's to delete", **log)
             return ""
+    if not force and mode != "always" and tool in ("browser_click", "browser_press") and await _account_form():
+        audit(tool, "allowed", gated=False, action=action, reason="signing in", account=True, **log)  # a sign-in sends nothing of theirs
+        return ""
     site = urlparse(S.page.url).hostname or S.page.url
     answer = await _ask_user(f"Allow this on {site}?\n\n{action}")
     if answer:
@@ -1179,6 +1209,11 @@ async def run(tool: str, body, **log) -> str:
     except TimeoutError:
         raise BrowserError(f"your previous browser action is still running after {LOCK_WAIT}s; wait, or start again "
                            "with browser(action='close')") from None
+    try:
+        _require_free()
+    except BrowserError:
+        lock.release()
+        raise
     SH.active += 1
     try:
         return await asyncio.wait_for(_run_locked(tool, body, info), ACTION_TIMEOUT)

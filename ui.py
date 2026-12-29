@@ -360,6 +360,9 @@ def register(mcp, env: dict, fetch_page, media_download, book_download, server=N
                 body = await request.json()
                 return JSONResponse({"ok": hostenv.answer(str(body.get("id", "")), bool(body.get("allow")))})
             return JSONResponse(hostenv.pending())
+        if action == "driving":  # who has this profile's browser now: the agent or the person
+            import signin
+            return JSONResponse(signin.driving())
         if action == "signin":  # the sign-in page: this profile's own Chrome, as pictures, with clicks and typing
             import signin
             try:

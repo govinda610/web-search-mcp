@@ -535,7 +535,7 @@ draws every element's ref on the picture and returns it with the answer (for vis
 Several agents at once: every client has its own tabs, element numbers, dialogs and lock, so a pi window, a Claude Code
 window, a `ws` shell and an Agent-tab run browse in parallel without disturbing each other (they share Chrome and
 its logins). The client is the `X-WSM-Client` header, else the MCP session. `ws` names itself `ws` (all `ws` commands
-share one browser session; `WS_SESSION=name` gives a shell its own) and Agent-tab runs use `agent-<run id>`. Tabs are
+share one browser session; `WS_SESSION=name` gives a shell its own, and a Pots bot's child gets its own by itself) and Agent-tab runs use `agent-<run id>`. Tabs are
 capped per client (`BROWSER_MAX_TABS`, 5) and in total (`BROWSER_MAX_TABS_TOTAL`, 12); a client's tabs close after
 15 idle minutes. `new_tab(isolated=true)` opens a clean browser with no logins or cookies (compare prices logged
 out). `state(query="how do I pay")` returns the elements most about a question, ranked by the local reranker.
@@ -558,7 +558,9 @@ etc., Enter in a chat box or Ctrl/Cmd+Enter (sends a message), opening such a li
 dialog whose text sounds consequential (each dialog: an accept armed for one never covers another), a card
 number, an upload, and a script (shown in full) always ask you first: a native macOS Allow/Deny
 dialog (Deny by default, 90 s timeout), or on a server an Allow/Deny card on the search page (180 s, also
-announced over Telegram when `TELEGRAM_NOTIFY_CHAT_ID` is set). `BROWSER_CONFIRM=always|consequential|never` (default consequential; `never` covers only the owner's agents, other profiles are always asked). A page's
+announced over Telegram when `TELEGRAM_NOTIFY_CHAT_ID` is set). `BROWSER_CONFIRM=always|consequential|never` (default consequential; `never` covers only the owner's agents, other profiles are always asked). `BROWSER_OFF_LIMITS` is a pattern of steps no agent may ever take
+(on "ADDRESS ACTION"). The person can stop every agent in their browser at once and let them go on later (`/ui/api/signin`, `{"type": "hold", "on": true}`; `/ui/api/driving` says who has it); it
+lets go by itself 30 minutes after their last touch. A page's
 own text is never typed into a password field, and a click whose target is covered by a banner is refused
 instead of hitting the banner (`force=true` clicks by script). Every action is logged to
 `state/browser-actions.jsonl` (secret values never). Navigation is SSRF-checked and paced per host. Drop the tools with `MCP_TOOLS` if not wanted.
