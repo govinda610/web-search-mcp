@@ -219,6 +219,13 @@ async def unit_tests():
             os.environ.pop("APPROVALS", None)
         else:
             os.environ["APPROVALS"] = saved_mode
+    ways = {"CHROME_HOME_SITES": "lever.co", "CHROME_HOME_EXIT": "socks5://127.0.0.1:1", "CHROME_EXIT_SITES": "indeed.com", "CHROME_EXIT": "socks5://127.0.0.1:2"}
+    before = {name: os.environ.get(name) for name in ways}
+    os.environ.update(ways)
+    rule = base64.b64decode(hostenv.exit_pac().split(",")[1]).decode()
+    for name, value in before.items():
+        os.environ.pop(name) if value is None else os.environ.update({name: value})
+    ok("chrome: application forms leave through the person's own devices or not at all", 'lever\\.co)$/.test(host)) return "SOCKS5 127.0.0.1:1";' in rule and 'return "SOCKS5 127.0.0.1:2; DIRECT";' in rule, rule)
     argv, env = hostenv.chrome_command("/bin/echo", "~/p", 9333)
     ok("unit: Linux Chrome command (local DevTools only, own profile, no keyring prompt)",
        "--remote-debugging-port=9333" in argv and "--remote-debugging-address=127.0.0.1" in argv

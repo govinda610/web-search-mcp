@@ -583,7 +583,8 @@ A second VPS can be a second exit: comma-separate them.
 **Sites that stop a browser from a data centre** (Indeed, Glassdoor, JobStreet): `CHROME_EXIT_SITES` leave through `CHROME_EXIT`, SOCKS ports
 tried in order. `deploy/egress/tailscale-exit.sh` (on the server) makes the owner's own phones and computers that way out: any
 device of their tailnet that offers itself as an exit node (Android, iPhone, Mac, Windows, Apple TV), one at a time, checked every minute, the next one taking over.
-`deploy/egress/home-exit.sh` does the same with one Mac and ssh, without Tailscale.
+`deploy/egress/home-exit.sh` does the same with one Mac and ssh, without Tailscale. Application forms weigh a data-centre address against the applicant:
+`CHROME_HOME_SITES` leave through `CHROME_HOME_EXIT` (the owner's own devices) or not at all.
 
 Mirrors: `mirrors.py` keeps seed domains per site and refreshes them from Prowlarr's indexer definitions and the SLUM uptime
 monitor. LibGen answers plain HTTP clients with an nginx stub, so `net.html_page` reads it with the stealth browser, and files

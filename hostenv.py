@@ -242,14 +242,18 @@ def chrome_binary() -> str:
 
 
 def exit_pac() -> str:
-    """A proxy rule for the agent Chrome, or "": the sites of CHROME_EXIT_SITES (they stop a browser that comes from a data
-    centre) leave through CHROME_EXIT, a comma-separated list of SOCKS ports tried in order; all else goes out directly."""
-    sites = [re.escape(s.strip().lower()) for s in os.environ.get("CHROME_EXIT_SITES", "").split(",") if s.strip()]
-    exits = [e.strip().split("//")[-1] for e in os.environ.get("CHROME_EXIT", "").split(",") if e.strip()]
-    if not sites or not exits:
+    """A proxy rule for the agent Chrome, or "". The sites of CHROME_EXIT_SITES (they stop a browser that comes from a data
+    centre) leave through CHROME_EXIT, a comma-separated list of SOCKS ports tried in order, and directly when none answers.
+    Those of CHROME_HOME_SITES (they judge the person by the address) leave through CHROME_HOME_EXIT, their own devices, or not at all."""
+    rules = []
+    for kind, last in (("HOME", []), ("EXIT", ["DIRECT"])):
+        sites = [re.escape(s.strip().lower()) for s in os.environ.get(f"CHROME_{kind}_SITES", "").split(",") if s.strip()]
+        exits = [e.strip().split("//")[-1] for e in os.environ.get("CHROME_HOME_EXIT" if kind == "HOME" else "CHROME_EXIT", "").split(",") if e.strip()]
+        if sites and exits:
+            rules.append(f'if (/(^|\\.)({"|".join(sites)})$/.test(host)) return "{"; ".join([*(f"SOCKS5 {e}" for e in exits), *last])}";')
+    if not rules:
         return ""
-    way = "; ".join([*(f"SOCKS5 {e}" for e in exits), "DIRECT"])
-    rule = f'function FindProxyForURL(url, host) {{ return /(^|\\.)({"|".join(sites)})$/.test(host) ? "{way}" : "DIRECT"; }}'
+    rule = f'function FindProxyForURL(url, host) {{ {" ".join(rules)} return "DIRECT"; }}'
     return "data:application/x-ns-proxy-autoconfig;base64," + base64.b64encode(rule.encode()).decode()
 
 
