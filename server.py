@@ -88,7 +88,7 @@ TOOL_GROUPS = {  # MCP_TOOLS picks from these; server_status is always on
     "media": ["media_search", "download", "book_download", "media_download", "release_watch", "watch", "telegram_files"],
     "browser": ["browser", "browser_open", "browser_state", "browser_click", "browser_type", "browser_select", "browser_press",
                 "browser_scroll", "browser_wait", "browser_form", "browser_upload", "browser_downloads",
-                "browser_screenshot", "browser_close"],
+                "browser_screenshot", "browser_close", "site_api"],
     "jobs": ["jobs_search"],
     "shopping": ["prices", "price_history", "shop_compare"],
     "alerts": ["watch", "alerts", "alerts_subscribe", "alerts_unsubscribe"],
@@ -174,6 +174,7 @@ INSTRUCTIONS = """Local, keyless web research tools. Which to use:
   a book bot or file channel on Telegram -> telegram_files
 - use a web page (click, type, fill a form, scroll, upload) -> browser(action="open", url=...), then action="state",
   "click", "type" or "form"; action="close" when done. The user is asked before buying/sending/deleting
+- the same site's data again and again -> site_api: find the API behind its page once, then call it without the browser
 - tell me when something changes or appears (a page, a release, new jobs, posts, feed items) -> watch;
   what arrived since last time -> watch(action="new")
 - keys, logins and what is not set up -> setup
@@ -965,8 +966,8 @@ async def fetch_page(
         return f"(via {via}; extracted by LLM)\n{data}"
     if query:
         return f"(via {via}; passages matching {query!r} out of {len(text)} chars)\n{_fenced(await asyncio.to_thread(rerank.best_passages, text, query, max_chars))}"
-    tip = hints.for_url(url, ENABLED)
-    return f"(via {via})\n{_fenced(fetch.window(text, start, max_chars))}" + (f"\n{tip}" if tip and not start else "")
+    tips = [t for t in (hints.for_url(url, ENABLED), hints.for_site(url, ENABLED)) if t and not start]
+    return "\n".join([f"(via {via})", _fenced(fetch.window(text, start, max_chars)), *tips])
 
 
 @mcp.tool(title="Read several web pages", annotations=READ_ONLY, structured_output=False)
@@ -1390,6 +1391,58 @@ ACTS = ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_h
 MOVES = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True)  # navigation, scrolling
 Ref = Annotated[str | int, Field(description="The number in [brackets] from browser open/state, e.g. 52 "
                                              "(inside an iframe: f1e12). Refs die when the page navigates.")]
+
+
+_LEARNING: dict[tuple, asyncio.Task] = {}  # site_api calls still running, by client and arguments
+
+
+@mcp.tool(title="Learn and call a site's own API", annotations=WRITES_FILES, structured_output=False)
+async def site_api(
+    action: Annotated[Literal["learn", "save", "call", "list", "show", "check", "remove"], Field(description=(
+        "learn: find which request of a page brought the data. save: keep that request under a name, tested. call: run a saved one. "
+        "list, show, check (does it still work), remove."))],
+    name: Annotated[str, Field(description="save, call, show, check, remove: the saved API, e.g. search or example.com/search.")] = "",
+    args: Annotated[dict | None, Field(description='call: its parameters, e.g. {"q": "desk lamp", "page": 2}.')] = None,
+    url: Annotated[str, Field(description="learn: the page to open, best one whose address holds the search. Empty = the page the browser tool is on, with all it has loaded.")] = "",
+    want: Annotated[list[str] | None, Field(description="learn: one or two texts of the same item as the page shows them, e.g. its title and price.")] = None,
+    request: Annotated[str, Field(description="save: the [number] learn gave.")] = "",
+    test: Annotated[dict | None, Field(description='save: other values for its parameters, to prove it answers more than one question, e.g. {"q": "chair"}.')] = None,
+    params: Annotated[dict | None, Field(description='save: more parameters, {"value in the request": "name"}. Those in the page\'s address are found on their own.')] = None,
+    fields: Annotated[dict | list | None, Field(description='save: the fields to return, {"name": "path.in.row"}. Empty = those the page shows.')] = None,
+    rows: Annotated[str, Field(description="save: path of the list in the answer, when the one learn chose is wrong.")] = "",
+    about: Annotated[str, Field(description="save: what it returns, in a few words, for the next agent.")] = "",
+    num_results: Annotated[int, Field(description="call: rows wanted; more pages are read when needed (at most 5).", ge=1, le=500)] = 20,
+    raw: Annotated[bool, Field(description="call: the whole answer instead of the rows.")] = False,
+    max_chars: Annotated[int, Field(description="call: characters to return.", ge=500)] = 6000,
+) -> str:
+    """Use a site once in the browser, then get its data straight from the API behind the page: faster, complete, and no clicking.
+    learn(url, want) ranks the page's requests by how much of the screen they hold; save(name, request, test) turns one into a
+    tested call; call(name, args) runs it with new values. Works signed in as the user. Reads only."""
+    import site_api as learned
+
+    async def go() -> str:
+        if action == "learn":
+            return await learned.learn(url, want)
+        if action == "save":
+            return await learned.save(name, request, params, fields, test, rows, about)
+        return await learned.call(name, args, num_results, raw, max_chars) if action == "call" else await learned.check(name)
+
+    try:
+        if action in ("list", "show", "remove"):
+            return learned.listing() if action == "list" else getattr(learned, action)(name)
+        # Proving a call can take several page loads, longer than a client waits: it goes on, and the same call again gets its answer.
+        key = (browser_actions.CLIENT.get(), json.dumps([action, name, args, url, want, request, test, params, fields, rows, num_results, raw], default=str))
+        task = _LEARNING.get(key)
+        if task is None:
+            task = _LEARNING[key] = asyncio.create_task(go())
+        done, _ = await asyncio.wait({task}, timeout=TOOL_BUDGET)
+        if not done:  # an answer nobody comes back for is dropped, so a later call never gets an old one
+            task.add_done_callback(lambda _: asyncio.get_running_loop().call_later(120, _LEARNING.pop, key, None))
+            return f"Still working after {TOOL_BUDGET}s. It goes on: make the same call again in ~20 s for the result."
+        _LEARNING.pop(key, None)
+        return task.result()
+    except (learned.SiteApiError, browser_actions.BrowserError, chrome.LoginRequired, fetch.FetchError) as e:
+        raise ToolError(str(e)) from e
 
 
 class FormField(BaseModel):

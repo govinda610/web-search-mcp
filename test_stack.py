@@ -2231,6 +2231,24 @@ async def reverse_image_tests():
         ok("reverse image search: picture, likeness, site rows, merge and ranking", False, f"{type(e).__name__}: {e}"[:300])
 
 
+async def site_api_tests():
+    """Offline: learning, proving, calling and noticing broken site APIs, on a made-up site in a throwaway Chrome."""
+    sys.path.insert(0, str(Path(__file__).parent / "tests_data"))
+    try:
+        import site_api_check
+    finally:
+        sys.path.pop(0)
+    for name, check in (("site api: requests taken apart, ranked, stripped of secrets, and told from writes", site_api_check.rules),
+                        ("site api: a page's API is learned, proven, called three ways, and noticed when it breaks", site_api_check.site_api_tests)):
+        try:
+            result = check()
+            if asyncio.iscoroutine(result):
+                await result
+            ok(name, True)
+        except Exception as e:  # noqa: BLE001
+            ok(name, False, f"{type(e).__name__}: {e}"[:600])
+
+
 async def attach_tests():
     """Offline: a throwaway Chrome without a window (attaching leaves the person's tabs alone, our tabs and downloads
     work), and the stealth browser's files."""
@@ -2606,6 +2624,9 @@ async def ws_cli_tests():
             'why: browser(action="console", value="error")': "why: ws browse console error",
             "browser(action='screenshot', full=True)": "ws browse shot --full",
             "setup(action='connect', source=ID) starts one": """ws setup '{"action": "connect", "source": "ID"}' starts one""",
+            """site_api(action='call', name='a.com/search', args={"q": "red lamp", "page": 2})""": 'ws api call a.com/search "q=red lamp" page=2',
+            """site_api(action='save', name='search', request='12', test={"q": "another value"})""": 'ws api save search --request 12 --test "q=another value"',
+            "site_api(action='learn', want=['a text on the page'])": 'ws api learn --want "a text on the page"',
             "find(need) searches the tools": 'ws find "NEED" searches the tools',
             'Tip: jobs_search(url="<this job link>")': "Tip: ws jobs --url LINK",
             "def download(timeout=3): page.download(x=1) a.find(need)": "def download(timeout=3): page.download(x=1) a.find(need)",
@@ -2618,10 +2639,16 @@ async def ws_cli_tests():
                 ("images", "red panda -n 3"): ("image_search", {"query": "red panda", "num_results": 3}),
                 ("reverse-image", "https://x.org/a.jpg --match exact --sources tineye,yandex -n 3"):
                 ("reverse_image_search", {"image": "https://x.org/a.jpg", "match": "exact", "sources": ["tineye", "yandex"], "num_results": 3}),
+                ("api", "learn https://x.org/?q=a --want one --want two"): ("site_api", {"action": "learn", "url": "https://x.org/?q=a", "want": ["one", "two"]}),
+                ("api", "save search --request 12 --test q=b --param 5=size --about goods"):
+                ("site_api", {"action": "save", "name": "search", "request": "12", "test": {"q": "b"}, "params": {"5": "size"}, "about": "goods"}),
+                ("api", "x.org/search q=a=b page=2 -n 5"): ("site_api", {"action": "call", "name": "x.org/search", "args": {"q": "a=b", "page": "2"}, "num_results": 5}),
                 ("deep", "is uv ready"): ("deep_research", {"question": "is uv ready"}),
                 ("youtube", "https://youtu.be/x"): ("transcript", {"url": "https://youtu.be/x"}),
                 ("browse", "upload 9 ~/cv.pdf"): ("browser", {"action": "upload", "ref": "9", "path": "~/cv.pdf"}),
                 ("browse", 'procedure run apply {"name":"Ada"}'): ("browser", {"action": "procedure", "value": "run apply", "code": '{"name":"Ada"}'}),
+                ("browse", "network --all"): ("browser", {"action": "network", "all": True}),
+                ("browse", "type 5 hello there --enter"): ("browser", {"action": "type", "ref": "5", "text": "hello there", "enter": True}),
                 ("browse", "procedure list"): ("browser", {"action": "procedure", "value": "list"}),
                 ("jobs", "ml engineer --in Pune --days 1 --sources naukri,linkedin"):
                 ("jobs_search", {"query": "ml engineer", "location": "Pune", "posted_within": 1, "sources": ["naukri", "linkedin"]})}
@@ -4353,7 +4380,7 @@ async def browser_full_tests():
 
 async def main():
     _reset()
-    groups = (unit_tests, attach_tests, reverse_image_tests, telegram_files_tests, agent_tests, search_tests, paper_tests, fetch_tests, reddit_tests, social_tests, download_tests, discover_tests,
+    groups = (unit_tests, attach_tests, site_api_tests, reverse_image_tests, telegram_files_tests, agent_tests, search_tests, paper_tests, fetch_tests, reddit_tests, social_tests, download_tests, discover_tests,
               llm_tests, research_tests, degradation_tests, media_tests, media_quality_tests, data_tests, usage_test,
               browser_tests, browser_full_tests, jobs_boards_tests, jobs_company_tests, jobs_sources_tests, social_lists_tests, agent_ease_tests, ws_cli_tests, profiles_tests, browser_protocol_tests, egress_tests, solver_click_tests, mirror_sweep_tests, transport_stdio, transport_http, accounts_tests, personal_tests, chat_tests, toolsearch_tests, jobs_tests, shopping_tests,
               ocr_tests, alerts_tests, genuine_tests, searchquality_tests)

@@ -36,7 +36,7 @@ bot-protected sites, downloads, and a logged-in Chrome for sites that need an ac
 
 ## Tools
 
-27 tools are advertised. Several merged tools stand in for the narrower ones they replaced (`download`
+28 tools are advertised. Several merged tools stand in for the narrower ones they replaced (`download`
 for `book_download` and `media_download`, `browser` for the 13 `browser_*` tools, and so on; the table
 in "Older tool names" below lists them). The old names still work through `call` and direct MCP calls,
 but are not listed, so a small model sees one tool per job. Parameters shown are the ones agents see.
@@ -65,6 +65,7 @@ but are not listed, so a small model sees one tool per job. Parameters shown are
 | `watch(action, kind, query, interval_hours, category, min_quality, since)` | Subscriptions that bring news to you, checked by the HTTP server in the background. `kind`: `rss`, `hn`, `hn_hiring`, `ats_jobs`, `jobs` ("role, place, boards or groups": new postings), `reddit`, `github_releases`, `search`, `page` (a URL: `check` shows what changed since the last check, optionally only paragraphs with given words) or `release` (a film/show/anime title: a notification (macOS, or Telegram on a server) when a copy at `min_quality`, WEB-DL by default, appears). `action`: `new` (what arrived; call it at the start of a session), `add`, `remove`, `list`, `read`, `clear`, `check` |
 | `telegram_files(action, bot, text, message_id, button)` | Books and other files over Telegram, with your own Telegram login: `ask` sends text to a bot (a book bot, Z-Library's personal bot) and returns its reply with numbered buttons; `click` presses one; `find` searches your chats and channels for files. A file shows a `tg:@Bot/1234` target for `download`. Messages go only to accounts Telegram marks as bots, never to people, groups or channels, and each one is logged to `state/telegram-sent.jsonl` |
 | `browser(action, url, ref, ...)` | The full browser: `open`, `state`, `read` (page text, passages or LLM fields), `click` (by ref or x,y), `type`, `select`/`options`, `hover`, `drag`, `press`, `scroll`, `wait`, `form`, `batch` (several steps), `upload`, `back`/`forward`/`reload`, `tabs`/`new_tab`/`switch_tab`/`close_tab`, `dialog`, `handoff` (ask the user to do a captcha or 2FA step), `block` (skip ads and images), `emulate` (timezone, language, location), `login` (the user's saved passwords, never shown to the agent), `network`/`request` (the API calls behind a page), `console`, `eval` (JavaScript), `screenshot` (optionally with the refs drawn on), `pdf`, `device`, `solve` (bot checks), `downloads`, `close`. See "Browser actions" below |
+| `site_api(action, name, args, url, want, ...)` | Learns the API behind a site's page from one use of it, then gets the data by calling that API, without the browser: `learn`, `save`, `call`, `list`, `show`, `check`, `remove`. Reads only. See "Learning a site's API" below |
 | `personal(source, query, item, since, until, ...)` | The user's own data, read-only: `gmail`, `calendar`, `drive`, `chrome_history`, `bookmarks`, `whatsapp`, `telegram`. See "Personal accounts" below |
 | `setup(action, source, group)` | `status`: every key, login, local service and personal account, one line each, problems first. `connect`: the login page or sign-up link for a source, to hand to the user. `test`: re-check one source. Always on |
 | `find(need, num_results)`, `call(tool, args)` | Tool search for small agents, see "Tool search and small agents" below |
@@ -363,7 +364,7 @@ the rest, and a prompt is dropped when a tool it needs is off. Empty or `all` me
 | `shopping` | prices |
 | `jobs` | jobs_search |
 | `alerts` | watch |
-| `browser` | browser |
+| `browser` | browser, site_api |
 | `google`, `chrome_history`, `chat` | personal |
 | `find` | find, call |
 | `lite` | web_search, news_search, fetch_page, knowledge_search, live_data, paper_search, media_search (nothing that writes files) |
@@ -387,13 +388,13 @@ file, and `save_dir` must be inside your home folder but not a hidden folder or 
 `DOWNLOAD_ALLOW_ANY_DIR=1` to lift that. Batch reads never open a visible browser window and give each page at most 45 seconds.
 ## Tool search and small agents
 
-The 27 listed tools cost roughly 12k tokens of schema. Small-context agents (a 0.8B model with an 8k window) cannot hold that, so the server can show them less and let them look the rest up.
+The 28 listed tools cost roughly 13k tokens of schema. Small-context agents (a 0.8B model with an 8k window) cannot hold that, so the server can show them less and let them look the rest up.
 
 - `find(need)` returns the best 4 tool cards: name, group, one-line purpose, arguments (type, default, choices), what it returns, an example, and what to use instead in confusable cases. `find("tools")` lists every tool in one line each; `find("web_search")` gives that tool's card. Ranking is BM25 over name, purpose, argument names and choices, group and a few hand-written keyword lines per tool (`META` in `toolcards.py`), fused with `bge-small-en-v1.5` embeddings (67 MB, fastembed, lazy) when that loads; `TOOLSEARCH_EMBED=0` turns the embeddings off. Cards are generated from the live registry, so a new tool gets a card at once (add a `META` line for good keywords; `test_stack.py toolsearch_tests` lists tools without one).
 - `call(tool, args)` runs any tool, including ones a client does not see in tools/list, through the same wrapper as a direct call: unknown arguments and bad values return a teaching error listing the allowed arguments. `args` may be an object or a JSON string.
 - `/mcp` is unchanged: everything, plus `find` and `call`. `/mcp/small` is the same process and the same state, listing only `find` and `call` (every tool stays reachable through `call`; the common ones need no `find`), (about 400 tokens against 9.2k). Point a small agent at `http://127.0.0.1:8765/mcp/small`.
 - Stdio: `MCP_TOOLS=find` lists only `find`, `call` and the always-on tools; all other tools stay reachable through `call`. `MCP_TOOLS=find,lite` also lists the lite group.
-- `ws` (repo root, standard library only) is the same server as a command line, for agents whose only tool is bash: `ws search|fetch|news|papers|paper-fetch|images|deep|knowledge|live|reviews|social|media|download|transcript|prices|jobs|browse`, any tool by name with JSON (`ws crawl_site '{...}'`, `ws watch '{...}'`), `ws tools`, `ws help TOOL`, `ws find "need"`, `ws call TOOL '{json}'`. `ws browse` covers every browser action except `form` and `batch` (their lists of objects go through `ws call browser`). Output over `WS_MAX_CHARS` (6000) is cut and saved to `WS_OUT_DIR` (/tmp/ws-<uid>), with a notice line; screenshots are saved there as files. The server's tips are written for MCP (`browser(action='state')`); `ws` rewrites them as the matching `ws` command, except inside a fetched page's text. A misspelled argument is dropped and named on the first line of the reply (`(ignored days: not an argument of jobs_search; it takes ...)`). `MCP_URL` defaults to `http://127.0.0.1:8765/mcp`; `MCP_AUTH_TOKEN` comes from the environment or the `.env` beside `ws`. `ws --help` is about 650 tokens.
+- `ws` (repo root, standard library only) is the same server as a command line, for agents whose only tool is bash: `ws search|fetch|news|papers|paper-fetch|images|deep|knowledge|live|reviews|social|media|download|transcript|prices|jobs|browse|api`, any tool by name with JSON (`ws crawl_site '{...}'`, `ws watch '{...}'`), `ws tools`, `ws help TOOL`, `ws find "need"`, `ws call TOOL '{json}'`. `ws browse` covers every browser action except `form` and `batch` (their lists of objects go through `ws call browser`). Output over `WS_MAX_CHARS` (6000) is cut and saved to `WS_OUT_DIR` (/tmp/ws-<uid>), with a notice line; screenshots are saved there as files. The server's tips are written for MCP (`browser(action='state')`); `ws` rewrites them as the matching `ws` command, except inside a fetched page's text. A misspelled argument is dropped and named on the first line of the reply (`(ignored days: not an argument of jobs_search; it takes ...)`). `MCP_URL` defaults to `http://127.0.0.1:8765/mcp`; `MCP_AUTH_TOKEN` comes from the environment or the `.env` beside `ws`. `ws --help` is about 650 tokens.
 - `toolsearch_eval.jsonl` holds 240 labelled needs (tool, a hard negative, and the round they were written in). `uv run test_stack.py toolsearch_tests` checks the top-3 accuracy and both endpoints.
 
 ## Reverse image search
@@ -624,6 +625,32 @@ that failed every sweep for 14 days is dropped. Report: `state/mirrors-report.js
 - Applying: open the posting (`jobs_search(url, follow=true)` finds the company's own), `form` the fields, `upload` the
   resume, `login` where an account is needed (Workday wants one per employer), then the submit click asks the user. Tested on a
   real Greenhouse application (fields filled, file attached, not submitted) and on test endpoints (submitted).
+
+### Learning a site's API
+Most pages get their data from an API of their own. `site_api` finds it from one use of the page and calls it directly from
+then on: a call takes about 0.5-5 s, returns clean rows, and needs no clicking. On the command line:
+
+```bash
+ws api learn "https://shop.example/search?q=lamp" --want "Red lamp" --want "499"   # texts of one item, as the page shows them
+ws api save search --request 12 --test q=chair                                     # 12 = the number learn gave
+ws api search q=desk page=2 -n 50                                                  # any agent, any day
+ws api                                                                             # what is saved; show / check / remove NAME
+```
+
+- **learn** opens the page in the agent Chrome (or, without a URL, reads the page you have been using, with everything a search,
+  a scroll or "Load more" brought) and ranks its requests by how much of the screen they hold. Data inside the page's own HTML
+  (`__NEXT_DATA__`, JSON-LD, `window.X = {...}`) counts too. It shows the evidence, the parameters and a sample row; the agent picks.
+- **save** keeps nothing until the request has answered again with the page's own values *and* with a different value (`--test`).
+  It also finds paging (even when the page never sent a page number), and the cheapest way that works: `plain` (HTTP, no browser), `page` (sent from a background tab of the
+  site, with its login) or `listen` (opens the page and reads its own answer, for signed requests).
+- **Tokens are never saved.** A login token or CSRF value is marked and taken fresh from the page at each call. A key is stored
+  only when a clean, signed-out browser is given the same one, which makes it the site's public key.
+- **Reads only.** A request that changes something is refused; one that can't be told is never sent, only listened to. A site that
+  answers 429 is left alone for as long as it asks.
+- A saved API that stops working says so and how to learn it again (`check` tests one). `fetch_page` and `browser(action="open")` on a
+  site with saved APIs end with a tip naming them. They are files in `state/site-apis/` (one folder per profile), readable by you only.
+- **Limits:** a site that asks for its data from a web worker (AniList) shows no request to learn from; a page whose first results
+  come ready-made in the HTML (Unsplash) needs "Load more" or a scroll first. `site_api.py` runs the calls, `site_apis.py` holds the rules.
 
 ### Making it easy for agents
 Measured on real agent sessions (~1,700 calls): 88% were `web_search` or `fetch_page`; `prices`, `reviews`, `jobs_search` and
@@ -917,7 +944,7 @@ uv run eval.py frames 20
 ## Design notes
 
 - Where things live: `server.py` registers the tools; `surface.py` the merged tools (`download`, `transcript`,
-  `prices`, `watch`, `setup`, `personal`, `browser`); `websearch.py` the web_search pipeline; `fetch.py` the
+  `prices`, `watch`, `setup`, `personal`, `browser`); `site_api.py` the learned site APIs; `websearch.py` the web_search pipeline; `fetch.py` the
   page fetcher; `net.py` the one HTTP client every source uses (public-address checks on every redirect,
   politeness, Tor fallback, bot-check solving through `solver.py`); `media.py` routes a media search to
   `media_sources.py` (one function per site), filters and orders the rows with `media_rank.py`, and

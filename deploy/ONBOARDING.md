@@ -66,6 +66,7 @@ ws jobs "ROLE" --company NAME --salary | --interviews
 ws reviews employer "Company"         # what employees say
 ws browse open URL | state | click N | type N "text" | read | close     # their own browser (ws help browse)
 ws browse upload N ./resume.pdf       # attaches a file from this computer to a form field
+ws api learn URL --want "TEXT ON THE PAGE"   # a site needed again and again: find the API behind its page once, call it from then on (ws help api)
 ws files | ws files get NAME | ws files put PATH
 ws personal '{"source":"gmail","query":"from:naukri newer_than:3d"}'
 ws watch '{"action":"add","kind":"jobs","query":"data analyst, Bangalore, linkedin naukri"}'   # alerts for new jobs

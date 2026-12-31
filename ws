@@ -72,6 +72,7 @@ HELP = """ws: web tools. Run with the bash tool, e.g. bash: ws search "query". L
   ws jobs ROLE --company NAME --salary  what the role pays there (levels.fyi, AmbitionBox)
   ws jobs SERVICE --salary              freelance rates: Topmate 1:1-call prices, AI-training hourly pay
   ws jobs ROLE --company NAME --interviews   interview rounds and questions there (AmbitionBox, Glassdoor)
+  ws api learn URL --want TEXT | save NAME --request N --test q=WORD | NAME q=WORD   the API behind a site's page, called directly from then on (ws help api)
   ws browse open URL | state | click N | type N TEXT | read ...   the logged-in browser (ws help browse)
   ws browse upload N ./resume.pdf       attach a file from this computer to a form field
   ws files | ws files get NAME [DIR] | ws files put PATH   your files on the server: list, copy here, send one
@@ -305,7 +306,7 @@ _POINTERS = (  # the server's tips name MCP calls; in a shell the same thing is 
 _TOOL_NAMES = ("web_search", "news_search", "image_search", "reverse_image_search", "knowledge_search", "live_data", "reviews", "jobs_search",
                "paper_search", "paper_fetch", "fetch_page", "crawl_site", "page_history", "social_fetch", "deep_research",
                "media_search", "server_status", "download", "transcript", "prices", "watch", "setup", "personal",
-               "telegram_files", "browser")
+               "telegram_files", "browser", "site_api")
 _CALL = re.compile(r"(?<![\w.$])(?<!def )(" + "|".join(_TOOL_NAMES) + r")\(([^()\n]+)\)")
 _FENCE = re.compile(r"--- page text ---.*?--- end page text ---", re.S)  # a page's own words are never rewritten
 _BROWSE_FLAGS = {"text": "--find", "start": "--start", "query": "-q"}
@@ -364,11 +365,27 @@ def _shell(word) -> str:
     return word if re.fullmatch(r"[\w./:@%+=,-]+", word) else '"' + word.replace('"', '\\"') + '"'
 
 
+def _as_api(args: dict) -> str:
+    """site_api(action='call', name='a.com/search', args={"q": "x"}) -> ws api call a.com/search q=x"""
+    words = ["ws api", args.pop("action", "list"), *([_shell(args.pop("name"))] if "name" in args else []), *([_shell(args.pop("url"))] if "url" in args else [])]
+    words += [_shell(f"{k}={v}") for k, v in (args.pop("args", None) or {}).items()]
+    for key, value in args.items():
+        if key in ("test", "params") and isinstance(value, dict):
+            words += [w for k, v in value.items() for w in (f"--{key.rstrip('s')}", _shell(f"{k}={v}"))]
+        elif isinstance(value, list):
+            words += [w for v in value for w in (f"--{key}", _shell(v))]
+        else:
+            words += [f"--{key}", _shell(json.dumps(value) if isinstance(value, dict) else value)]
+    return " ".join(words)
+
+
 def _as_ws(match: re.Match) -> str:
     tool, args = match.group(1), _loose_args(match.group(2))
     if args is None:
         return match.group(0)
     browse_of = {action: sub for sub, (_, _, action) in reversed(list(BROWSE.items()))}  # screenshot -> shot
+    if tool == "site_api":
+        return _as_api(args)
     if tool == "browser" and args.get("action") in browse_of:
         sub = browse_of[args.pop("action")]
         names, words = BROWSE[sub][1], [sub]
@@ -461,7 +478,7 @@ TOOL_OF = {"search": "web_search", "fetch": "fetch_page", "news": "news_search",
            "paper-fetch": "paper_fetch", "knowledge": "knowledge_search", "live": "live_data", "reviews": "reviews",
            "social": "social_fetch", "media": "media_search", "youtube": "transcript", "transcript": "transcript",
            "download": "download", "prices": "prices", "jobs": "jobs_search", "deep": "deep_research",
-           "browse": "browser", "images": "image_search", "reverse-image": "reverse_image_search"}  # `ws help search` shows web_search's card
+           "browse": "browser", "images": "image_search", "reverse-image": "reverse_image_search", "api": "site_api"}  # `ws help search` shows web_search's card
 WINDOWED = {"web_search", "fetch_page", "paper_fetch"}  # tools with a max_chars argument
 # ws browse SUBCOMMAND ...: the browser tools; the words after the subcommand fill these arguments in order
 # `ws browse SUBCOMMAND ...`: every action of the merged browser tool; words fill arguments in order
@@ -498,6 +515,55 @@ BROWSE_HELP = """ws browse open URL | state [--find WORD | -q TOPIC] | read [-q 
   | procedure list | procedure "save NAME" ['{"params": {...}}'] | procedure "run NAME" ['{"param": "value"}'] | procedure "show NAME" | procedure start
 Several fields at once, or several steps: ws call browser '{"action": "form", "fields": [{"ref": 3, "value": "Ada"}]}'
   or '{"action": "batch", "steps": [{"action": "type", "ref": 5, "text": "..."}, ...]}'. Close the tab when done."""
+
+
+API_HELP = """ws api: use a site's page once, then get its data from the API behind it, without the browser. Reads only.
+  ws api learn URL --want "TEXT ON THE PAGE" [--want "ITS PRICE"]   rank the page's requests by how much of the screen they hold
+  ws api learn --want TEXT              the same for the page ws browse is on, after you searched or scrolled there
+  ws api save NAME --request N --test q=OTHER   keep request N; OTHER proves it answers more than one question
+       [--param VALUE=NAME]  another value of the request that callers may set
+       [--fields '{"title": "path.in.row"}'] [--rows PATH] [--about "what it returns"]
+  ws api NAME q=WORDS [-n 50] [--raw]   run it: one JSON object a line; -n reads more pages (NAME: search, or example.com/search)
+  ws api | ws api show NAME | ws api check NAME | ws api remove NAME"""
+API_ACTIONS = ("learn", "save", "call", "list", "show", "check", "remove")
+
+
+def api_request(rest: list[str]) -> dict:
+    """The site_api arguments of `ws api ...`."""
+    def pair(text):
+        key, eq, value = text.partition("=")
+        return (key, value) if eq else die(f"expected NAME=VALUE, got {text!r}. Run: ws help api")
+    rest = rest or ["list"]
+    action, rest = (rest[0], rest[1:]) if rest[0] in API_ACTIONS else ("call", rest)
+    args, words, i = {"action": action}, [], 0
+    while i < len(rest):
+        flag, i = rest[i], i + 1
+        if flag == "--raw":
+            args["raw"] = True
+        elif flag in ("--want", "--test", "--param", "--request", "--fields", "--rows", "--about", "-n"):
+            if i == len(rest):
+                die(f"{flag} needs a value")
+            value, i = rest[i], i + 1
+            if flag == "--want":
+                args.setdefault("want", []).append(value)
+            elif flag in ("--test", "--param"):
+                key, held = pair(value)
+                args.setdefault("params" if flag == "--param" else "test", {})[key] = held
+            elif flag == "--fields":
+                args["fields"] = json.loads(value) if value.lstrip()[:1] in ("{", "[") else [f.strip() for f in value.split(",") if f.strip()]
+            else:
+                args["num_results" if flag == "-n" else flag[2:]] = value
+        else:
+            words.append(flag)
+    if words:
+        args["url" if action == "learn" else "name"] = words.pop(0)
+    if action == "call":
+        args.update(args=dict(pair(w) for w in words), max_chars=budget())
+    elif words:
+        die(f"unexpected {' '.join(words)!r}. Run: ws help api")
+    if action not in ("learn", "list") and not args.get("name"):
+        die("which one? Give its name. Run: ws help api")
+    return args
 
 
 TOOL_WORDS = {"download", "transcript", "prices", "watch", "setup", "personal", "browser", "find"}  # one-word tool names
@@ -550,6 +616,8 @@ def request_for(command: str, rest: list[str]) -> tuple[str, dict]:
         if "sources" in o:
             o["sources"] = [s.strip() for s in o["sources"].split(",") if s.strip()]
         tool, args, needed = "reverse_image_search", {"image": picture(" ".join(words)), **o}, bool(words)
+    elif command == "api":
+        tool, args, needed = "site_api", api_request(rest), True
     elif command == "deep":
         words, o = parse(rest, {"--depth": "depth"})
         tool, args, needed = "deep_research", {"question": " ".join(words), **o}, bool(words)
@@ -607,12 +675,11 @@ def request_for(command: str, rest: list[str]) -> tuple[str, dict]:
             die(f"usage: ws browse {'|'.join(BROWSE)} [words]. Run: ws help browse")
         words, o = parse(rest[1:], {"--find": "text", "--start": "start", "-q": "query"})
         tool, names, action = BROWSE[rest[0]]
+        flags = {"--enter": "enter", "--slowly": "slowly", "--annotate": "annotate", "--full": "full", "--force": "force",
+                 "--new-tab": "new_tab", "--all": "all", "--isolated": "isolated"}
+        o.update({flags[w]: True for w in words if w in flags})
+        words = [w for w in words if w not in flags]
         args = {"action": action, **{n: w for n, w in zip(names, words[:len(names)])}, **o}
-        for flag, arg in (("--enter", "enter"), ("--slowly", "slowly"), ("--annotate", "annotate"),
-                          ("--full", "full"), ("--force", "force"), ("--new-tab", "new_tab"), ("--all", "all"),
-                          ("--isolated", "isolated")):
-            if flag in words:
-                args[arg] = True
         if action == "procedure":  # `ws browse procedure run apply-form '{"name": "Ada"}'`
             code = words[-1] if len(words) > 1 and words[-1].lstrip().startswith("{") else ""
             args = {"action": action, "value": " ".join(words[:-1] if code else words), **({"code": code} if code else {}), **o}
@@ -656,6 +723,9 @@ def main():
         return
     if argv[:2] == ["help", "browse"]:
         print(BROWSE_HELP)
+        return
+    if argv[:2] == ["help", "api"]:
+        print(API_HELP)
         return
     if argv[0] == "files":
         files(argv[1:])

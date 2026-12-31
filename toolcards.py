@@ -104,6 +104,11 @@ META.update({
     "fetch_page": ("Read a web page or PDF", "read open url link says page article webpage pdf content summarize extract text passages visit fetch wayback as_of",
                    "page text as markdown, paged with start=; query= returns only matching passages", {"url": "https://example.com/post", "query": "pricing"},
                    "a reddit/x/bluesky post URL also works; a research paper id: paper_fetch; clicking or forms: browser(action='open')"),
+    "site_api": ("Learn the API behind a site's page once, then call it directly",
+                 "reverse engineer website api endpoint hidden private internal network requests xhr json scrape site repeatedly automate again and again "
+                 "without browser faster save learned saved call graphql",
+                 "the page's requests ranked; then rows of data, one JSON object a line", {"action": "learn", "url": "https://shop.example/search?q=lamp", "want": ["Red lamp", "499"]},
+                 "reading one page once: fetch_page; clicking and forms: browser"),
     "fetch_pages": ("Read several pages at once", "several multiple many urls batch pages", "one section per page", {"urls": ["https://a.com", "https://b.com"]}, "prefer fetch_page urls=[...]"),
     "site_map": ("List a site's page URLs", "list urls publish published pages of a site sitemap sitemap.xml robots structure all pages index directory",
                  "page URLs, 50 at a time", {"url": "docs.astral.sh/uv", "path_filter": "/guides/"}, "reading the pages: crawl_site"),

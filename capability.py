@@ -183,6 +183,8 @@ CASES = [
     # browser, status
     case("browser_open", "chrome", [r"\[ok\] opened \d+ elements", r"\[\d+\] \w+"], name="browser_open",
          url="https://example.com", after="browser_close"),
+    case("site_api", "chrome", [r"\] (GET|POST) \S*algolia", r"hits", r"a row: "], name="site_api: learn", action="learn",
+         url="https://hn.algolia.com/?q=rust", want=["rust"], slow=True),
     case("setup_status", "local", [r'"status": "(ready|needs_key|needs_login|waiting_for_user|broken|disabled|unknown)"',
                                    r'"group": "infra"'], name="setup_status"),
     case("server_status", "local", [r"provider", r"searxng"], name="server_status"),

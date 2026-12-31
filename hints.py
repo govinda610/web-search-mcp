@@ -43,6 +43,17 @@ _JOB_PAGE = re.compile(
     r"weworkremotely\.com/remote-jobs|ycombinator\.com/(?:jobs|companies/.+/jobs)", re.I)
 
 
+def for_site(url: str, enabled: set) -> str:
+    """A tip for a fetched or opened URL whose site has saved APIs (site_api.py), or ""."""
+    import site_apis
+
+    working = [r for r in site_apis.saved(site_apis.site_of(url)) if not r.get("failing")] if "site_api" in enabled else []
+    if not working:
+        return ""
+    more = f" Also saved for this site: {', '.join(r['name'] for r in working[1:6])}." if working[1:] else ""
+    return f"Tip: {site_apis.usage(working[0])} gets this site's data without the page.{more}"
+
+
 def for_url(url: str, enabled: set) -> str:
     """A tip for a fetched or opened URL, or "": a job board page or a store's product page."""
     if "jobs_search" in enabled and _JOB_PAGE.search(url):

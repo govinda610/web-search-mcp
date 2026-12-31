@@ -555,4 +555,6 @@ def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged too
                 import hints
                 tip = hints.for_url(params["url"], {"jobs_search"} if "jobs_search" in s.ENABLED else set())
                 out = f"{out}\n{tip}" if tip.startswith("Tip: jobs_search") else out
+                if saved := hints.for_site(params["url"], s.ENABLED):
+                    out = f"{out}\n{saved}"
             return out

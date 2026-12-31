@@ -52,11 +52,11 @@ async def _stream_to_file(s, url: str, path: Path, **kwargs) -> Download:
         return Download(r.status_code, r.headers, path, size, digest.hexdigest())
 
 
-async def plain(url: str, timeout: int = 12):
-    """One GET at the host's pace and nothing more: no exits, no challenge solving. For a site that answers some calls with
-    429 and is fine a few seconds later."""
+async def plain(url: str, timeout: int = 12, form: str | None = None, headers: dict | None = None):
+    """One GET (or POST of `form`) at the host's pace and nothing more: no exits, no challenge solving. For a site that answers some
+    calls with 429 and is fine a few seconds later, and for callers with a browser way of their own (site_api.py)."""
     await _polite(urlparse(url).hostname or "")
-    return await _request(url, None, None, None, None, "chrome", None, timeout, None, False)
+    return await _request(url, None, form, None, headers, "chrome", None, timeout, None, False)
 
 
 async def http(url: str, json_body: dict | None = None, timeout: int = 12, form: dict | None = None,

@@ -164,7 +164,9 @@ def _new_request(rec: Recorder, e: dict) -> None:
         "id": e["requestId"], "method": req["method"], "url": redact_text(req["url"])[:1000], "type": e.get("type") or "Other",
         "status": 0, "status_text": "", "mime": "", "size": None, "error": "", "timing": {}, "total_ms": None, "cache": "", "done": False,
         "req_headers": redact_headers(req.get("headers", {})), "resp_headers": {}, "post": _post(req), "t0": e["timestamp"],
-        "prev": prev["seq"] if prev else None, "next": None})
+        "prev": prev["seq"] if prev else None, "next": None,
+        # as the page sent it, for site_api.py to send again: only ever in memory, never shown (no cookies: Chrome reports those apart)
+        "raw": {"url": req["url"], "headers": req.get("headers", {}), "post": req.get("postData") or "", "more": bool(req.get("hasPostData"))}})
     if prev:
         prev["next"] = entry["seq"]
 
@@ -309,7 +311,8 @@ def network(rec: Recorder, find: str = "", all_types: bool = False, start: int =
     if others:
         out.append(f"({len(others)} {', '.join(sorted({e['type'].lower() for e in others}))} hidden: "
                    "browser(action='network', all=true) shows them)")
-    out.append("One request in detail: browser(action='request', value=N).")
+    out.append("One request in detail: browser(action='request', value=N). To find the one that brought the data and call it directly from "
+               "then on: site_api(action='learn', want=['a text on the page']).")
     return "\n".join(out)
 
 
@@ -340,16 +343,37 @@ def _headers(name: str, headers: dict) -> list:
     return [f"{name}:"] + [f"  {k}: {v}" for k, v in headers.items()] if headers else []
 
 
+async def answer(rec: Recorder, e: dict) -> tuple[bytes, bool] | None:
+    """A request's response body and whether it is binary, unredacted; None when Chrome no longer has it (the page navigated, memory
+    was needed, it was never stored)."""
+    try:
+        r = await rec.cdp.send("Network.getResponseBody", {"requestId": e["id"]})
+    except Exception:  # noqa: BLE001 - see above
+        return None
+    raw = base64.b64decode(r.get("body", "")) if r.get("base64Encoded") else (r.get("body") or "").encode()
+    return raw, bool(r.get("base64Encoded")) and (e["mime"].startswith(BINARY) or b"\x00" in raw[:1024])
+
+
+async def posted(rec: Recorder, e: dict) -> str:
+    """The body a request sent, unredacted. Chrome leaves a long one out of its report and gives it on demand."""
+    raw = e["raw"]
+    if raw["more"] and not raw["post"]:
+        try:
+            raw["post"] = (await rec.cdp.send("Network.getRequestPostData", {"requestId": e["id"]})).get("postData", "")
+        except Exception:  # noqa: BLE001, S110 - gone, or a file: there is nothing to send again
+            pass
+    return raw["post"]
+
+
 async def _body(rec: Recorder, e: dict, max_chars: int) -> str:
     if e["error"] or not e["done"] or e["status"] < 200 or e["type"] == "WebSocket" or e["next"]:
         return "response body: none (the request failed, is still loading, is a redirect, or carries no body)."
-    try:
-        r = await rec.cdp.send("Network.getResponseBody", {"requestId": e["id"]})
-    except Exception:  # noqa: BLE001 - Chrome dropped it: the page navigated, memory was needed, it was never stored
+    got = await answer(rec, e)
+    if got is None:
         return ("response body: Chrome no longer has it (it keeps bodies only until the page navigates or memory is "
                 f"needed). Reload the page, then browser(action='network') and browser(action='request', value={e['seq']}) again.")
-    raw = base64.b64decode(r.get("body", "")) if r.get("base64Encoded") else (r.get("body") or "").encode()
-    if r.get("base64Encoded") and (e["mime"].startswith(BINARY) or b"\x00" in raw[:1024]):
+    raw, binary = got
+    if binary:
         return f"response body: binary ({e['mime'] or 'type unknown'}, {_size(len(raw))}), not shown."
     text = raw.decode("utf-8", errors="replace")
     if "json" in e["mime"] or text.lstrip()[:1] in ("{", "["):
