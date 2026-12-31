@@ -859,7 +859,7 @@ def cache_put(url: str, text: str, indexed: bool = True) -> None:
         _prune_cache(now, folder)
         _last_prune[folder] = now
     store.write_text_atomic(_cache_file(url), text)
-    if indexed and profiles.is_owner():  # the local index is searched by everyone: only the owner's pages go in
+    if indexed and profiles.is_owner(profiles.current()):  # the local index is searched by everyone: only the owner's pages go in
         index.add_page(url, text)
 
 

@@ -145,7 +145,8 @@ async def _web(title: str, text: str, timeout: int) -> bool:
     import profiles
 
     approval_id = secrets.token_hex(4)
-    item = {"title": title, "text": text[:600], "created": time.time(), "answer": None, "event": asyncio.Event(),
+    item = {"title": title, "text": text[:4000],  # whole scripts are shown (browser_actions.EVAL_SHOWN): what is cut off could be the part that counts
+            "created": time.time(), "answer": None, "event": asyncio.Event(),
             "profile": profiles.current()}
     APPROVALS[approval_id] = item
     where = os.environ.get("PUBLIC_URL", "").rstrip("/")
@@ -257,6 +258,7 @@ def chrome_command(binary: str, profile: str, port: int) -> tuple[list[str], dic
     treat headless Chrome as a bot), and headless only when no display can be had."""
     argv = [binary, f"--user-data-dir={os.path.expanduser(profile)}", f"--remote-debugging-port={port}",
             "--remote-debugging-address=127.0.0.1", "--no-first-run", "--no-default-browser-check",
+            "--hide-crash-restore-bubble",
             "--password-store=basic",  # no desktop keyring on a server: Chrome would wait for one
             "--disable-dev-shm-usage", "--window-size=1440,900"]
     if pac := exit_pac():

@@ -704,6 +704,9 @@ PERSONAL_READ = ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_
 
 
 async def _personal(coro, what: str) -> str:
+    if profiles.AGENT.get():
+        coro.close()
+        raise ToolError(f"{what}: this token is an agent's, and the person's own mail, chats and history are not open to it here")
     try:
         return await coro
     except Exception as e:  # noqa: BLE001 - NeedsLogin and friends carry the fix in their message
@@ -1923,9 +1926,17 @@ def _profile_of(context) -> str:
         return profiles.OWNER
 
 
+def _is_agent(context) -> bool:
+    try:
+        return context.request_context.request.headers.get(profiles.AGENT_HEADER) == "1"
+    except Exception:  # noqa: BLE001 - stdio, or a call made inside the server
+        return False
+
+
 async def _call_tool_counted(name, arguments, context=None):
     if context is not None:  # a call made inside the server (no request) keeps the profile and client of whoever made it
         profiles.PROFILE.set(_profile_of(context))
+        profiles.AGENT.set(_is_agent(context))
         browser_actions.CLIENT.set(_client_key(context))
     arguments = _normalize_args(name, arguments or {})
     arguments, ignored = _drop_unknown(name, arguments)
@@ -1958,6 +1969,7 @@ async def _read_resource_as_caller(uri, context=None):
     """alerts://latest is per profile: read it as the profile the request's token belongs to."""
     if context is not None:
         profiles.PROFILE.set(_profile_of(context))
+        profiles.AGENT.set(_is_agent(context))
     return await _read_resource(uri, context)
 
 

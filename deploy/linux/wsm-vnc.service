@@ -6,5 +6,5 @@ Requires=wsm-xvfb.service
 [Service]
 User=__USER__
 # password file: x11vnc -storepasswd ~/.vnc/passwd (macOS Screen Sharing needs one)
-ExecStart=/usr/bin/x11vnc -display :99 -localhost -rfbport 5900 -forever -shared -rfbauth __HOME__/.vnc/passwd -quiet
+ExecStart=/usr/bin/x11vnc -display :99 -auth __HOME__/.Xauthority -localhost -rfbport 5900 -forever -shared -rfbauth __HOME__/.vnc/passwd -quiet
 Restart=on-failure

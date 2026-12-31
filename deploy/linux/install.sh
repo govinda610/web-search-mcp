@@ -24,7 +24,7 @@ say "system packages"
 $SUDO apt-get update -qq
 DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y -qq --no-install-recommends \
   ca-certificates curl git sqlite3 python3 \
-  xvfb x11vnc fonts-liberation fonts-noto-core fonts-noto-color-emoji \
+  xvfb xauth x11vnc fonts-liberation fonts-noto-core fonts-noto-color-emoji \
   tesseract-ocr tesseract-ocr-eng tesseract-ocr-hin \
   aria2 ffmpeg nodejs npm tor >/dev/null
 $SUDO systemctl enable --now tor 2>/dev/null || true   # Tor for sites the network blocks (SOCKS on 9050)

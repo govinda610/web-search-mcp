@@ -57,9 +57,13 @@ def _allowed(request: Request, api: bool) -> bool:
 
     local = request.url.hostname in LOCAL_HOSTS or bool(httpauth.token())
     profiles.PROFILE.set(request.headers.get(profiles.HEADER) or profiles.OWNER)  # whose page this is (httpauth set it)
+    profiles.AGENT.set(request.headers.get(profiles.AGENT_HEADER) == "1")
+    if profiles.AGENT.get() and not (api and request.path_params.get("action") in FOR_AGENTS):
+        return False
     return local and (not api or request.headers.get(HEADER[0]) == HEADER[1])
 
 
+FOR_AGENTS = {"files", "driving", "busy"}  # what an agent's token may ask of the page; the rest is the person's own
 FILE_MAX = 25_000_000
 
 

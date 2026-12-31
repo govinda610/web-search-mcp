@@ -29,7 +29,9 @@ ROLES = {"link", "button", "textbox", "searchbox", "combobox", "checkbox", "radi
 CONTROLS = {"textbox", "searchbox", "combobox", "checkbox", "radio", "switch", "slider", "spinbutton"}
 FLAGS = ("checked", "expanded", "selected", "disabled")
 CONSEQUENTIAL = re.compile(r"\b(submit|buy|purchase|pay|order|checkout|check out|place|post|publish|send|delete|"
-                           r"remove|unsubscribe|confirm|transfer|book|reserve|apply)(s|es|ed|ing|ment|ments)?\b", re.IGNORECASE)
+                           r"remove|unsubscribe|confirm|transfer|book|reserve|apply)(s|es|ed|ing|ment|ments)?\b"
+                           r"|\b((?:ab)?senden|bewerb(?:en|ung)|kaufen|bestellen|envoyer|postuler|soumettre|acheter|enviar|postular|solicitar|"
+                           r"comprar|invia(?:re)?|candidati|verzenden|solliciteren|versturen)\b|(送信|応募|提出|購入|提交|申请|申請|购买|發送|发送|지원하기|제출)", re.IGNORECASE)
 SECRET_FIELD = re.compile(r"password|passcode|card ?(?:number|num|no\b)|credit card|debit card|cvv|cvc|ssn|social security|otp|2fa|one.time|pin\b|account number", re.IGNORECASE)
 CLICKABLE = {"button", "link", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "switch", "checkbox", "radio",
              "clickable"}
@@ -117,20 +119,30 @@ EVICT_IDLE = int(os.environ.get("BROWSER_EVICT_IDLE", "300"))  # seconds quiet b
 
 
 HOLD_FOR = 30 * 60  # seconds after the person's last touch: a browser somebody forgot to give back works again
-HELD: dict[str, float] = {}  # profile -> until when the person keeps their browser to themselves
-OFF_LIMITS = os.environ.get("BROWSER_OFF_LIMITS", "")  # a pattern on 'ADDRESS ACTION': steps no agent may take, whatever BROWSER_CONFIRM says
+HELD: dict[str, float] = {}  # profile -> until when the person keeps their browser to themselves (state/holds.json, so a restart keeps it)
+# "linkedin-send" in BROWSER_OFF_LIMITS: the Send button, the message box, and a script or raw call that could press them
+LINKEDIN_SEND = (r'linkedin\.com/\S* .*(button "Send"|"Write a message)|linkedin\.com/\S* (run this script|call the Chrome DevTools|change what)'
+                 r"[\s\S]*(\.click\b|submit\b|dispatchEvent|(Keyboard|Mouse|Pointer|Input)Event|\bInput\.|fetch\(|XMLHttpRequest|sendBeacon|execCommand)")
+OFF_LIMITS = os.environ.get("BROWSER_OFF_LIMITS", "").replace("linkedin-send", LINKEDIN_SEND)  # a pattern on 'ADDRESS ACTION': steps no agent may take, whatever BROWSER_CONFIRM says
 
 
 def hold(on: bool) -> None:
     """The person stops every agent in their browser, or lets them go on (the sign-in page, Kabootar's Stop)."""
-    if on:
-        HELD[profiles.current()] = time.time() + HOLD_FOR
-    else:
-        HELD.pop(profiles.current(), None)
+    name, until = profiles.current(), time.time() + HOLD_FOR if on else 0
+    if on and until - _holds().get(name, 0) < 30:
+        return  # noted a moment ago: their every click comes here
+    HELD[name] = until
+    store.save_json(store.STATE / "holds.json", {n: u for n, u in HELD.items() if u > time.time()})
+
+
+def _holds() -> dict[str, float]:
+    if not HELD:
+        HELD.update(store.load_json(store.STATE / "holds.json") or {"": 0})  # "": read, and nobody holds one
+    return HELD
 
 
 def held() -> bool:
-    return HELD.get(profiles.current(), 0) > time.time()
+    return _holds().get(profiles.current(), 0) > time.time()
 
 
 def _require_free() -> None:
@@ -238,6 +250,7 @@ async def gate(tool: str, action: str, consequential: bool, force: bool = False,
         return ""
     site = urlparse(S.page.url).hostname or S.page.url
     answer = await _ask_user(f"Allow this on {site}?\n\n{action}")
+    _require_free()  # they may have taken the browser while this waited for its answer
     if answer:
         audit(tool, "allowed", gated=True, action=action, **log)
         return ""
@@ -685,7 +698,11 @@ async def _collect() -> list[dict]:
     local_urls = []
     for idx, frame in enumerate(await _frames()):
         args = {"frameId": frame["id"]} if idx else {}
-        nodes = (await S.cdp.send("Accessibility.getFullAXTree", args))["nodes"]
+        try:
+            nodes = (await S.cdp.send("Accessibility.getFullAXTree", args))["nodes"]
+        except Exception:  # noqa: BLE001 - the page is just changing (after a click that worked): it is there in a moment
+            await asyncio.sleep(1)
+            nodes = (await S.cdp.send("Accessibility.getFullAXTree", {}))["nodes"] if not idx else []
         S.sessions[idx] = S.cdp
         local_urls.append(frame.get("url"))
         elements += _parse(nodes, idx)
@@ -857,7 +874,7 @@ def consequential_text(*texts) -> bool:
 
 
 def consequential_words(*texts) -> set:
-    return {m.group(1).lower() for t in texts for m in CONSEQUENTIAL.finditer(t or "")}
+    return {(m.group(1) or m.group(0)).lower() for t in texts for m in CONSEQUENTIAL.finditer(t or "")}
 
 
 # Words that can only touch the user's own things (their data on that site). Signed out, a "Remove" or "Delete" acts on
@@ -952,6 +969,7 @@ async def _quad_center(sess, oid: str) -> tuple[float, float] | None:
 
 
 async def mouse_click(sess, x: float, y: float, clicks: int = 1, button: str = "left", modifiers: int = 0) -> None:
+    _require_free()
     await sess.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y, "modifiers": modifiers})
     for n in range(1, clicks + 1):
         for kind in ("mousePressed", "mouseReleased"):
@@ -1618,7 +1636,10 @@ async def _fill(sess, oid: str, e: dict, d: dict, value: str, secret: bool, slow
                            "SITE) and type {{password}}, or to sign in themselves in the agent Chrome.")
     if slowly:  # one key at a time, for autocomplete boxes that ignore pasted text
         await set_text(sess, oid, "")
-        await S.page.keyboard.type(value, delay=60)
+        for n, line in enumerate(re.split(r"\r\n?|\n", value)):
+            if n and d["tag"] != "INPUT":
+                await S.page.keyboard.insert_text("\n")  # never the Enter key: that sends a message or a form, and nobody was asked
+            await S.page.keyboard.type(line, delay=60)
         got = await _call(sess, oid, "return this.value !== undefined ? this.value : this.innerText;") or ""
     else:
         got = await set_text(sess, oid, value)
@@ -1654,6 +1675,7 @@ async def type_text(ref, text: str, enter: bool = False, secret: bool = False, s
             if declined:
                 return declined + f" (the text was already typed: {result})"
             await chrome.pace(urlparse(S.page.url).hostname or "")
+            _require_free()
             await S.page.keyboard.press("Enter")
         return await finish(f"[ok] {note}type {what(e)}: {result}{' + Enter' if enter else ''}")
     return await run("browser_type", body)
@@ -1709,6 +1731,7 @@ async def press(key: str) -> str:
             return declined
         if activates:
             await chrome.pace(urlparse(S.page.url).hostname or "")
+            _require_free()
         try:
             await S.page.keyboard.press(k)
         except Exception as ex:
@@ -1829,6 +1852,14 @@ async def drag(ref, to=None, x: float | None = None, y: float | None = None) -> 
         if end is None:
             raise BrowserError(f"{dest} has no visible box to drop on")
         _note(info, e, to=dest)
+        if sess is S.cdp:  # pressing and letting go on one element is a click on it, whatever it is called here
+            for spot in (start, end):
+                d, _, _ = await _at(*spot)
+                if declined := await _gate_press("browser_drag", f"press the mouse on {_point_label(d, *spot)}", "", d):
+                    return declined
+        elif declined := await _gate_press("browser_drag", f"press the mouse on {what(e)}", e["name"], await describe(sess, oid)):
+            return declined
+        _require_free()
         if sess is S.cdp:  # Playwright's mouse also performs HTML5 drag-and-drop in Chromium
             mouse = S.page.mouse
             await mouse.move(*start)
@@ -1846,6 +1877,12 @@ async def drag(ref, to=None, x: float | None = None, y: float | None = None) -> 
     return await run("browser_drag", body)
 
 
+async def _gate_press(tool: str, action: str, name: str, d: dict, **log) -> str:
+    """The question a click on this element would raise, for the other actions that press the mouse on it."""
+    texts = (name, d["text"], d["submit"] if d["isSubmit"] else "")
+    return await gate(tool, action, consequential_text(*texts) or d["tag"] == "IFRAME", words=None if d["tag"] == "IFRAME" else consequential_words(*texts), **log)
+
+
 async def options(ref) -> str:
     """A dropdown's choices: a native <select> is listed; a custom one is clicked open so its options show."""
     async def body(info):
@@ -1857,6 +1894,9 @@ async def options(ref) -> str:
         if listed is not None:
             return (f"[ok] {note}{what(e)} has {len(listed)} options (* = selected); choose with "
                     f"browser(action='select', ref='{e['ref']}', value=...)\n" + fence("\n".join(_clean(o, 100) for o in listed)))
+        declined = await _gate_press("browser_options", f"click {what(e)}", e["name"], await describe(sess, oid), ref=e["ref"])
+        if declined:
+            return declined
         await click_node(sess, oid)
         return await finish(f"[ok] {note}{what(e)} is a custom dropdown: clicked it open; click one of the options "
                             "listed below (or browser(action='state', text=...) to find one)")
@@ -2114,6 +2154,9 @@ async def eval_js(code: str, ref=None) -> str:
             if len(code) > EVAL_SHOWN:  # the user approves what they can read: all of it
                 raise BrowserError(f"the script is {len(code)} characters; at most {EVAL_SHOWN} can be shown to the "
                                    "user for approval. Split it into smaller scripts.")
+            proven = await bd.read_only(sess, code, oid)
+            if proven is not None:
+                return f"[ok] ran the script on {label}\n" + fence(proven)
             declined = await gate("browser_eval", f"run this script on {label}:\n\n{code}", True, force=True)
             if declined:
                 return declined

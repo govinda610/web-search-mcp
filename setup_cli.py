@@ -13,6 +13,7 @@
   uv run setup_cli.py profile-add NAME [--message FILE]   a profile for another person: own token, Chrome, logins,
                                          watches, files; --message writes the onboarding message for their agent;
                                          profile-list, profile-token NAME [--message FILE], profile-remove NAME
+  uv run setup_cli.py agent-token NAME   a token for that person's agent (or owner's): the same browser, but it can't act as the person
   uv run setup_cli.py onboarding FILE    the same message for the owner's own computers (MCP_AUTH_TOKEN)
   uv run setup_cli.py --profile NAME CMD any command above for that person (e.g. telegram-login, login-save SITE)
 Set WSM_ENV_FILE to use another env file (tests)."""
@@ -232,6 +233,8 @@ def main() -> int:
         pa = sub.add_parser(name, help=text)
         pa.add_argument("name")
         pa.add_argument("--message", metavar="FILE", help="also write the onboarding message for their agent (0600)")
+    at = sub.add_parser("agent-token", help="a token for a person's agent (NAME, or owner): same browser, but it can't answer approvals or act as the person")
+    at.add_argument("name")
     sub.add_parser("profile-list", help="the profiles on this server")
     sub.add_parser("onboarding", help="the onboarding message for the owner's own computers, with MCP_AUTH_TOKEN"
                    ).add_argument("file")
@@ -272,6 +275,14 @@ def main() -> int:
             print("error: MCP_AUTH_TOKEN is not set: this server has no token to hand out", file=sys.stderr)
             return 2
         print(f"written: {write_onboarding(args.file, os.environ['MCP_AUTH_TOKEN'])}")
+        return 0
+    if args.cmd == "agent-token":
+        import profiles
+        try:
+            print(profiles.agent_token(args.name))
+        except ValueError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
         return 0
     if args.cmd and args.cmd.startswith("profile-"):
         try:

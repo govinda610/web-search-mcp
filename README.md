@@ -556,10 +556,10 @@ field. `login` signs in on the current page with one call; a sign-in page says w
 Safety: clicking or pressing Enter on something that submits, buys, pays, orders, posts, sends, deletes, books,
 etc., Enter in a chat box or Ctrl/Cmd+Enter (sends a message), opening such a link in a new tab, accepting a
 dialog whose text sounds consequential (each dialog: an accept armed for one never covers another), a card
-number, an upload, and a script (shown in full) always ask you first: a native macOS Allow/Deny
+number, an upload, and a script (shown in full, unless Chrome itself proves that it only reads) always ask you first: a native macOS Allow/Deny
 dialog (Deny by default, 90 s timeout), or on a server an Allow/Deny card on the search page (180 s, also
 announced over Telegram when `TELEGRAM_NOTIFY_CHAT_ID` is set). `BROWSER_CONFIRM=always|consequential|never` (default consequential; `never` covers only the owner's agents, other profiles are always asked). `BROWSER_OFF_LIMITS` is a pattern of steps no agent may ever take
-(on "ADDRESS ACTION"). The person can stop every agent in their browser at once and let them go on later (`/ui/api/signin`, `{"type": "hold", "on": true}`; `/ui/api/driving` says who has it); it
+(on "ADDRESS ACTION"); `linkedin-send` in it stands for LinkedIn's Send button, its message box and scripts that could press them. The person can stop every agent in their browser at once and let them go on later (`/ui/api/signin`, `{"type": "hold", "on": true}`; `/ui/api/driving` says who has it); it
 lets go by itself 30 minutes after their last touch. A page's
 own text is never typed into a password field, and a click whose target is covered by a banner is refused
 instead of hitting the banner (`force=true` clicks by script). Every action is logged to
@@ -763,7 +763,13 @@ uv run setup_cli.py profile-add NAME --message /tmp/NAME.md   # token printed on
 uv run setup_cli.py onboarding /tmp/me.md   # the same message for the owner's own computers (MCP_AUTH_TOKEN)
 uv run setup_cli.py profile-list | profile-token NAME [--message F] | profile-remove NAME [--delete-files]
 uv run setup_cli.py --profile NAME CMD      # any setup command, for that person
+uv run setup_cli.py agent-token NAME        # a token for that person's agent (or owner's), printed once
 ```
+
+**An agent of its own token.** Whoever has a person's token is that person: it answers approvals and works the sign-in page.
+An agent that runs on its own (a server, a schedule) gets an agent token instead: the same browser, logins and state, but it
+can't answer an approval, use the sign-in page, set keys, start agents, read personal mail and chats, or upload anything but
+its own files.
 
 **Onboarding:** `deploy/ONBOARDING.md` is the one message every person's agent gets, with `PUBLIC_URL` and their token
 filled in. It has the agent install `ws`, open the sign-in page for every site login, push the browser history

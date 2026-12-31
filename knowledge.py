@@ -959,7 +959,7 @@ async def history(query: str, limit: int) -> list[dict]:
     pages, signed-in ones included, so it is the owner's alone."""
     import profiles
 
-    if not profiles.is_owner():
+    if not profiles.is_owner(profiles.current()):
         raise RuntimeError("the local page index is the server owner's; search the web instead")
     return await asyncio.to_thread(index.search, query, limit)
 

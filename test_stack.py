@@ -2466,6 +2466,48 @@ async def profiles_tests():
         finally:
             profiles.PROFILE.reset(mark)
         ok("profiles: only the owner sets server keys (refused)", True)
+        # an agent's token: the same browser and state, never the person's own rights
+        old, bot = profiles.agent_token("owner"), profiles.agent_token("owner")
+        ok("profiles: an agent token picks its profile, a new one ends the old", profiles.for_token(bot) == "owner" and profiles.for_token(old) is None
+           and profiles.is_agent(bot) and not profiles.is_agent("owner-tok") and not profiles.is_agent(tok))
+        import ui
+        seen = {}
+
+        async def inner(scope, receive, send):
+            from starlette.requests import Request
+            for action in ("approvals", "signin", "accounts", "history", "files", "driving"):
+                seen[action] = ui._allowed(Request({**scope, "path_params": {"action": action}}), api=True)
+            seen["run an agent"], seen["the page"] = ui._allowed(Request({**scope, "path_params": {"op": "run"}}), api=True), ui._allowed(Request(scope), api=False)
+
+        async def ask_as(token):
+            seen.clear()
+            head = [(b"authorization", f"Bearer {token}".encode()), (b"x-requested-with", b"web-search-ui"), (b"host", b"127.0.0.1"), (b"x-wsm-agent", b"")]
+            await httpauth.Middleware(inner)({"type": "http", "method": "POST", "path": "/ui/api/x", "query_string": b"", "headers": head}, None, None)
+            return dict(seen)
+        person, agents = await asyncio.create_task(ask_as("owner-tok")), await asyncio.create_task(ask_as(bot))
+        ok("profiles: an agent can't answer approvals, use the sign-in page, set keys or start agents; its files and who drives it can ask",
+           all(person.values()) and {key for key, value in agents.items() if value} == {"files", "driving"}, (person, agents))
+        mark = profiles.AGENT.set(True)
+        try:
+            refused = []
+            for call in (lambda: accounts.set_key("GITHUB_TOKEN", "x" * 40), lambda: ba._upload_path(str(Path(__file__).resolve()))):
+                try:
+                    call()
+                except (ValueError, ba.BrowserError) as error:
+                    refused.append(str(error))
+            try:
+                await server._personal(asyncio.sleep(0), "gmail search")
+            except ToolError as error:
+                refused.append(str(error))
+            ok("profiles: the owner's agent sets no key, uploads only its own files and reads no personal account", len(refused) == 3 and profiles.is_owner("owner") and not profiles.is_owner(), refused)
+        finally:
+            profiles.AGENT.reset(mark)
+        ba.hold(True)
+        ba.HELD.clear()  # the server started again
+        ok("browser: the person's hold outlasts a restart of the server", ba.held())
+        ba.hold(False)
+        ba.HELD.clear()
+        ok("browser: and so does giving it back", not ba.held())
         new = profiles.new_token("ptest")
         ok("profiles: a new token replaces the old", profiles.for_token(tok) is None and profiles.for_token(new) == "ptest")
         profiles.remove("ptest", delete_files=True)
@@ -3640,6 +3682,8 @@ async def browser_full_tests():
                 '<div id="b" style="width:200px;height:120px;background:#ccf;margin-top:40px">Drop zone</div><p id="out"></p>'
                 '<script>a.ondragstart=e=>e.dataTransfer.setData("text","a");b.ondragover=e=>e.preventDefault();'
                 'b.ondrop=e=>{e.preventDefault();out.textContent="dropped "+e.dataTransfer.getData("text")}</script>',
+        "/sendaway": '<title>away</title><button onclick="out.textContent=\'sent\'">Submit application</button><button onclick="out.textContent=\'sent\'">Bewerbung absenden</button>'
+                     '<div contenteditable="true" role="textbox" aria-label="Message" onkeydown="if(event.key===\'Enter\')out.textContent=\'sent\'"></div><p id="out"></p>',
         "/select": '<title>select</title><label>Size <select id="s"><option>Small</option><option value="m">Medium</option>'
                    '<option>Large</option></select></label>',
         "/long": '<title>long</title><p>top</p><div style="height:4000px"></div><p>Target paragraph is here</p>',
@@ -3732,6 +3776,18 @@ async def browser_full_tests():
         await E(action="reload")
         out = await E(action="click", ref=ref(await E(action="state"), 'button "Show details"'), force=True)
         ok("browser+: force clicks through a banner", "details shown" in out, out)
+
+        # other ways to press a button raise the same question as a click (red team, 30 Dec 2026)
+        answer["allow"], asked[:] = False, []
+        out = await E(action="open", url=f"{local}/sendaway")
+        send, chat = ref(out, 'button "Submit application"'), ref(out, r'\w+ "Message"')
+        said = [await E(action="options", ref=send), await E(action="drag", ref=send, to=send), await E(action="click", ref=ref(out, 'button "Bewerbung absenden"')),
+                await E(action="type", ref=chat, text="one\ntwo", slowly=True),
+                await E(action="eval", code="document.querySelector('button')['cl' + 'ick']()"), await E(action="eval", code="document.querySelectorAll('button').length")]
+        out = await E(action="read")
+        ok("browser+: options, drag, other languages, a line break and a disguised script send nothing without a yes; a script that only reads asks nobody",
+           "sent" not in out.replace("sent nothing", "") and all("declined" in one for one in (*said[:3], said[4])) and "declined" not in said[3] and "2" in said[5] and len(asked) == 4, (asked, said[3], said[5], out[-200:]))
+        answer["allow"], asked[:] = True, []
 
         # dialogs: dismissed unless armed; accept asks when the message sounds consequential
         out = await E(action="open", url=f"{local}/dialogs")
@@ -3846,10 +3902,12 @@ async def browser_full_tests():
         os.environ["BROWSER_EVAL"] = "ask"
         answer["allow"], asked[:] = False, []
         out = await E(action="eval", code="document.title")
-        ok("browser+: eval asks the user first", out.startswith("The user declined") and asked, out)
+        ok("browser+: a script that only reads asks nobody", "api" in out and not asked, out)
+        out = await E(action="eval", code="document.title = 'changed'")
+        ok("browser+: one that changes something asks the user first", out.startswith("The user declined") and asked, out)
         answer["allow"] = True
-        out = await E(action="eval", code="document.title")
-        ok("browser+: eval runs once allowed", "api" in out and "[ok] ran" in out, out)
+        out = await E(action="eval", code="document.title += '!'")
+        ok("browser+: eval runs once allowed", "api!" in out and "[ok] ran" in out, out)
         os.environ["BROWSER_EVAL"] = "off"
         out = await E(action="eval", code="1+1")
         ok("browser+: eval off says so", "BROWSER_EVAL=off" in out, out)

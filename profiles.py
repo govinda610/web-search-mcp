@@ -3,7 +3,11 @@ and its own saved passwords, approvals, watches and downloads. The owner profile
 the token MCP_AUTH_TOKEN, the state/ folder and the Chrome at CHROME_CDP_URL. Other profiles live in
 state/profiles/NAME/ and are listed in state/profiles.json (names and token hashes only: a token is shown once,
 when it is made). Their Chrome starts on first use and stops after PROFILE_IDLE_MINUTES (30) unused.
-Add one: uv run setup_cli.py profile-add NAME"""
+Add one: uv run setup_cli.py profile-add NAME
+
+A person who has an agent of their own gives it an agent token (setup_cli.py agent-token NAME), not their own: it works in the
+same Chrome and state, but it can't do what only the person may: answer an approval, press buttons on the sign-in page, start
+agents, set keys, read their mail and chats, or name a file outside its own folders (`is_owner` is False for it)."""
 import contextvars
 import hashlib
 import hmac
@@ -18,10 +22,12 @@ import store
 
 OWNER = "owner"
 HEADER = "x-wsm-profile"  # set by httpauth from the token; whatever a client sends under this name is dropped
+AGENT_HEADER = "x-wsm-agent"  # the same way: "1" when the token was an agent's
 NAME = re.compile(r"[a-z][a-z0-9-]{1,30}")
 FIRST_PORT = int(os.environ.get("PROFILE_CHROME_PORT_BASE", "9450"))
 IDLE_MINUTES = float(os.environ.get("PROFILE_IDLE_MINUTES", "30"))
 PROFILE: contextvars.ContextVar[str] = contextvars.ContextVar("wsm_profile", default=OWNER)
+AGENT: contextvars.ContextVar[bool] = contextvars.ContextVar("wsm_agent", default=False)  # an agent calls, not the person
 _used: dict[str, float] = {}  # profile -> when its Chrome was last used (the idle stop reads it)
 
 
@@ -56,7 +62,29 @@ def for_token(token: str) -> str | None:
     for name, info in registry().items():
         if hmac.compare_digest(digest, str(info.get("token_sha256", ""))):
             return name
-    return None
+    return _agents().get(digest)
+
+
+def _agents_file() -> Path:
+    return store.STATE / "agent-tokens.json"
+
+
+def _agents() -> dict[str, str]:
+    """hash of an agent token -> the profile it works for."""
+    return store.load_json(_agents_file())
+
+
+def is_agent(token: str) -> bool:
+    return bool(token) and (_hash(token) in _agents() or _hash(token) in _RUNS)
+
+
+def agent_token(name: str) -> str:
+    """A fresh token for the profile's agent; the one it had stops working."""
+    if _check(name) not in names():
+        raise ValueError(f"no profile {name!r}")
+    token = secrets.token_urlsafe(36)
+    store.save_json(_agents_file(), {**{h: n for h, n in _agents().items() if n != name}, _hash(token): name}, private=True)
+    return token
 
 
 _RUNS: dict[str, tuple[str, float]] = {}  # hash of a run token -> (profile, expires): Agent-tab runs, in memory only
@@ -78,7 +106,8 @@ def current() -> str:
 
 
 def is_owner(name: str | None = None) -> bool:
-    return (name or current()) == OWNER
+    """Without a name: is it the owner in person who calls? Their agent is not. With one: is that profile the owner's?"""
+    return name == OWNER if name else current() == OWNER and not AGENT.get()
 
 
 def _check(name: str) -> str:
@@ -164,5 +193,6 @@ def remove(name: str, delete_files: bool = False) -> None:
         raise ValueError(f"no profile {name!r}")
     del data[name]
     _save(data)
+    store.save_json(_agents_file(), {h: n for h, n in _agents().items() if n != name}, private=True)
     if delete_files:
         shutil.rmtree(store.STATE / "profiles" / _check(name), ignore_errors=True)

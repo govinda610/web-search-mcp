@@ -401,6 +401,25 @@ def _render(r: dict) -> str:
     return r.get("description") or r.get("type", "")
 
 
+async def read_only(cdp, code: str, object_id: str | None = None, max_chars: int = 4000) -> str | None:
+    """What the script returns when Chrome itself proves that it changes nothing (throwOnSideEffect stops it at the first click,
+    request or change of the page); None when it would, or when that can't be told: then the person is asked."""
+    code = code.strip().rstrip(";").strip()
+    if re.search(r"\bawait\b", code):
+        return None
+    options = {"returnByValue": True, "throwOnSideEffect": True}
+    for body in (f"return ({code});", code):  # an expression, else the body of a function
+        try:
+            r = await asyncio.wait_for(cdp.send("Runtime.callFunctionOn", {"objectId": object_id, "functionDeclaration": f"function(el) {{ {body} }}", "arguments": [{"objectId": object_id}], **options})
+                                       if object_id else cdp.send("Runtime.evaluate", {"expression": f"(() => {{ {body} }})()", "timeout": EVAL_TIMEOUT * 1000, **options}), EVAL_TIMEOUT)
+        except Exception:  # noqa: BLE001 - whatever it was, it is not proven
+            return None
+        problem = str(((r.get("exceptionDetails") or {}).get("exception") or {}).get("description", ""))
+        if not problem.startswith("SyntaxError"):
+            break
+    return None if r.get("exceptionDetails") or r["result"].get("subtype") == "promise" else _cut(_render(r["result"]), max_chars)
+
+
 async def evaluate(cdp, code: str, object_id: str | None = None, max_chars: int = 4000) -> str:
     """Run code in the page and return its value compactly. `code` is an expression (document.title, may use
     `await`) or a function body with `return` / `;`. With object_id (from DOM.resolveNode) the element is `this`

@@ -63,6 +63,8 @@ async def ensure_running() -> str:
     profiles.touch()
     if await _up(url):
         return url
+    if profiles.is_owner(profiles.current()) and os.environ.get("CHROME_SERVICE") == "1":  # a service of its own runs it: two starters fight over one profile
+        return await _wait_up(url, "its service (wsm-chrome) did not start it")
     profile = profiles.chrome_dir()
     if not profile:
         raise RuntimeError(f"Chrome is not reachable at {url} and CHROME_PROFILE_DIR is not set to start it")
@@ -85,12 +87,16 @@ async def ensure_running() -> str:
         with open(profiles.state_dir() / "chrome.log", "ab") as out:  # noqa: ASYNC230 - opened once, handed to Chrome
             subprocess.Popen(argv, env=env, stdout=out, stderr=out, stdin=subprocess.DEVNULL,  # noqa: ASYNC220, S603
                              start_new_session=True)
+    return await _wait_up(url, f"started with profile {profile}, but the port did not open")
+
+
+async def _wait_up(url: str, problem: str) -> str:
     end = time.monotonic() + START_WAIT
     while time.monotonic() < end:
         await asyncio.sleep(1)
         if await _up(url):
             return url
-    raise RuntimeError(f"started Chrome with profile {profile} but port {port} did not open within {START_WAIT}s")
+    raise RuntimeError(f"Chrome is not reachable at {url} after {START_WAIT}s: {problem}")
 
 
 # ---- tab bookkeeping. Every tab this server opens is recorded (shared by every process using this Chrome) until
@@ -112,7 +118,7 @@ _last_sweep: dict[str, float] = {}  # Chrome address -> last sweep
 
 def _tabs_file() -> Path:
     """The calling profile's tab records: one file per Chrome, so one Chrome's sweep never sees another's tabs."""
-    if profiles.is_owner():
+    if profiles.is_owner(profiles.current()):
         return TABS_FILE
     return TABS_FILE.with_name(f"chrome-tabs-{urlparse(endpoint() or '').port}.json")
 
@@ -501,4 +507,8 @@ if __name__ == "__main__":
         raise SystemExit("no Chrome or Chromium found: run `uv run playwright install chromium` or set CHROME_BIN")
     argv, env = hostenv.chrome_command(binary, os.environ.get("CHROME_PROFILE_DIR") or "~/.web-search-chrome",
                                        urlparse(os.environ.get("CHROME_CDP_URL") or "http://127.0.0.1:9333").port or 9333)
+    # One Chrome per profile. When one runs already (the server started it), a second would only open another empty window
+    # in it and end, and the service would start the next: wait for the first to end instead.
+    while asyncio.run(_up(os.environ.get("CHROME_CDP_URL") or "http://127.0.0.1:9333")):
+        time.sleep(3)
     os.execvpe(argv[0], argv, env)  # noqa: S606 - becomes Chrome, so the service manager supervises it directly

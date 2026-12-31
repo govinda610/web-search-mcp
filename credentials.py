@@ -20,7 +20,7 @@ class _Where:
 
     @property
     def service(self) -> str:
-        return "web-search-mcp-login" + ("" if profiles.is_owner() else f":{profiles.current()}")
+        return "web-search-mcp-login" + ("" if profiles.is_owner(profiles.current()) else f":{profiles.current()}")
 
     @property
     def sites(self):

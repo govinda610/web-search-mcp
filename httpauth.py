@@ -67,8 +67,9 @@ class Middleware:
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
         query = scope.get("query_string", b"").decode("latin-1")
         name, given = profile_of(headers, query)
-        raw = [(k, v) for k, v in scope.get("headers", []) if k.decode("latin-1").lower() != profiles.HEADER]
-        scope = {**scope, "headers": [*raw, (profiles.HEADER.encode(), (name or "").encode())]}
+        raw = [(k, v) for k, v in scope.get("headers", []) if k.decode("latin-1").lower() not in (profiles.HEADER, profiles.AGENT_HEADER)]
+        agent = b"1" if profiles.is_agent(given) else b""
+        scope = {**scope, "headers": [*raw, (profiles.HEADER.encode(), (name or "").encode()), (profiles.AGENT_HEADER.encode(), agent)]}
         if name is None:
             await send({"type": "http.response.start", "status": 401,
                         "headers": [(b"content-type", b"text/plain"), (b"www-authenticate", b"Bearer")]})
