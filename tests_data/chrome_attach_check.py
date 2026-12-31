@@ -135,7 +135,7 @@ async def chrome_attach_tests() -> None:
     site = f"http://127.0.0.1:{server.server_port}"
     home = Path(tempfile.mkdtemp(prefix="wsm-chrome-"))
     settings = {"FETCH_ALLOW_PRIVATE": "1", "CHROME_PROFILE_DIR": str(home), "CHROME_SERVICE": ""}
-    before, tabs_file, ours = {k: os.environ.get(k) for k in (*settings, "CHROME_CDP_URL")}, chrome.TABS_FILE, chrome.Downloads.FOLDER
+    before, tabs_file, our_folder = {k: os.environ.get(k) for k in (*settings, "CHROME_CDP_URL")}, chrome.TABS_FILE, chrome.Downloads.FOLDER
     try:
         with throwaway_chrome(home) as (base, folder):
             os.environ.update(settings, CHROME_CDP_URL=base)
@@ -177,7 +177,7 @@ async def chrome_attach_tests() -> None:
             assert await theirs.run("look()") == look
             await theirs.ws.close()
     finally:
-        chrome.TABS_FILE, chrome.Downloads.FOLDER = tabs_file, ours
+        chrome.TABS_FILE, chrome.Downloads.FOLDER = tabs_file, our_folder
         for name, value in before.items():
             os.environ.pop(name, None) if value is None else os.environ.__setitem__(name, value)
         server.shutdown()
