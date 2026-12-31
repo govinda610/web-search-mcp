@@ -2231,6 +2231,26 @@ async def reverse_image_tests():
         ok("reverse image search: picture, likeness, site rows, merge and ranking", False, f"{type(e).__name__}: {e}"[:300])
 
 
+async def attach_tests():
+    """Offline: a throwaway Chrome without a window (attaching leaves the person's tabs alone, our tabs and downloads
+    work), and the stealth browser's files."""
+    sys.path.insert(0, str(Path(__file__).parent / "tests_data"))
+    try:
+        import chrome_attach_check
+        import stealth_browser_check
+    finally:
+        sys.path.pop(0)
+    for name, check in (("browser: attaching changes nothing in the person's tabs; ours draw, scroll and download", chrome_attach_check.chrome_attach_tests),
+                        ("stealth browser: an unusable build is noticed and the pinned one installed", stealth_browser_check.stealth_browser_tests)):
+        try:
+            result = check()
+            if asyncio.iscoroutine(result):
+                await result
+            ok(name, True)
+        except Exception as e:  # noqa: BLE001 - the assertion message is the finding
+            ok(name, False, f"{type(e).__name__}: {e}"[:400])
+
+
 async def social_lists_tests():
     """Offline: scroll-and-merge reads every item of a long page (a virtualized list that unloads what scrolled away, a slow
     lazy loader), the line merger, list routing, and the cursor/page paging of the API sites."""
@@ -4333,7 +4353,7 @@ async def browser_full_tests():
 
 async def main():
     _reset()
-    groups = (unit_tests, reverse_image_tests, telegram_files_tests, agent_tests, search_tests, paper_tests, fetch_tests, reddit_tests, social_tests, download_tests, discover_tests,
+    groups = (unit_tests, attach_tests, reverse_image_tests, telegram_files_tests, agent_tests, search_tests, paper_tests, fetch_tests, reddit_tests, social_tests, download_tests, discover_tests,
               llm_tests, research_tests, degradation_tests, media_tests, media_quality_tests, data_tests, usage_test,
               browser_tests, browser_full_tests, jobs_boards_tests, jobs_company_tests, jobs_sources_tests, social_lists_tests, agent_ease_tests, ws_cli_tests, profiles_tests, browser_protocol_tests, egress_tests, solver_click_tests, mirror_sweep_tests, transport_stdio, transport_http, accounts_tests, personal_tests, chat_tests, toolsearch_tests, jobs_tests, shopping_tests,
               ocr_tests, alerts_tests, genuine_tests, searchquality_tests)

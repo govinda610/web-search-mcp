@@ -398,17 +398,29 @@ async def get_checked(url: str, timeout: int = 15, max_bytes: int = 8_000_000,
     raise FetchError(f"too many redirects (>{MAX_REDIRECTS})")
 
 
-def _camoufox_installed() -> bool:
-    """Whether `python -m camoufox fetch` has been run. Importing camoufox costs ~100 MB of RSS even
-    when the browser binary is missing, so look for its version.json without importing it."""
+def camoufox_problem() -> str:
+    """Why the stealth browser can't be opened, or "". Importing camoufox costs ~100 MB of RSS even when the browser
+    is missing, so look at its files without importing it. Builds from 159.0-beta.45 on carry a new name (Camoucat),
+    which this camoufox package can't open."""
     from platformdirs import user_cache_dir
-    return any(Path(user_cache_dir("camoufox")).rglob("version.json"))
+
+    root = Path(user_cache_dir("camoufox"))
+    active = store.load_json(root / "config.json").get("active_version")
+    builds = [root / active] if active and (root / active / "version.json").exists() else [v.parent for v in root.rglob("version.json")]
+    fix = "run `uv run setup_cli.py stealth-browser` in the server's folder"
+    if not builds:
+        return f"the stealth browser (Camoufox) is not installed: {fix}"
+    program = {"darwin": "Camoufox.app/Contents/MacOS/camoufox", "win32": "camoufox.exe"}.get(sys.platform, "camoufox-bin")
+    for build in builds:
+        if not (build / program).exists():
+            return f"the installed stealth browser ({build.name}) is one this server can't open: {fix}"
+    return ""
 
 
 async def _camoufox(url: str, timeout: int, proxy: str | None = None, headless: bool | str = True,
                     deadline: float | None = None):
-    if not _camoufox_installed():
-        raise FetchError("camoufox browser is not installed (run `python -m camoufox fetch`)")
+    if problem := camoufox_problem():
+        raise FetchError(problem)
     from camoufox.async_api import AsyncCamoufox
 
     # The visible window uses the settings verified against DataDome (G2): real-location
@@ -460,8 +472,8 @@ async def _camoufox(url: str, timeout: int, proxy: str | None = None, headless: 
 async def camoufox_download(page_url: str, file_url: str, save_to: Path, timeout: int = 300) -> str:
     """Save a file a site only hands to a real browser: open `page_url` in the stealth browser (so its cookies and checks
     apply), start the download from there, and write what the browser receives to `save_to`. Returns the file's own name."""
-    if not _camoufox_installed():
-        raise FetchError("camoufox browser is not installed (run `python -m camoufox fetch`)")
+    if problem := camoufox_problem():
+        raise FetchError(problem)
     from camoufox.async_api import AsyncCamoufox
 
     await check_url(page_url)

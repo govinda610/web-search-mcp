@@ -9,6 +9,7 @@ import os
 import random
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -254,6 +255,20 @@ async def _ensure_page(url: str) -> None:
         await asyncio.wait_for(ws.recv(), 5)
 
 
+async def _attach(p, url: str):
+    """Playwright attached to a Chrome that is somebody's own window. no_defaults: otherwise it forces the light theme on
+    every open tab and sends the person's own downloads to its temp folder for as long as it is attached. What our
+    tabs need of those defaults, they get on their own (_act_focused, Downloads)."""
+    return await p.chromium.connect_over_cdp(url, timeout=CONNECT_TIMEOUT, no_defaults=True)
+
+
+async def _act_focused(page) -> None:
+    """Make one of our background tabs behave as if it were in front. Without it Chrome treats the tab as hidden: it
+    stops drawing, scrolling hangs, and lists that load as they scroll stay short. Lasts as long as the connection."""
+    cdp = await page.context.new_cdp_session(page)
+    await cdp.send("Emulation.setFocusEmulationEnabled", {"enabled": True})
+
+
 @asynccontextmanager
 async def browser():
     """A playwright connection to the agent Chrome. Leaving the block only disconnects."""
@@ -263,7 +278,7 @@ async def browser():
     await _ensure_page(url)
     await sweep()
     async with async_playwright() as p:
-        b = await p.chromium.connect_over_cdp(url, timeout=CONNECT_TIMEOUT)
+        b = await _attach(p, url)
         try:
             yield b
         finally:
@@ -279,7 +294,7 @@ async def connect():
     await _ensure_page(url)
     p = await async_playwright().start()
     try:
-        return p, await p.chromium.connect_over_cdp(url, timeout=CONNECT_TIMEOUT)
+        return p, await _attach(p, url)
     except BaseException:
         await p.stop()
         raise
@@ -299,6 +314,7 @@ async def open_tab(b, url: str = "about:blank", kind: str = "work"):
             pass
     page = await info.value
     _tab_ids[page] = created.get("targetId")
+    await _act_focused(page)
     if url != "about:blank":
         await page.goto(url, wait_until="commit")
     return page
@@ -321,9 +337,165 @@ async def open_isolated(b, bcdp, context_id: str = ""):
             for page in ctx.pages:
                 if page.url == marker:
                     _tab_ids[page] = created.get("targetId")
+                    await _act_focused(page)
                     return page, context_id
         await asyncio.sleep(0.1)
     raise RuntimeError("the isolated tab did not appear in Chrome")
+
+
+def _their_folder() -> Path:
+    """Where this Chrome saves the person's downloads."""
+    kept = store.load_json(Path(os.path.expanduser(profiles.chrome_dir() or "")) / "Default" / "Preferences")
+    named = kept.get("download", {}).get("default_directory") or kept.get("savefile", {}).get("default_directory")
+    return Path(named) if named and Path(named).is_dir() else Path.home() / "Downloads"
+
+
+_errands: set[asyncio.Task] = set()  # keeps the tasks that outlive a connection from being collected
+
+
+class Downloads:
+    """The downloads our tabs start in a Chrome a person uses too. Where Chrome saves is one setting for all its tabs, and
+    the person may have it ask them each time, which would leave us waiting for their answer. So for the moments
+    when one of our tabs may start a download (expect), files go to a folder of ours, and then the setting is theirs again.
+    A file the person downloads in such a moment is moved to their own folder, under its name.
+
+    tabs() gives our open tabs as {target id: their CDP session}. begun(download id, tab's target id, file name) is called
+    when one of them starts a download, ended(download id, path or None) when it is saved or failed."""
+
+    FOLDER = TABS_FILE.parent / "downloads"
+
+    def __init__(self, tabs, begun, ended):
+        self.tabs, self.begun, self.ended = tabs, begun, ended
+        self.session = self.holding = None
+        self.until = 0.0
+        self.parent: dict[str, str] = {}  # a tab or cross-site frame -> the tab that opened it or holds it
+        self.found: dict[str, asyncio.Task] = {}  # download id -> which of our tabs it belongs to (None: the person's)
+        self.names: dict[str, str] = {}
+
+    async def start(self, b) -> "Downloads":
+        """Watch, for as long as b stays connected."""
+        self.FOLDER.mkdir(parents=True, exist_ok=True)
+        self.theirs = _their_folder()
+        self.session = await b.new_browser_cdp_session()
+        self.session.on("Target.targetCreated", self._on_target)
+        self.session.on("Browser.downloadWillBegin", lambda e: self.found.setdefault(e["guid"], asyncio.ensure_future(self._claim(e))))
+        self.session.on("Browser.downloadProgress", lambda e: e["state"] != "inProgress" and asyncio.ensure_future(self._finish(e)))
+        await self.session.send("Target.setDiscoverTargets", {"discover": True})
+        await self._save_to_ours(False)
+        return self
+
+    async def _save_to_ours(self, ours: bool) -> None:
+        where = {"behavior": "allowAndName", "downloadPath": str(self.FOLDER)} if ours else {"behavior": "default"}
+        await self.session.send("Browser.setDownloadBehavior", {**where, "eventsEnabled": True})
+
+    async def expect(self, seconds: float = 30) -> None:
+        """One of our tabs may start a download within these seconds."""
+        self.until = time.monotonic() + seconds
+        if not self.holding or self.holding.done():
+            await self._save_to_ours(True)
+            self.holding = asyncio.create_task(self._hold())
+
+    async def _hold(self) -> None:
+        with contextlib.suppress(Exception):  # Chrome or the connection went away: the setting went with it
+            while time.monotonic() < self.until:
+                await asyncio.sleep(1)
+                await self._save_to_ours(True)  # another program that detaches from this Chrome resets it
+            await self._save_to_ours(False)
+
+    def _on_target(self, e: dict) -> None:
+        info = e["targetInfo"]
+        if up := info.get("openerId") or info.get("parentFrameId"):
+            self.parent[info["targetId"]] = up
+            store.trim(self.parent, 500)
+
+    async def _claim(self, e: dict) -> bool:
+        self.names[e["guid"]] = name = e.get("suggestedFilename") or "download"
+        if tab := await self._owner(e["frameId"]):
+            self.begun(e["guid"], tab, name)
+        return bool(tab)
+
+    async def _owner(self, frame: str) -> str | None:
+        ours, seen = self.tabs(), frame
+        for _ in range(5):  # a link that opens a new tab only to download: follow it back to our tab
+            if seen in ours:
+                return seen
+            seen = self.parent.get(seen, "")
+        for tab, cdp in ours.items():
+            with contextlib.suppress(Exception):  # the tab may close meanwhile
+                if f'"{frame}"' in json.dumps((await cdp.send("Page.getFrameTree"))["frameTree"]):
+                    return tab
+        return None
+
+    async def _finish(self, e: dict) -> None:
+        task, name = self.found.pop(e["guid"], None), self.names.pop(e["guid"], "")
+        path = Path(e["filePath"]) if e["state"] == "completed" and e.get("filePath") else None
+        if not task:
+            return
+        if await task:
+            self.ended(e["guid"], path)
+        elif path:
+            await self._give_back(e["guid"], name)
+
+    async def _give_back(self, guid: str, name: str) -> None:
+        """Move a download of the person's that Chrome is saving (or has saved) to our folder to theirs."""
+        path = self.FOLDER / guid
+        if name.endswith(".crx"):  # an extension Chrome is installing: it reads the file where it is
+            return
+        await asyncio.sleep(3)  # another agent's: that one moves it at once
+        while not path.exists() and path.with_name(f"{guid}.crdownload").exists():
+            await asyncio.sleep(2)
+        if path.exists():
+            target, n = self.theirs / Path(name).name, 1
+            while target.exists():
+                target, n = self.theirs / f"{Path(name).stem} ({n}){Path(name).suffix}", n + 1
+            await asyncio.to_thread(shutil.move, path, target)
+
+    async def cancel(self, guids) -> None:
+        for guid in guids:
+            with contextlib.suppress(Exception):  # finished meanwhile
+                await self.session.send("Browser.cancelDownload", {"guid": guid})
+
+    async def stop(self) -> None:
+        if self.holding:
+            self.holding.cancel()
+        for guid, task in self.found.items():
+            if task.done() and not task.cancelled() and not task.result():  # the person's, still under way: see it home
+                job = asyncio.create_task(self._give_back(guid, self.names[guid]))
+                _errands.add(job)
+                job.add_done_callback(_errands.discard)
+        with contextlib.suppress(Exception):
+            await self.session.detach()  # Chrome's setting goes back with it
+
+
+async def save_download(page, url: str, save_to: Path, timeout: float = 300) -> str:
+    """Start a download from one of our tabs (with that page's cookies) and move the file to save_to. Returns the file's
+    own name."""
+    names: dict[str, str] = {}
+    done = asyncio.get_running_loop().create_future()
+
+    def begun(guid: str, _tab: str, name: str) -> None:
+        names[guid] = name
+        downloads.until = 0  # Chrome has its place for this one: the setting can go back
+
+    def ended(guid: str, path: Path | None) -> None:
+        if not done.done():
+            done.set_result((names[guid], path))
+    cdp = await page.context.new_cdp_session(page)
+    downloads = await Downloads(lambda: {_tab_ids[page]: cdp}, begun, ended).start(page.context.browser)
+    try:
+        await downloads.expect(timeout)
+        await page.evaluate("u => { location.href = u; }", url)
+        name, path = await asyncio.wait_for(done, timeout)
+    except TimeoutError as e:
+        raise RuntimeError(f"no file after {timeout:.0f}s ({'the download did not finish' if names else 'it never started'})") from e
+    finally:
+        if not done.done() or done.cancelled():
+            await downloads.cancel(names)
+        await downloads.stop()
+    if not path:
+        raise RuntimeError(f"Chrome could not finish the download of {name}")
+    await asyncio.to_thread(shutil.move, path, save_to)
+    return name
 
 
 @asynccontextmanager

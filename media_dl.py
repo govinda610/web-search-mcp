@@ -60,14 +60,9 @@ async def _zlib_download(ident: str, url_hash_: str, save_to: Path, want_md5: st
             link = await page.evaluate("() => { const a = document.querySelector('a[href^=\"/dl/\"]'); return a ? a.href : ''; }")
             if not link:
                 raise RuntimeError("no download link on the book's page (daily limit reached?)")
-            async with page.expect_download(timeout=300_000) as info:
-                await page.evaluate("u => { location.href = u; }", link)
-            dl = await info.value
-            save_to.unlink(missing_ok=True)
-            name = re.sub(r"\s*\([^)]*z-lib(?:rary)?[^)]*\)\s*", " ", dl.suggested_filename).strip()  # site's suffix
+            name = await chrome.save_download(page, link, save_to)
+            name = re.sub(r"\s*\([^)]*z-lib(?:rary)?[^)]*\)\s*", " ", name).strip()  # site's suffix
             name = re.sub(r"\s+(\.\w+)$", r"\1", name)
-            await dl.save_as(str(save_to))
-            await page.evaluate("() => 1")  # let the browser finish the transfer before the tab closes
         finally:
             await page.close()
     digest, size = hashlib.md5(), 0  # noqa: S324 - the file's id, not a security hash
@@ -129,12 +124,7 @@ async def _browser_file(page_url: str, file_url: str, save_to: Path, want_md5: s
                 page = await chrome.open_tab(b)
                 try:
                     await chrome.goto(page, page_url, timeout=40)
-                    async with page.expect_download(timeout=300_000) as info:
-                        await page.evaluate("u => { location.href = u; }", file_url)
-                    dl = await info.value
-                    save_to.unlink(missing_ok=True)
-                    await dl.save_as(str(save_to))
-                    name = dl.suggested_filename
+                    name = await chrome.save_download(page, file_url, save_to)
                 finally:
                     await page.close()
         except Exception as e:  # noqa: BLE001

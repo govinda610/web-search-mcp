@@ -5,6 +5,7 @@
   uv run setup_cli.py connect <source>   start connecting; hands back for the part only you can do
   uv run setup_cli.py set-key ENV_NAME   prompts without echo, writes .env (chmod 600); never prints it
   uv run setup_cli.py test <source>      fresh check of one source
+  uv run setup_cli.py stealth-browser    install the stealth browser (Camoufox), in the version this server can open
   uv run setup_cli.py open-chrome <site> open that site's login page in the agent Chrome
   uv run setup_cli.py export-cookies F   the agent Chrome's logins into F; import-cookies F loads them on a server
   uv run setup_cli.py export-env F       a .env for a Linux server (LLM keys resolved, auth token added)
@@ -30,6 +31,50 @@ import accounts
 COLOURS = {"ready": "32", "needs_key": "33", "needs_login": "33", "waiting_for_user": "36", "broken": "31",
            "disabled": "90", "unknown": "90"}
 USE_COLOUR = sys.stdout.isatty() and "NO_COLOR" not in os.environ
+
+
+# A stable Camoufox build the camoufox package in uv.lock can open. `python -m camoufox fetch` installs the latest one, which
+# has been renamed (Camoucat) and can't be opened, and it only finds builds among GitHub's 30 latest releases, so this one
+# is installed by its address. When the package is upgraded, change these too.
+STEALTH_BUILD = ("158.0.1", "beta.41")
+STEALTH_SHA256 = {
+    "mac.arm64": "9038f86d666c9780b6fff199d488737b8596c01f24e3e517845a0ecfb0cf8add",
+    "mac.x86_64": "1afd6caa1e82caa41a4f56d8519f673e36b0835700b1c9c904e78a84c5711f3a",
+    "lin.arm64": "60e25f6eb95e13d9ec655bc02913d51057e669cb31542e6ace9d2190ab5380af",
+    "lin.x86_64": "3f2eb1d0451fa58e45e43e55f5e6181565069791ae60c0574f0ceb1f01341c33",
+    "win.x86_64": "2644bd14f1cc345c768f6a70b576bcc87eb3d0bf0df54856d6fe0bbc3027515f",
+}
+
+
+def install_stealth_browser() -> int:
+    """Install STEALTH_BUILD (about 1.2 GB to download) and make it the active one; nothing to do when a working one is there."""
+    import fetch
+
+    if not (problem := fetch.camoufox_problem()):
+        print("the stealth browser is installed and can be opened")
+        return 0
+    print(problem.split(":")[0])
+    from camoufox import multiversion, pkgman
+    from camoufox.addons import DefaultAddons, maybe_download_addons
+    from camoufox.geolocation import download_mmdb
+
+    repo = pkgman.RepoConfig.get_default()
+    version, build = STEALTH_BUILD
+    platform = f"{pkgman.OS_NAME}.{repo.get_arch()}"
+    if platform not in STEALTH_SHA256:
+        print(f"error: no stealth browser build for {platform}", file=sys.stderr)
+        return 1
+    url = f"https://github.com/daijro/camoufox/releases/download/v{version}-{build}/camoufox-{version}-{build}-{platform}.zip"
+    chosen = pkgman.AvailableVersion(version=pkgman.Version(build=build, version=version), url=url, is_prerelease=False,
+                                     sha256=STEALTH_SHA256[platform])
+    pkgman.CamoufoxFetcher(repo_config=repo, selected_version=chosen).install()  # checks the file against its sha256
+    multiversion.set_active(f"browsers/{repo.name.lower()}/{multiversion.version_folder_name(version, build, chosen.sha8)}")
+    download_mmdb()
+    maybe_download_addons(list(DefaultAddons))
+    if problem := fetch.camoufox_problem():
+        print(f"error: {problem}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def login_cmd(cmd: str, site: str) -> int:
@@ -255,6 +300,7 @@ def main() -> int:
     sub.add_parser("login-list", help="the saved logins (sites and usernames)")
     sub.add_parser("login-remove", help="forget a saved login").add_argument("site")
     sub.add_parser("open-chrome").add_argument("site")
+    sub.add_parser("stealth-browser", help="install the stealth browser (Camoufox) in the version this server can open (about 1.2 GB)")
     sub.add_parser("telegram-login", help="log in to Telegram (phone, code, 2FA) in this terminal; read-only use")
     ec = sub.add_parser("export-cookies", help="the agent Chrome's cookies into FILE (0600), for a server")
     ec.add_argument("file")
@@ -270,6 +316,8 @@ def main() -> int:
             print(f"error: no profile {args.profile!r}; see profile-list", file=sys.stderr)
             return 2
         profiles.PROFILE.set(args.profile)
+    if args.cmd == "stealth-browser":
+        return install_stealth_browser()
     if args.cmd == "onboarding":
         if not os.environ.get("MCP_AUTH_TOKEN"):
             print("error: MCP_AUTH_TOKEN is not set: this server has no token to hand out", file=sys.stderr)

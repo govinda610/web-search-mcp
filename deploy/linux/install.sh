@@ -39,7 +39,7 @@ uv sync -q
 say "browsers: Playwright's Chromium (the agent Chrome; also on arm64) and Camoufox"
 uv run playwright install --with-deps chromium
 uv run playwright install-deps firefox          # Camoufox is Firefox: the same system libraries (GTK and so on)
-uv run python -m camoufox fetch
+uv run setup_cli.py stealth-browser
 
 # Ubuntu 23.10+ lets only AppArmor-profiled programs create the user namespaces a browser sandbox needs
 # (Google's Chrome package ships such a profile; Playwright's Chromium and Camoufox don't). Allow ours, so

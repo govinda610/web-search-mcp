@@ -191,6 +191,9 @@ CHROME_PROFILE_DIR=~/.web-search-chrome
   To log in the first time, start it yourself: `open -na "Google Chrome" --args --user-data-dir="$HOME/.web-search-chrome" --remote-debugging-port=9333`.
 - **Background tabs.** Pages open in new tabs that don't raise the window and close when read.
   Loads on one site are 2.5 to 5 seconds apart.
+- **Your settings stay yours.** Attaching doesn't change your open tabs (Playwright's defaults would force the light theme on
+  them). Where Chrome saves files is one setting for all tabs, so for about 30 seconds after an agent's step files go to a
+  folder of the server's; anything you download in that time is moved to your own download folder, without a "save as" question.
 - **Login wall.** When a page lands on a login screen, the tab stays open at it, in front, and the
   call fails with `Not logged in to <site>. A tab is open at its login page in the agent Chrome:
   ask the user to log in there, then call again`. `reviews` starts with `LOGIN NEEDED:` and still
@@ -285,7 +288,8 @@ the logged-in Chrome, browser tools and downloads ("Small servers" in that file)
 
 ```bash
 uv sync                                   # creates .venv, installs deps
-uv run python -m camoufox fetch           # one-time: downloads the stealth browser
+uv run setup_cli.py stealth-browser       # one-time: the stealth browser (Camoufox, about 1.2 GB), in the version
+                                          # that works here; `python -m camoufox fetch` gets a newer one that doesn't
 cp deploy/searxng/settings.yml.example deploy/searxng/settings.yml   # set secret_key
 docker compose -f deploy/docker-compose.yml up -d searxng   # SearXNG on 127.0.0.1:8888
 cp .env.example .env                      # SEARXNG_URL is the only required value

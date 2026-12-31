@@ -10,6 +10,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -91,6 +92,8 @@ class _Shared:
 
     def __init__(self):
         self.pw = self.browser = self.bcdp = None
+        self.saver = None  # chrome.Downloads: the files the agents' tabs download
+        self.downloading = {}  # download id -> (the client whose tab started it, file name)
         self.secrets = set()
         self.foreign = set()
         self.active = 0   # actions running now, all clients: the connection is released only when none is
@@ -361,7 +364,16 @@ async def _release_connection() -> None:
             await browser.contexts[0].clear_permissions()
     for st in _mine():
         _reset_tabs(st)
+    saver, unfinished = SH.saver, dict(SH.downloading)
+    SH.saver = None
+    SH.downloading.clear()
+    for st, name in unfinished.values():
+        st.pending -= 1
+        st.notes.append(f"download {name} was stopped: its tab was closed before it finished")
     try:
+        if saver:
+            await saver.cancel(unfinished)
+            await saver.stop()
         if bcdp:
             await bcdp.detach()  # its isolated browser contexts go with it (disposeOnDetach)
         if browser:
@@ -379,6 +391,8 @@ async def _connect() -> None:
             return
         await _release_connection()  # a dead connection: forget what belonged to it
         SH.pw, SH.browser = await chrome.connect()
+        SH.saver = await _keep_downloads(_SHARED[profiles.current()])
+        await SH.saver.expect()
 
 
 async def _drop(close_tab: bool = False) -> None:
@@ -415,23 +429,36 @@ def _known_pages() -> set:
     return {p for s in STATES.values() for p in s.cdps}
 
 
-def _on_download(st: _State, download) -> None:
-    st.pending += 1
+async def _keep_downloads(shared: _Shared) -> chrome.Downloads:
+    """Move the files the agents' tabs download to state/downloads."""
+    profile, folder = profiles.current(), profiles.state_dir() / "downloads"
 
-    async def save():
-        folder = profiles.state_dir() / "downloads"
-        folder.mkdir(parents=True, exist_ok=True)
-        name = re.sub(r"[^\w.\- ]", "_", download.suggested_filename or "download")[:100].lstrip(".") or "download"
+    def tabs() -> dict:
+        return {tid: s.cdps[p] for s in STATES.values() if s.profile == profile for p, tid in s.tids.items() if p in s.cdps}
+
+    def begun(guid: str, tab: str, name: str) -> None:
+        st = next((s for s in STATES.values() if s.profile == profile and tab in s.tids.values()), None)
+        if st:
+            st.pending += 1
+            shared.downloading[guid] = st, re.sub(r"[^\w.\- ]", "_", name)[:100].lstrip(".") or "download"
+
+    def ended(guid: str, saved: Path | None) -> None:
+        if guid in shared.downloading:
+            asyncio.ensure_future(keep(*shared.downloading.pop(guid), saved))
+
+    async def keep(st: _State, name: str, saved: Path | None) -> None:
         path = folder / f"{int(time.time())}-{name}"
         try:
-            await download.save_as(str(path))
-        except Exception as ex:  # noqa: BLE001 - the tab was closed mid-download
+            if not saved:
+                raise OSError("Chrome stopped it")
+            folder.mkdir(parents=True, exist_ok=True)
+            await asyncio.to_thread(shutil.move, saved, path)
+            st.downloads.append({"name": name, "path": str(path), "bytes": path.stat().st_size})
+        except OSError as ex:
             st.notes.append(f"download {name} failed: {str(ex).splitlines()[0][:80]}")
-            return
         finally:
             st.pending -= 1
-        st.downloads.append({"name": name, "path": str(path), "bytes": path.stat().st_size})
-    asyncio.ensure_future(save())
+    return await chrome.Downloads(tabs, begun, ended).start(shared.browser)
 
 
 def _on_dialog(st: _State, dialog) -> None:
@@ -485,7 +512,6 @@ async def _setup(page) -> str:
     tid = (await cdp.send("Target.getTargetInfo"))["targetInfo"]["targetId"]
     chrome._tab_ids[page] = tid
     chrome.mark(page, "actions")  # recorded: the janitor closes it once the agent forgets it
-    page.on("download", lambda d: _on_download(st, d))
     page.on("dialog", lambda d: _on_dialog(st, d))
     st.cdps[page], st.tids[page] = cdp, tid
     try:
@@ -1250,6 +1276,8 @@ async def _run_locked(tool: str, body, info: dict):
         for sess in {id(x): x for x in (S.cdp, *S.sessions.values()) if x}.values():
             with contextlib.suppress(Exception):
                 await sess.send("Runtime.releaseObjectGroup", {"objectGroup": OBJECTS})
+    if live and SH.saver:
+        await SH.saver.expect()  # any step may start a download, a wait for one included
     S.text_before = await _visible_lines() if tool in _CHANGES_PAGE and live else None
     info["page"] = procedures.page_of(S.page.url) if S.page and not S.page.is_closed() else ""  # where the step runs
     try:
