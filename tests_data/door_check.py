@@ -66,6 +66,10 @@ async def main():
         tab = (await cdp.send("Target.getTargetInfo"))["targetInfo"]["targetId"]
         ours, notes, hand, said, seen = {tab}, [], [False], [lambda q: (False, "needs a yes")], []
         os.environ["BROWSER_DOOR"] = "me"
+        early = await chrome.new_page()  # open before the door is
+        ours.add((await (await page.context.new_cdp_session(early)).send("Target.getTargetInfo"))["targetInfo"]["targetId"])
+        await early.goto(f"http://localhost:{HERE}/")
+        await early.evaluate("window.w = new Worker('/w.js'); 1")
         shut = door.of("me", f"http://127.0.0.1:{port}", tabs=lambda: ours, held=lambda: hand[0], tell=lambda t, text: notes.append(text))
         ok("no door for a profile that has none", door.of("somebody", "http://127.0.0.1:1", tabs=set, held=bool, tell=print) is None)
         for _ in range(100):
@@ -86,6 +90,12 @@ async def main():
                 await asyncio.sleep(0.02)
         guarding = asyncio.ensure_future(guard())
         home = f"http://localhost:{HERE}/"
+        for js in ("fetch('/early',{method:'POST',body:'x'}).catch(()=>0)&&1", "navigator.sendBeacon('/early','x')", "window.w.postMessage(1)", "document.getElementById('f').submit()"):
+            GOT.clear(), seen.clear()
+            await early.evaluate(js)
+            await asyncio.sleep(0.7)
+            ok(f"a page that was open before the door: {js[:28]} is held", not GOT and len(seen) == 1, (GOT, len(seen)))
+        await early.close()
         await page.goto(home)
         await theirs.goto(home)
 
@@ -108,6 +118,9 @@ async def main():
         q = seen[0]
         ok("a form post: the page and the answers are shown, the password isn't", q["carries"] == [3, 4] and "Step 3 of 3" in q["page"]["headings"] and "Next" in q["page"]["buttons"] and "topsecret1" not in json.dumps(q) and "[hidden]" in q["body"], q)
         ok("held back, the filled-in form is still there", page.url == home and await page.evaluate("document.querySelector('textarea').value") == "I build evaluation tools.", page.url)
+        for name, js, want in (("fetch", "fetch('/again',{method:'POST',body:'x'}).catch(()=>0)&&1", "/again"), ("beacon", "navigator.sendBeacon('/b2','x')", "/b2"), ("form", "document.getElementById('f').submit()", "/form")):
+            await step(js)
+            ok(f"after a held change of page, a {name} from the same page is held too", not GOT and len(seen) == 1 and want in seen[0]["url"], (GOT, [q["url"] for q in seen]))
         await step("fetch('/mine',{method:'POST',body:'x'})&&1", theirs)
         ok("a tab that isn't an agent's: nobody is asked", GOT == ["POST /mine"] and not seen, (GOT, seen))
         await step("fetch('http://localhost:%d/hcaptcha/x',{method:'POST',mode:'no-cors',body:'x'})&&1" % OTHER)

@@ -553,6 +553,7 @@ async def _answer(st: _State, dialog) -> None:
 async def _setup(page) -> str:
     """Make page one of this client's tabs: its CDP session, handlers, network/console log. Returns its id."""
     st = _state()
+    await _door_shut()  # no page of an agent's before what it sends is held
     cdp = await page.context.new_cdp_session(page)
     await cdp.send("Emulation.setFocusEmulationEnabled", {"enabled": True})  # acts focused; no focus theft
     tid = (await cdp.send("Target.getTargetInfo"))["targetInfo"]["targetId"]
@@ -2230,7 +2231,7 @@ async def eval_js(code: str, ref=None, max_chars: int = 4000) -> str:
         if mode != "allow" and await _door_shut():
             await gate("browser_eval", f"run a script on {label}: {code}", True, force=True)
             out = await bd.evaluate(sess, code, oid, max_chars)
-            await _door_answers()
+            await _settle()  # a form sent by a script leaves only after the script is done
             return f"[ok] ran the script on {label}\n" + fence(out)
         if mode != "allow":
             if len(code) > EVAL_SHOWN:  # the user approves what they can read: all of it

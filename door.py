@@ -185,6 +185,7 @@ class Door:
             try:
                 await self.call("Target.setDiscoverTargets", discover=True)
                 await self.call("Fetch.enable", patterns=[{"urlPattern": "http*", "resourceType": kind, "requestStage": "Request"} for kind in KINDS])
+                await self._renew()
                 self.up = True
                 await reading
             finally:
@@ -192,6 +193,15 @@ class Door:
                 reading.cancel()
                 for call in self.calls.values():
                     call.cancel()
+
+    async def _renew(self) -> None:
+        """What is open already keeps the line to the network it got before the door was there, and would send past it (only a change of page would be held).
+        Turning Chrome's holding on and off for that page alone makes it build a new one, which goes through here."""
+        for target in [one for one in (await self.call("Target.getTargets"))["targetInfos"] if one["type"] in ("page", "iframe", "worker", "shared_worker", "service_worker") and one["url"].startswith("http")]:
+            with contextlib.suppress(Exception):  # closed meanwhile
+                async with self._inside_of(target["targetId"]) as ask:
+                    await ask("Fetch.enable", patterns=[{"urlPattern": "http://nothing.invalid/"}])
+                    await ask("Fetch.disable")
 
     async def _listen(self) -> None:
         jobs = set()
