@@ -499,7 +499,8 @@ async def x1337(query: str, limit: int, category: str = "") -> list[dict]:
         rows.append({"path": link.group(1), "title": _text(link.group(2)),
                     "size": (size.group(1) if size else "").replace("iB", "B"),
                     "seeders": int(seeds.group(1)) if seeds else 0})
-    rows = sorted(rows, key=lambda x: -x["seeders"])[:X1337_DETAILS]
+    from media_rank import best_first  # media_rank imports this module
+    rows = best_first(rows, query, category)[:X1337_DETAILS]  # each costs a page, so the ones that match
     magnets = await asyncio.gather(*(_x1337_detail(base, r["path"]) for r in rows))
     out = []
     for row, magnet in zip(rows, magnets):

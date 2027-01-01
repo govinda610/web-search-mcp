@@ -34,6 +34,7 @@ import browser_actions
 import chrome
 import crawl
 import datasets
+import debrid
 import direct
 import discover
 import download
@@ -1383,10 +1384,15 @@ async def media_download(
 
 
 async def _torrent(source: str, folder: Path, on_progress, files: str) -> str:
+    is_magnet = source.startswith("magnet:")
+    # with a debrid key it fetches the torrent, never this machine; a private torrent is for its tracker's members only
+    if debrid.service()[0] and (is_magnet or files != "list" and not torrent.contents(Path(source))[1]):
+        return await debrid.download(source if is_magnet else torrent.magnet_of(Path(source)), folder, on_progress, files)
     # e.g. a cloud server: swarms log every peer. A magnet's file list comes from the swarm too, a .torrent's from the file
-    if os.environ.get("DOWNLOAD_TORRENTS", "1") == "0" and (files != "list" or source.startswith("magnet:")):
+    if os.environ.get("DOWNLOAD_TORRENTS", "1") == "0" and (files != "list" or is_magnet):
         raise ToolError("Torrent downloads are off on this server (DOWNLOAD_TORRENTS=0): a torrent shows the "
-                        "server's address to everyone in the swarm. Download magnets on your own machine.")
+                        "server's address to everyone in the swarm. Download magnets on your own machine, or set a debrid "
+                        "service's key (README: Debrid).")
     return await torrent.download(source, folder, on_progress, files=files)
 
 

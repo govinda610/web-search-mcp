@@ -175,6 +175,11 @@ def _keys() -> None:
         "https://prowlarr.com/", env_vars=["PROWLARR_URL", "PROWLARR_API_KEY"], check="prowlarr", value=2)
     reg("jackett", "keys", "Jackett", "media_search: your own indexers", "Run Jackett, copy URL and API key",
         "https://github.com/Jackett/Jackett", env_vars=["JACKETT_URL", "JACKETT_API_KEY"], check="jackett", value=2)
+    for name, title, url in (("torbox", "TorBox", "https://torbox.app/settings"), ("realdebrid", "Real-Debrid", "https://real-debrid.com/apitoken"),
+                             ("alldebrid", "AllDebrid", "https://alldebrid.com/apikeys"), ("premiumize", "Premiumize", "https://www.premiumize.me/account"),
+                             ("offcloud", "Offcloud", "https://offcloud.com/")):
+        reg(name, "keys", f"{title} key", "download: torrents come from this debrid service as plain files, never from the swarm (one service is enough)",
+            "Paid plan, then the API key from its account page", url, cost="paid", env_vars=[f"{name.upper()}_API_KEY"], value=3)
     reg("unpaywall", "keys", "Unpaywall contact email", "paper_fetch finds open-access copies (no key, just an address)",
         "Any contact email of yours", "https://unpaywall.org/products/api", env_vars=["UNPAYWALL_EMAIL"],
         config=True, value=4)

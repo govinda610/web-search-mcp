@@ -291,7 +291,24 @@ annas-archive.info for Anna's Archive. A new
 domain is kept only if the adapter parses real results from it, so parked domains and
 look-alike clones are rejected. State lives in `state/mirrors.json`.
 
-**Quality.** Video results are tagged with a release tier (BluRay REMUX > BluRay > WEB-DL > WEBRip > HDTV/DVD > unknown > screener/telecine > telesync > cam) and sorted best first. Cinema recordings get their own section, and fakes (`.exe` files, password-protected archives, files far too small for the runtime) carry warnings. The same release re-uploaded under a slightly different name is shown once (fuzzy title match within the same year, episode and resolution), noting which other sources carry it. A film or show search that finds nothing downloadable is retried without the year, then under an alternate title. Book downloads are checked against their md5 and rejected if the server returns a login page instead.
+**Best first.** Rows whose title has every word of the query come first (however episodes, numerals, accents and joined words are
+written: "5x14" is "s05e14", "Part II" is "part two"), then the exact title before longer ones ("alien": *Alien 1979* before *Alien:
+Romulus*), then a library's own copy of a book, torrents, files and pages, in that order, then rows without a warning, then the most
+seeders. For software, rows without a warning come before torrents. Torrent sites are asked for 50 rows each, whatever `num_results` is, and a
+file several of them carry is one row with the highest seeder count. Rows from a torrent site that share no word with the query are dropped.
+
+**Speed.** A film, show, anime, music, game or torrent search ends after 5 seconds (`all`: 15) if it has `num_results` live matches with
+every word; otherwise, and for books, comics, software and named `sites`, it waits up to 45 seconds. Sites left out are named, and the
+same search again includes them (they finish in the background and are kept for an hour). The search page shows the merged list from the first
+answer on and ranks it again as more come in; once you point at, scroll or step through the list, the rows you have seen stay where they are.
+
+**Quality.** Video results are tagged with a release tier (BluRay REMUX > BluRay > WEB-DL > WEBRip > HDTV/DVD > unknown > screener/telecine > telesync > cam). Cinema recordings get their own section, and fakes (`.exe` files, password-protected archives, files far too small for the runtime) carry warnings. The same release re-uploaded under a slightly different name is shown once (fuzzy title match within the same year, episode and resolution), noting which other sources carry it. A film or show search that finds nothing downloadable is retried without the year, then under an alternate title. Book downloads are checked against their md5 and rejected if the server returns a login page instead.
+
+**Debrid.** A debrid service fetches a torrent on its own servers and hands over plain file links: popular ones at once and at full speed,
+and no one in the swarm sees your address, so torrents work on a cloud server too. All are paid. Set one key (`TORBOX_API_KEY`,
+`REALDEBRID_API_KEY`, `ALLDEBRID_API_KEY`, `PREMIUMIZE_API_KEY` or `OFFCLOUD_API_KEY`; the first one set is used) and `download` sends every
+magnet and public `.torrent` there, `files=` included; if the service fails it says so and does not fall back to the swarm. Private torrents
+never go there. Written from the services' API pages and tested against made-up answers, not yet with a real account.
 
 **Your own indexers.** Set `PROWLARR_URL`/`PROWLARR_API_KEY` or `JACKETT_URL`/`JACKETT_API_KEY` and their results join movies, TV and torrent searches.
 
@@ -347,7 +364,7 @@ own `/models` (older and smaller models included), minus image/audio models and 
 | Search and fetch fallbacks | `EXA_API_KEY`, `TAVILY_API_KEY`, `FIRECRAWL_API_KEY`, `JINA_API_KEY` |
 | Your own services | `CHROME_CDP_URL`, `CHROME_PROFILE_DIR`, `TOR_PROXY`, `WHISPER_MODEL`, `PROWLARR_URL`/`PROWLARR_API_KEY`, `JACKETT_URL`/`JACKETT_API_KEY` |
 | Behaviour | `MCP_TOOLS`, `FETCH_VISIBLE_BROWSER` (`0` = never open a visible browser), `FETCH_ALLOW_PRIVATE`, `DOWNLOAD_ALLOW_ANY_DIR`, `WATCH_COUNTRY` (where `media_search` checks legal streaming, default `IN`), `WATCH_INTERVAL_HOURS` |
-| Media accounts | `ZLIB_EMAIL`/`ZLIB_PASSWORD` (Z-Library downloads) |
+| Media accounts | `ZLIB_EMAIL`/`ZLIB_PASSWORD` (Z-Library downloads); one debrid key (see "Debrid") |
 | Papers, law, finance | `UNPAYWALL_EMAIL` (a contact address Unpaywall asks for), `SEC_USER_AGENT` (`"Your Name you@example.com"`, which EDGAR requires), `FRED_API_KEY`, `USPTO_ODP_API_KEY`, `COURTLISTENER_TOKEN` (higher rate limit only), `CORE_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY`, `OPENALEX_API_KEY` (the last two raise rate limits) |
 | `knowledge_search` limits and sources | `GITHUB_TOKEN` (without one: 10 searches a minute, 60 other requests an hour), `STACKEXCHANGE_KEY` (free from stackapps.com; 300 requests a day per IP without), `PRODUCTHUNT_TOKEN` (without one, Product Hunt is searched through SearXNG) |
 | Official APIs instead of keyless routes | `AMADEUS_CLIENT_ID`/`AMADEUS_CLIENT_SECRET` (flights fallback), `SPOTIFY_CLIENT_ID`/`SPOTIFY_CLIENT_SECRET`, `TWITCH_CLIENT_ID`/`TWITCH_CLIENT_SECRET`, `GOOGLE_PLACES_API_KEY`, `YELP_API_KEY` |
@@ -979,7 +996,7 @@ uv run eval.py frames 20
   `prices`, `watch`, `setup`, `personal`, `browser`); `site_api.py` the learned site APIs; `websearch.py` the web_search pipeline; `fetch.py` the
   page fetcher; `net.py` the one HTTP client every source uses (public-address checks on every redirect,
   politeness, Tor fallback, bot-check solving through `solver.py`); `media.py` routes a media search to
-  `media_sources.py`, `torrent_sites.py` and `subtitles.py` (one function per site), filters and orders the rows with `media_rank.py`, and
+  `media_sources.py`, `torrent_sites.py` and `subtitles.py` (one function per site; `debrid.py` for torrents through a service), filters and orders the rows with `media_rank.py`, and
   `media_dl.py` downloads books; `ui.py`/`ui.html` the search page, which calls the same functions as the tools
 - Memory: the idle HTTP server uses about 76 MB (Python and the MCP libraries are ~70 MB of that). PDF
   reading (pymupdf), yt-dlp, page extraction (trafilatura) and torrent-name parsing (RTN) load on first use.

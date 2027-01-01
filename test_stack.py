@@ -280,7 +280,7 @@ async def unit_tests():
        and media.query_platform("red dead redemption apk that runs on android") == "android", str(labels))
     ok("unit: book searches drop format words and put the exact title first",
        media.search_terms("the end of everything epub", "books") == "the end of everything"
-       and [r["title"] for r in media.phrase_first([{"title": "Don't Believe Everything You Think ... End of"},
+       and [r["title"] for r in media.best_first([{"title": "Don't Believe Everything You Think ... End of"},
                                                      {"title": "The End of Everything by Katie Mack EPUB"}],
                                                     "the end of everything epub", "books")][0].startswith("The End"), "")
     rows = [{"title": t} for t in ("Red Dead Redemption", "EverEdit", "CapCut - Video Editor", "Red Hat Enterprise")]
@@ -2250,13 +2250,15 @@ async def site_api_tests():
 
 
 async def download_sources_tests():
-    """Offline: the torrent and subtitle sites, share links, torrents' files and plain files, on made-up pages."""
+    """Offline: the torrent and subtitle sites, share links, torrents' files and plain files, the ranking
+    and the growing list, and debrid services, on made-up pages."""
     sys.path.insert(0, str(Path(__file__).parent / "tests_data"))
     try:
+        import best_first_check
         import download_sources_check
     finally:
         sys.path.pop(0)
-    for check in download_sources_check.CHECKS:
+    for check in [*download_sources_check.CHECKS, *best_first_check.CHECKS]:
         name = f"sources: {(check.__doc__ or check.__name__).splitlines()[0]}"
         try:
             result = check()

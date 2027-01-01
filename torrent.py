@@ -77,6 +77,24 @@ def contents(path: Path) -> tuple[list[tuple[str, int]], bool]:
         raise RuntimeError("that is not a torrent file") from e
 
 
+def listing(files: list[tuple[str, int]]) -> str:
+    lines = [f"{n}. {name} ({media._size(size)})" for n, (name, size) in enumerate(files, 1) if ".____padding" not in name]
+    more = f"\n... and {len(lines) - 200} more" if len(lines) > 200 else ""
+    return (f"{len(lines)} file(s), {media._size(sum(s for _, s in files))} in all:\n" + "\n".join(lines[:200]) + more
+            + '\n(Nothing was downloaded. Save some of them with files="1,3-5" or words of their names.)')
+
+
+def magnet_of(path: Path) -> str:
+    """The bare magnet of a .torrent file: its hash is the hash of the "info" part as it stands in the file."""
+    data, i = path.read_bytes(), 1
+    while data[i:i + 1] != b"e":
+        key, start = _decode(data, i)
+        _, i = _decode(data, start)
+        if key == b"info":
+            return f"magnet:?xt=urn:btih:{hashlib.sha1(data[start:i], usedforsecurity=False).hexdigest()}"
+    raise RuntimeError("that is not a torrent file")
+
+
 def pick(files: list[tuple[str, int]], wanted: str) -> list[int]:
     """The numbers `wanted` names: "1,3-5", or words every file name must contain ("s01e05", ".srt")."""
     if re.fullmatch(r"[\d,\s-]+", wanted):
@@ -134,10 +152,7 @@ async def download(magnet: str, folder: str, on_progress=None,
         if not magnet.startswith("magnet:"):
             inside, private = contents(Path(magnet))
         if files == "list":
-            lines = [f"{n}. {name} ({media._size(size)})" for n, (name, size) in enumerate(inside, 1) if ".____padding" not in name]
-            more = f"\n... and {len(lines) - 200} more" if len(lines) > 200 else ""
-            return (f"{len(lines)} file(s), {media._size(sum(s for _, s in inside))} in all:\n" + "\n".join(lines[:200]) + more
-                    + '\n(Nothing was downloaded. Save some of them with files="1,3-5" or words of their names.)')
+            return listing(inside)
         if not files:
             return await _run(magnet, dest, on_progress, seed, timeout, [], private)
         # The chosen files are made in a folder of their own, because aria2c also writes the edges of their neighbours, and

@@ -1,6 +1,7 @@
 """Media results: platform/format/size filters, topic checks, de-duplication, availability order and the
 category a query or a set of result sites looks like. No network."""
 import re
+import unicodedata
 
 from rapidfuzz import fuzz
 
@@ -156,15 +157,74 @@ def flag_subscription_builds(rows: list[dict]) -> list[dict]:
     return rows
 
 
-def _plain(text: str) -> str:
-    return " ".join(re.findall(r"\w+", text.lower()))
+# ---------------------------------------------------------------- best first
+
+_ARTICLES = {"the", "a", "an"}
+_NUMBER_WORDS = {w: str(n) for n, w in enumerate(("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"), 1)}
+_NOT_WORD = re.compile(r"[^\w\u0900-\u0dff\u0e00-\u0eff]+|_+")  # the vowel signs of Indian scripts and Thai are part of a word
+_NO_SPACES = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff\u0e00-\u0eff]")  # Japanese, Chinese, Thai and Lao are written without spaces
+# where a release's title ends and its year, episode, quality or version begins
+_TAIL = re.compile(r"(?<=.)(?:[(\[{]|\b(?:19|20)\d\d\b|\b\d{3,4}p\b|\bs\d\d(?:e\d+)?\b|\bv\d+\b|\bv?\d+\.\d+|\bcomplete\b|\s-\s\d+\b"
+                   r"|\b(?:blu-?ray|web-?dl|web-?rip|dvd-?rip|hdtv|flac|mp3|repack)\b)")
 
 
-def phrase_first(rows: list[dict], query: str, category: str) -> list[dict]:
-    """Rows whose title contains the searched name as a phrase first (stable otherwise): "the end of everything"
-    puts "The End of Everything by Katie Mack" above "Don't Believe Everything You Think ... End of"."""
-    phrase = _plain(search_terms(query, category))
-    return sorted(rows, key=lambda r: phrase not in _plain(r.get("title", ""))) if phrase else rows
+def _plain_title(text: str) -> str:
+    """Lower case, without accents and apostrophes, episodes written one way ("5x14", "Season 5 Episode 14" -> s05e14)."""
+    text = unicodedata.normalize("NFKC", re.sub(r"[\u0300-\u036f]", "", unicodedata.normalize("NFKD", text))).lower()
+    text = re.sub(r"['\u2018\u2019`\u00b4]", "", text)
+    text = re.sub(r"\bseason\s*(\d{1,2})(?:\s*[,-]?\s*episode\s*(\d{1,3}))?\b|\bs(\d{1,2})[\s.]?e(\d{1,3})|\b(\d{1,2})x(\d{2,3})\b",
+                  lambda m: f" s{int(m[1] or m[3] or m[5]):02d}" + (f"e{int(e):02d} " if (e := m[2] or m[4] or m[6]) else " "), text)
+    return re.sub(r"\bs(\d)\b", r"s0\1", text)
+
+
+def title_words(text: str) -> list[str]:
+    words = (w for w in _NOT_WORD.split(_plain_title(text)) if w and w not in _ARTICLES)
+    return [_NUMBER_WORDS.get(w) or _ROMAN.get(w, w) for w in words]
+
+
+def missing_words(want: list[str], text: str) -> int:
+    """How many of the wanted words the text lacks. "Prime time" and "Primetime" are the same."""
+    have = title_words(text)
+    known = {*have, *(a + b for a, b in zip(have, have[1:], strict=False))}
+    if anime := re.search(r"\s-\s(\d{2,3})\b", text):  # "[Group] Show S2 - 05": an episode as anime groups write it
+        known.add(f"{next((w for w in have if re.fullmatch(r's[0-9]{2}', w)), 's01')}e{int(anime[1]):02d}")
+    joined = {w for a, b in zip(want, want[1:], strict=False) if a + b in known for w in (a, b)}
+    return sum(1 for w in want if w not in known and w not in joined and not (_NO_SPACES.search(w) and w in "".join(have)))
+
+
+def _only_that_title(want: list[str], title: str, book: bool) -> bool:
+    """The title names nothing the query didn't: for "alien", "Alien 1979 1080p" but not "Alien Romulus 2024"."""
+    for part in re.split(r"\s[/|]\s", re.sub(r"^\s*(?:\[[^\]]*\]|www\.\S+)[\s-]*", "", _plain_title(title))):  # "Russian title / English title"
+        name = re.split(r":| by ", part)[0] if book else part
+        words = title_words(_TAIL.split(name.replace(".", " ") if " " not in name.strip() else name, maxsplit=1)[0])
+        if words and set(words) <= set(want):
+            return True
+    return False
+
+
+def best_first(rows: list[dict], query: str, category: str) -> list[dict]:
+    """Rows carrying every word of the query first, then the exact title before longer ones, then what can be had at once
+    (_availability_rank), then those without a warning and not filmed in a cinema, then the most seeders. For software a
+    store's own copy beats a torrent nobody vouches for, so there the warning counts first."""
+    want = list(dict.fromkeys(title_words(search_terms(query, category))))
+    book = category in ("books", "comics", "magazines", "manga", "audiobooks")
+
+    def key(r: dict) -> tuple:
+        title = r.get("title") or ""
+        missing = missing_words(want, f"{title} {r.get('info') or ''}")
+        ready = -1 if r.get("md5") or r.get("zlib") else _availability_rank(r)  # a library's own copy of a book beats a torrent
+        flagged = bool(r.get("warnings") or r.get("is_cam"))
+        return (missing, not _only_that_title(want, title, book), *((flagged, ready) if category == "software" else (ready, flagged)),
+                -(r.get("seeders") or 0), -r.get("tier", 3))
+    return sorted(rows, key=key)
+
+
+def found_enough(rows: list[dict], query: str, category: str, limit: int) -> bool:
+    """Whether these rows hold `limit` different files that carry every word of the query and can be downloaded now."""
+    want = title_words(search_terms(query, category))
+    good = {r.get("hash") or r.get("download") for r in rows
+            if (r.get("seeders") or 0) > 0 and (r.get("magnet") or r.get("download")) and not missing_words(want, r.get("title") or "")}
+    return len(good) >= limit
 
 
 _SITE_KIND = [  # (url pattern, media category): pages that exist only for one kind of title
@@ -219,8 +279,9 @@ def dedupe_similar(items: list[dict], threshold: int = 90) -> list[dict]:
     """Collapse near-duplicate torrent results that _merge's exact hash/md5/url/title key
     missed (same release re-hashed and re-uploaded under a slightly different name). Only
     considers items with an infohash, bucketed by (year, season/episode, resolution) so
-    different episodes, seasons or resolutions never merge; within a bucket, titles normalized
-    and compared with rapidfuzz token_sort_ratio. Keeps the best-seeded copy and notes how many
+    different episodes, seasons or resolutions never merge; within a bucket, titles are normalized
+    and compared with rapidfuzz token_sort_ratio, and one may only add words to the other: a sequel's number
+    or another language is another file. Keeps the best-seeded copy and notes how many
     sources carried it."""
     other = [r for r in items if not r.get("hash")]
     buckets: dict[tuple, list[dict]] = {}
@@ -233,6 +294,7 @@ def dedupe_similar(items: list[dict], threshold: int = 90) -> list[dict]:
     kept = []
     for group in buckets.values():
         norm = [re.sub(r"\s+", " ", re.sub(r"[.\-_]+", " ", r["title"].lower())).strip() for r in group]
+        words = [set(title_words(r["title"])) for r in group]
         used = [False] * len(group)
         for i, r in enumerate(group):
             if used[i]:
@@ -240,19 +302,23 @@ def dedupe_similar(items: list[dict], threshold: int = 90) -> list[dict]:
             dupes = [r]
             used[i] = True
             for j in range(i + 1, len(group)):
-                if not used[j] and fuzz.token_sort_ratio(norm[i], norm[j]) >= threshold:
+                extra = words[i] ^ words[j]
+                if (not used[j] and (words[i] <= words[j] or words[j] <= words[i]) and not any(c.isdigit() for w in extra for c in w)
+                        and fuzz.token_sort_ratio(norm[i], norm[j]) >= threshold):
                     dupes.append(group[j])
                     used[j] = True
-            best = max(dupes, key=lambda x: x.get("seeders", 0))
+            best = max(dupes, key=lambda x: x.get("seeders") or 0)
             if len(dupes) > 1:
-                others = sorted({d["source"] for d in dupes} - {best["source"]})
-                if others:
-                    best["info"] = " · ".join(x for x in (best.get("info", ""), f"also on {', '.join(others)}") if x)
+                best["also"] = {d["source"] for d in dupes}.union(*(d.get("also", ()) for d in dupes)) - {best["source"]}
             kept.append(best)
+    for r in other + kept:
+        if r.get("also"):
+            r["info"] = " · ".join(x for x in (r.get("info", ""), f"also on {', '.join(sorted(r.pop('also')))}") if x)
     return other + kept
 
 
-def _availability_rank(row: dict) -> tuple[int, int]:
-    """Live magnets/seeded rows, then direct files/md5s, then usable package or store pages."""
-    return (0 if row.get("magnet") or (row.get("seeders") or 0) > 0 else 1,
-            0 if row.get("magnet") else 1 if row.get("download") or row.get("md5") or row.get("zlib") else 2)
+def _availability_rank(row: dict) -> int:
+    """Torrents (a magnet, or a page that has it and its seeders), then direct files/md5s, then package or store pages."""
+    if row.get("magnet") or (row.get("seeders") or 0) > 0:
+        return 0
+    return 1 if row.get("download") or row.get("md5") or row.get("zlib") else 2

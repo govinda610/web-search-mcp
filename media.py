@@ -23,11 +23,14 @@ from media_rank import (
     _availability_rank,
     about_minors,
     apply_filters,
+    best_first,
     dedupe_similar,
     flag_subscription_builds,
+    found_enough,
+    missing_words,
     on_topic,
-    phrase_first,
     search_terms,
+    title_words,
 )
 from media_sources import (
     CACHE_TTL,
@@ -132,10 +135,21 @@ EVERY = list(dict.fromkeys(f for group in (*SOURCES.values(), *MORE_SOURCES.valu
 EPISODE_RE = re.compile(r"[\s\-_.]*(s\d{1,2}\s?e\d{1,3}|\d{1,2}x\d{1,3}|season\s*\d+\s*episode\s*\d+|episode\s*\d+)\b", re.IGNORECASE)
 
 SEARCH_DEADLINE = 45  # seconds; a still-running source is left running for the cache, not cancelled
+# Seconds after which a search ends as soon as it has enough (found_enough). Books, comics and software are not here:
+# their libraries and stores answer later than the torrent sites and have what those don't.
+QUICK = {**dict.fromkeys(("movies", "tv", "anime", "music", "games", "torrents", "adult", "hentai"), 5), "all": 15}
+DEPTH = 50  # rows asked of a torrent site, whatever num_results is: the best copy is often not among its first ten
+# Sites whose answer is one page of torrents, so a deep answer costs nothing more.
+TORRENT_SITES = {knaben, piratebay, torrents_csv, limetorrents, nyaa, sukebei, x1337, torrentgalaxy, torlock, torlink, torrentio, yts,
+                 eztv, subsplease, animetosho, anilibria, prowlarr, jackett, *ts.GENERAL, *ts.REGIONAL, *ts.HARD, *ts.CHINESE_ANIME,
+                 *ts.ADULT, ts.nekobt, ts.anirena, ts.tokyotoshokan, ts.showrss}
+BY_ID = {yts, torrentio, eztv}  # they look a film up by its IMDb id, so a row may carry its title in another language
 _pending: set[asyncio.Task] = set()  # keeps background tasks alive past search()'s return
 
 
 async def _cached(fn, query: str, limit: int, category: str, platform: str = ""):
+    """One source's rows, kept for an hour. limit 0: as many as suit the source."""
+    limit = limit or (DEPTH if fn in TORRENT_SITES else 10)
     key = (fn.__name__, query.lower(), limit, category, platform, subs.LANGUAGE.get())
     PLATFORM.set(platform)  # this task's own context: knaben and piratebay read it
     hit = _cache.get(key)
@@ -148,6 +162,8 @@ async def _cached(fn, query: str, limit: int, category: str, platform: str = "")
         health.record(fn.__name__, False)
         raise
     health.record(fn.__name__, True)
+    if fn in TORRENT_SITES - BY_ID and (want := title_words(search_terms(query, category))):  # some answer a miss with whatever is popular
+        results = [r for r in results if missing_words(want, r.get("title") or "") < len(want)]
     for old in [k for k, (at, _) in _cache.items() if time.time() - at > CACHE_TTL]:
         del _cache[old]
     _cache[key] = (time.time(), results)
@@ -169,10 +185,10 @@ def _settled(task: asyncio.Task) -> None:
         task.exception()
 
 
-async def _fan_out(fns: list, query: str, limit: int, category: str, platform: str = ""
+async def _fan_out(fns: list, query: str, limit: int, category: str, platform: str = "", enough=None
                    ) -> tuple[list[tuple[bool, list]], list[str]]:
-    """Run every source in fns for one query, waiting up to SEARCH_DEADLINE. A source still
-    running after that keeps running in the background (its result lands in the cache for the
+    """Run every source in fns for one query, waiting up to SEARCH_DEADLINE, or from its QUICK seconds on only until
+    enough(rows so far) says so. A source still running after that keeps running in the background (its result lands in the cache for the
     next call) rather than being cancelled. A source failing twice in a row is skipped for a
     while (health.py) instead of being retried every call.
     Returns each source's (is_catalog, results) plus a status note per source."""
@@ -182,18 +198,21 @@ async def _fan_out(fns: list, query: str, limit: int, category: str, platform: s
         if wait:
             notes.append(f"{f.__name__}: skipped, failing (retry in {int(wait // 60) + 1} min)")
             continue
-        task = asyncio.ensure_future(_cached(f, query, limit, category, platform))
+        task = asyncio.ensure_future(_cached(f, query, max(limit, DEPTH) if f in TORRENT_SITES else limit, category, platform))
         _pending.add(task)
         task.add_done_callback(_settled)
         tasks[task] = f
-    if tasks:
-        _, still_running = await asyncio.wait(tasks, timeout=SEARCH_DEADLINE)
-    else:
-        still_running = set()
+    still_running, start = set(tasks), time.monotonic()
+    while still_running and (left := start + SEARCH_DEADLINE - time.monotonic()) > 0:
+        quick_left = start + QUICK[category] - time.monotonic() if enough else 0
+        if enough and quick_left <= 0 and enough([r for t in tasks if t.done() and not t.exception() for r in t.result()]):
+            break
+        _, still_running = await asyncio.wait(still_running, timeout=quick_left if quick_left > 0 else left,
+                                              return_when=asyncio.FIRST_COMPLETED if enough and quick_left <= 0 else asyncio.ALL_COMPLETED)
     lists = []
     for task, fn in tasks.items():
         if task in still_running:
-            notes.append(f"{fn.__name__}: still loading, try again shortly")
+            notes.append(f"{fn.__name__}: slower, left out (ask again to include it)")
             continue
         try:
             res = task.result()
@@ -205,20 +224,26 @@ async def _fan_out(fns: list, query: str, limit: int, category: str, platform: s
     return lists, notes
 
 
-def _merge(lists: list[tuple[bool, list]], runtime: int | None, seen: set | None = None
-          ) -> tuple[list[dict], list[dict], set]:
-    """Take each source's best, then each one's second best, ... so every source is represented.
+def _merge(lists: list[tuple[bool, list]], runtime: int | None, seen: dict | None = None
+          ) -> tuple[list[dict], list[dict], dict]:
+    """Take each source's best, then each one's second best, ... so every source is represented. A file several
+    sources carry is one row, with the highest seeder count and every source's name. The rows are copies.
     seen carries over across retry rounds so a re-run with a different query doesn't re-add
     something the first round already found."""
-    catalog, found, seen = [], [], set() if seen is None else seen
+    catalog, found, seen = [], [], {} if seen is None else seen
     for rank in range(max((len(res) for _, res in lists), default=0)):
         for is_catalog, res in lists:
             if rank >= len(res):
                 continue
             r = res[rank]
             key = r.get("hash") or r.get("md5") or r.get("download") or r["url"] or r["title"]
-            if key not in seen:
-                seen.add(key)
+            if first := seen.get(key):
+                first["also"] = {*first.get("also", ()), r["source"]} - {first["source"]}
+                if r.get("seeders") is not None:
+                    first["seeders"] = max(first.get("seeders") or 0, r["seeders"])
+                first["magnet"] = first.get("magnet") or r.get("magnet") or ""
+            else:
+                r = seen[key] = dict(r)
                 # a torrent: with its magnet, or with a page that has it (its peers are known)
                 if not is_catalog and (r.get("magnet") or r.get("download") and (r.get("seeders") or r.get("leechers") is not None)):
                     q = quality.classify(r.get("title", ""), _size_bytes(r.get("size", "")), runtime)
@@ -261,8 +286,11 @@ async def search(query: str, category: str = "all", limit: int = 10, only: list[
         raise ValueError("this search looks for sexual content involving minors; it is refused")
     subs.LANGUAGE.set(language or "en")
     fns = [f for f in EVERY if f.__name__ in only] if only else SOURCES.get(category, SOURCES["all"])
-    lists, notes = await _fan_out(fns, query, limit, category, platform)
-    runtime = await movies.runtime_min(query, category) if category in ("movies", "tv") else None
+    runtime = asyncio.ensure_future(movies.runtime_min(query, category) if category in ("movies", "tv") else asyncio.sleep(0))
+    enough = None if only or category not in QUICK else lambda rows: found_enough(
+        apply_filters([dict(r) for r in rows], platform, fmt, min_mb, max_mb), query, category, limit)
+    lists, notes = await _fan_out(fns, query, limit, category, platform, enough)
+    runtime = await runtime
     catalog, found, seen = _merge(lists, runtime)
 
     if category in ("movies", "tv", "torrents", "anime", "music") and not found:
@@ -272,7 +300,7 @@ async def search(query: str, category: str = "all", limit: int = 10, only: list[
             _, retry_found, seen = _merge(retry_lists, runtime, seen)
             notes.append(f"retried as {why} ({retry_query!r}): {len(retry_found)} results")
             if retry_found:
-                found = retry_found
+                found, query = retry_found, retry_query
                 break
     if not found and not only and category in MORE_SOURCES:
         more_lists, more_notes = await _fan_out(MORE_SOURCES[category], query, limit, category, platform)
@@ -300,12 +328,9 @@ def finish(catalog: list[dict], found: list[dict], query: str, category: str, pl
     found = [r for r in found
              if r.get("magnet") or r.get("download") or r.get("md5") or r.get("zlib") or (r.get("seeders") or 0) > 0
              or (isinstance(r.get("url"), str) and r["url"].startswith(("http://", "https://")))]
-    found = sorted(dedupe_similar(apply_filters(found, platform, fmt, min_mb, max_mb)), key=_availability_rank)
-    if category in ("books", "comics", "magazines", "audiobooks"):
-        found = phrase_first(found, query, category)
-    if category == "subtitles":
-        found = subs.rank(found, query)
-    return catalog, found
+    found = dedupe_similar(apply_filters(found, platform, fmt, min_mb, max_mb))
+    return (best_first(catalog, EPISODE_RE.sub("", query) or query, category),
+            subs.rank(found, query) if category == "subtitles" else best_first(found, query, category))
 
 
 def format_results(catalog: list[dict], found: list[dict], notes: list[str], limit: int) -> str:
@@ -331,19 +356,9 @@ def format_results(catalog: list[dict], found: list[dict], notes: list[str], lim
                 out += f"\n  ⚠ {w}"
         return out
 
-    def quality_sort(r):
-        # Flagged (fake/suspicious) results sink to the bottom regardless of quality; among the
-        # rest, best tier/resolution/seeders first.
-        res = (r.get("resolution") or "").rstrip("p")
-        return (bool(r.get("warnings")), -r.get("tier", 3), -int(res) if res.isdigit() else 0, -r.get("seeders", 0))
-
-    # A magnet-bearing row is a downloadable torrent; a catalog page without one is not.
-    # Rank magnet rows first, then quality/health — agents read the top of this list.
-    found = sorted(found, key=_availability_rank)
-    torrents = [r for r in found if "tier" in r]
-    other = [r for r in found if "tier" not in r]
-    where = sorted((r for r in torrents if not r["is_cam"]), key=quality_sort) + other
-    cinema = sorted((r for r in torrents if r["is_cam"]), key=quality_sort)
+    # found is in best_first's order: agents read the top of this list
+    where = [r for r in found if not r.get("is_cam")]
+    cinema = [r for r in found if r.get("is_cam")]
 
     # a warning every torrent row carries is said once, not on each row
     tor_warnings = [set(r.get("warnings") or []) for r in where if r.get("magnet")]
@@ -353,8 +368,8 @@ def format_results(catalog: list[dict], found: list[dict], notes: list[str], lim
         parts.append("WHAT IT IS:\n" + "\n".join(line(r) for r in catalog[:limit]))
     if where:
         # A large torrent set must not consume the whole budget before install/direct/page links.
-        primary = [r for r in where if _availability_rank(r)[0] == 0]
-        secondary = [r for r in where if _availability_rank(r)[0] != 0]
+        primary = [r for r in where if _availability_rank(r) == 0 or r.get("md5") or r.get("zlib")]
+        secondary = [r for r in where if r not in primary]
         if primary:
             head = "TORRENTS AND FILES" + (f" (every torrent: {'; '.join(sorted(common))})" if common else "")
             more = f"\n({len(primary) - limit} more; raise num_results to see them)" if len(primary) > limit else ""

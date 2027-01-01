@@ -180,15 +180,14 @@ async def _run(name: str, make, record: bool = True) -> dict:
             "ms": int((time.monotonic() - start) * 1000)}
 
 
-async def _media_merged(query: str, category: str, lists: list, platform: str = "") -> dict:
-    """The media tool's own merge: quality grades, fake/cinema warnings, fuzzy dedupe. A film or
-    show with nothing downloadable offers the tool's retry queries as buttons."""
-    runtime = await movies.runtime_min(query, category) if category in ("movies", "tv") else None
+MERGE_EVERY = 0.4  # seconds between two merged lists while sources are still answering
+
+
+def _media_merged(query: str, category: str, lists: list, platform: str, runtime: int | None) -> dict:
+    """The media tool's own merge: quality grades, fake/cinema warnings, fuzzy dedupe, best first."""
     catalog, found, _ = media._merge(lists, runtime)
     catalog, found = media.finish(catalog, found, query, category, platform)  # the same finishing as media_search
-    retries = await media._retry_queries(query, category) if category in ("movies", "tv") and not found else []
-    return {"type": "merged", "catalog": catalog, "results": found,
-            "retries": [{"why": why, "query": q} for why, q in retries]}
+    return {"type": "merged", "catalog": catalog, "results": found, "retries": []}
 
 
 async def _google_news(query: str, recency: str, limit: int) -> list[dict]:
@@ -296,7 +295,6 @@ def register(mcp, env: dict, fetch_page, media_download, book_download, server=N
                 catalog, found, _ = await media.search(query, kind, 5)
             except Exception as e:  # noqa: BLE001 - the web results still stand
                 return {"type": "downloads", "category": kind, "catalog": [], "results": [], "error": str(e)[:160]}
-            found = media.phrase_first(found, query, kind)
             return {"type": "downloads", "category": kind, "catalog": catalog[:3], "results": found[:8], "total": len(found)}
         if tab == "web" and wanted not in ("", "all"):
             jobs.append(downloads(wanted))
@@ -311,24 +309,41 @@ def register(mcp, env: dict, fetch_page, media_download, book_download, server=N
             subs.LANGUAGE.set(params.get("language") or "en")
             media_fns = [f for f in media.SOURCES[category] if not chosen or f.__name__ in chosen]
             # media._cached records health and caches each source's results for the tools too
-            jobs += [_run(f.__name__, lambda f=f: media._cached(f, query, limit, category, platform), record=False)
-                     for f in media_fns]
+            def ask(fns: list) -> list:
+                n = limit if p.get("limit") else 0  # the page names a number only when the person typed one
+                return [_run(f.__name__, lambda f=f: media._cached(f, query, n, category, platform), record=False) for f in fns]
+            jobs += ask(media_fns)
 
         async def events():
             yield _json({"type": "start", "query": query, **({"category": category} if tab == "media" else {})}) + "\n"
             if tab == "web" and wanted:
                 yield _json({"type": "hint", "tab": "media", "category": wanted, "query": query}) + "\n"
-            lists, urls = [], []
-            for done in asyncio.as_completed(jobs):
-                out = await done
-                for ev in out if isinstance(out, list) else [out]:
-                    if ev.get("type") == "source":  # each engine's top five: what the query is mostly about
-                        urls.extend(r.get("url", "") for r in (ev.get("results") or [])[:5])
-                    if media_fns and ev.get("status") == "ok":
-                        lists.append((ev["name"] in media.CATALOGS, ev["results"]))
-                    yield _json(ev) + "\n"
-            if media_fns:
-                yield _json(await _media_merged(query, category, lists, platform)) + "\n"
+            lists, urls, merged_at, news = [], [], 0.0, False
+            runtime = asyncio.ensure_future(movies.runtime_min(query, category) if media_fns and category in ("movies", "tv")
+                                            else asyncio.sleep(0))
+            pending, merged = {asyncio.ensure_future(j) for j in jobs}, None
+            more = media.MORE_SOURCES.get(category, []) if media_fns and len(media_fns) == len(media.SOURCES[category]) else []
+            while pending:
+                finished, pending = await asyncio.wait(pending, timeout=MERGE_EVERY if news else None, return_when=asyncio.FIRST_COMPLETED)
+                for out in (t.result() for t in finished):
+                    for ev in out if isinstance(out, list) else [out]:
+                        if ev.get("type") == "source":  # each engine's top five: what the query is mostly about
+                            urls.extend(r.get("url", "") for r in (ev.get("results") or [])[:5])
+                        if media_fns and ev.get("status") == "ok":
+                            lists.append((ev["name"] in media.CATALOGS, ev["results"]))
+                            news = True
+                        yield _json(ev) + "\n"
+                if news and time.monotonic() - merged_at >= MERGE_EVERY or media_fns and not pending:
+                    merged = _media_merged(query, category, lists, platform, await runtime if not pending else runtime.result() if runtime.done() else None)
+                    merged_at, news = time.monotonic(), False
+                    if pending:
+                        yield _json(merged) + "\n"
+                    elif more and not merged["results"]:  # nothing: the regional and hard-to-reach sites, as media_search does
+                        pending, more = {asyncio.ensure_future(j) for j in ask(more)}, []
+            if merged:
+                if category in ("movies", "tv") and not merged["results"]:  # offered as buttons
+                    merged["retries"] = [{"why": why, "query": q} for why, q in await media._retry_queries(query, category)]
+                yield _json(merged) + "\n"
             if tab == "web" and not wanted:  # no format word: what the result sites are (Goodreads = a book, ...)
                 kind = media.category_from_urls(urls, need=3) or ("torrents" if category == "files" else "")
                 if kind:

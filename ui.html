@@ -976,7 +976,7 @@ function renderTabs() {
   }
 }
 const opt = (v, label, cur) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(label)}</option>`;
-const perSource = (v = 10) => `<label class="lbl">Per source <input class="ctl num" id="limit" type="number" min="1" max="50" value="${v}"></label>`;
+const perSource = (v = 10) => `<label class="lbl">Per source <input class="ctl num" id="limit" type="number" min="1" max="50" value="${v}"${v ? "" : ` placeholder="auto" title="Automatic: 50 from torrent sites, 10 from the others"`}></label>`;
 const MEDIA_ORDER = ["books", "movies", "tv", "anime", "games", "software", "music", "audiobooks", "comics", "manga",
   "magazines", "podcasts", "subtitles", "torrents", "hentai", "adult"];
 const MEDIA_LABEL = { all: "Everything", books: "Ebooks", movies: "Films", software: "Apps & software" };
@@ -1002,7 +1002,7 @@ function renderOptions() {
     <label class="lbl">Page <input class="ctl num" id="page" type="number" min="1" value="1" style="width:56px"></label>`);
   if (t === "news") o.push(`<label><span class="vh">Window</span><select class="ctl" id="recency">${opt("day", "Past day")}${opt("week", "Past week", "week")}${opt("month", "Past month")}${opt("year", "Past year")}</select></label>
     ${perSource()}<label class="check"><input type="checkbox" id="trend"> Coverage trend</label>`);
-  if (["papers", "knowledge", "media"].includes(t)) o.push(perSource());
+  if (["papers", "knowledge", "media"].includes(t)) o.push(perSource(t === "media" ? "" : 10));
   if (t === "social") o.push(`<label class="lbl">Subreddit order <select class="ctl" id="sortFeed">${opt("hot", "Hot")}${opt("new", "New")}${opt("top", "Top")}${opt("best", "Best")}</select></label>
     <label class="lbl">Posts <input class="ctl num" id="limit" type="number" min="1" max="100" value="10"></label>`);
   if (t === "live") {
@@ -1094,7 +1094,7 @@ async function search(push = true) {
   if (push && location.search !== urlState(q)) history.pushState(null, "", urlState(q));
   document.title = `${q} · web-search`;
   Object.assign(state, { query: q, panels: {}, merged: null, started: performance.now(), finished: 0, error: "", text: null,
-                         coverage: null, hint: null, downloads: null, solo: null, cur: null, seen: new Set(), painted: false, faultsOpen: false });
+                         coverage: null, hint: null, downloads: null, solo: null, cur: null, seen: new Set(), painted: false, faultsOpen: false, held: false, showAll: false });
   if (isText()) return runText(q, signal);
   const sel = selected(), all = available(), val = id => $(id)?.value;
   const p = new URLSearchParams({ tab: state.tab, q });
@@ -1142,7 +1142,7 @@ function handle(ev) {
     state.panels[ev.name] = ev;
     state.pending.delete(ev.name);
   }
-  else if (ev.type === "merged") state.merged = ev;
+  else if (ev.type === "merged") state.merged = holdSeen(ev);
   else if (ev.type === "hint") state.hint = ev;
   else if (ev.type === "downloads") state.downloads = ev;
   else if (ev.type === "start" && state.tab === "media" && ev.category && ev.category !== (state.category || "all")) {
@@ -1152,6 +1152,15 @@ function handle(ev) {
   }
   else if (ev.type === "done") { state.pending.clear(); state.finished = performance.now(); }
   schedule();
+}
+// Media results show from the first answer on and are ranked again as more come in. Once the person uses the list
+// (pointer, scroll, j/k), the rows they have had on screen keep their places and newer ones are ranked below them.
+function hold() { if (state.tab === "media" && state.pending.size && state.merged) state.held = true; }
+function holdSeen(ev) {
+  if (!state.held || !state.merged) return ev;
+  const seen = rowEls().filter(e => e.getBoundingClientRect().top < innerHeight).map(e => keyOf(shown[+e.dataset.i]));
+  const byKey = new Map(ev.results.map(r => [keyOf(r), r])), top = seen.map(k => byKey.get(k)).filter(Boolean), kept = new Set(top);
+  return { ...ev, ranked: ev.results, results: [...top, ...ev.results.filter(r => !kept.has(r))] };
 }
 const schedule = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; render(); }); };
 // Consequential browser actions on a server (no native dialog) wait here for Allow / Deny.
@@ -1218,12 +1227,7 @@ function filtered(list) {
   const keyed = { seeders: r => -(r.seeders || 0), size: r => -sizeBytes(r.size), title: r => (r.title || "").toLowerCase(),
                   date: r => -(Date.parse(r.date || r.year) || 0) }[$("sort").value];
   if (keyed) out = [...out].sort((a, b) => (keyed(a) > keyed(b)) - (keyed(a) < keyed(b)));
-  else if (media) out = [...out].sort((a, b) => bestKey(a).localeCompare(bestKey(b)));
   return out;
-}
-function bestKey(r) {  // the media tool's order: flagged last, then quality tier, resolution, seeders
-  const res = parseInt(r.resolution) || 0;
-  return [r.warnings?.length ? 1 : 0, 9 - (r.tier ?? 0), String(9999 - res).padStart(4, "0"), String(1e7 - (r.seeders || 0)).padStart(8, "0")].join("|");
 }
 function mergedList() {
   if (state.solo) return state.panels[state.solo]?.results || [];
@@ -1477,17 +1481,10 @@ function bySource() {
 function mediaMerged() {
   const m = state.merged;
   if (!m) {
-    const answered = Object.values(state.panels), n = answered.reduce((s, p) => s + p.results.length, 0);
-    if (!state.pending.size) return notice("", "dot", "Sorting what came in…", n ? `${plural(n, "result")} to grade.` : "") + skeleton(3);
-    const total = answered.length + state.pending.size, left = [...state.pending].map(pretty);
-    const wait = state.category ? "The list is graded and sorted once every source has answered."
-      : `Everything asks ${plural(total, "source")} and can take a minute. Picking a category such as Films or Ebooks is faster.`;
-    return notice("", "dot", `<b>${fmtN(answered.length)}</b> of ${fmtN(total)} sources have answered`,
-      [n ? `${plural(n, "result")} in so far.` : "",
-       `Still waiting on ${left.slice(0, 4).join(", ")}${left.length > 4 ? ` and ${left.length - 4} more` : ""}.`, wait].filter(Boolean).join(" "),
-      (n ? `<button class="act main" type="button" data-v="sources">See them by source</button>` : "") +
-      `<div class="prog" role="progressbar" aria-label="Sources answered" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${answered.length}"><i style="--p:${answered.length / total}"></i></div>`) + skeleton(2);
+    if (!state.pending.size) return emptyOrLoading(0);
+    return skeleton(4);
   }
+  if (state.pending.size && !m.results.length && !m.catalog.length) return skeleton(4);
   const all = filtered(m.results), cams = all.filter(r => r.is_cam), main = all.filter(r => !r.is_cam);
   let html = "";
   if (m.catalog.length) {
@@ -1496,8 +1493,12 @@ function mediaMerged() {
       ? `<details class="more"><summary class="act">${plural(m.catalog.length - 3, "more match", "more matches")}</summary><div class="cat">${cards(m.catalog.slice(3))}</div></details>` : "");
   }
   html += `<h2 class="sec">Where to get it <span class="dim">${plural(main.length, "result")}${m.results.length > all.length ? ` of ${m.results.length - cams.length}` : ""}</span></h2>`;
+  const better = m.ranked && !$("sort").value && m.ranked.slice(0, 10).some((r, i) => r !== m.results[i]);
+  if (better && !state.pending.size) html += `<p class="solo dim">Better matches came in while you were reading.<button class="act" type="button" data-rerank>${icon("retry")}<span>Sort again</span></button></p>`;
+  const few = state.showAll ? main : main.slice(0, 60);
   if (main.some(r => r.magnet)) html += `<div class="relhead" aria-hidden="true"><span>Quality</span><span>Release</span><span>Size</span><span>Seeds / leech</span></div>`;
-  html += main.length ? main.map(row).join("")
+  html += main.length ? few.map(row).join("") + (few.length < main.length ? `<p class="solo"><button class="act main" type="button" data-showall>Show all ${fmtN(main.length)}</button></p>` : "")
+    : state.pending.size ? skeleton(3)
     : notice("", "search", m.results.length ? "Nothing matches the filters." : "Nothing downloadable found.",
              m.results.length || m.retries?.length ? "" : "Try just the title, another spelling, or another category above.", m.results.length ? clearBtn : "");
   if (cams.length && !$("hideCam").checked)
@@ -1592,6 +1593,7 @@ function restoreCursor() {
   rowEls().find(e => keyOf(shown[+e.dataset.i]) === state.cur)?.classList.add("cur");
 }
 function moveCursor(step) {
+  hold();
   const list = rowEls();
   if (!list.length) return;
   const at = list.indexOf(curRow());
@@ -2103,7 +2105,7 @@ function switchTab(tab) {
   $("q").focus();
 }
 document.addEventListener("click", e => {
-  const t = e.target.closest("[data-tab],[data-kind],[data-v],[data-solo],[data-act],[data-try],[data-retry],[data-retry-q],[data-clearfilters],[data-showcam],[data-collapse],[data-reread],[data-cancel],[data-hide],[data-copypath],[data-hint],[data-cat]");
+  const t = e.target.closest("[data-tab],[data-kind],[data-v],[data-solo],[data-act],[data-try],[data-retry],[data-retry-q],[data-clearfilters],[data-showcam],[data-showall],[data-rerank],[data-collapse],[data-reread],[data-cancel],[data-hide],[data-copypath],[data-hint],[data-cat]");
   if (!t) {
     const r = e.target.closest("#results [data-i]");
     if (r && !e.target.closest("a, button")) setCursor(r, false);
@@ -2137,6 +2139,8 @@ document.addEventListener("click", e => {
     $("fmt").value = ""; $("minMb").value = ""; $("maxMb").value = "";
     if ($("platform").value) { $("platform").value = ""; search(); } else render();
   }
+  else if (d.showall !== undefined) { state.showAll = true; render(); }
+  else if (d.rerank !== undefined) { state.merged = { ...state.merged, results: state.merged.ranked, ranked: null }; state.held = false; render(); window.scrollTo(0, 0); }
   else if (d.showcam !== undefined) { $("hideCam").checked = false; render(); }
   else if (d.collapse) { state.collapsed.has(d.collapse) ? state.collapsed.delete(d.collapse) : state.collapsed.add(d.collapse); render(); }
   else if (d.reread !== undefined) read(readUrl, $("readTitle").textContent);
@@ -2162,6 +2166,10 @@ $("options").addEventListener("change", e => {
   renderMediaControls();
   if (state.started && $("q").value.trim()) search();
 });
+let pointerAt = "";  // rows arriving under a still pointer also fire pointermove
+$("results").addEventListener("pointermove", e => { const at = `${e.clientX},${e.clientY}`; if (pointerAt && at !== pointerAt) hold(); pointerAt = at; });
+$("results").addEventListener("pointerdown", hold);
+addEventListener("scroll", hold, { passive: true });
 ["filter", "minSeed", "res", "hideCam", "hideFlagged", "sort", "fmt", "minMb", "maxMb"].forEach(id => $(id).addEventListener("input", schedule));
 $("platform").addEventListener("change", () => {  // the indexes filter by system themselves: ask them again
   if (state.started && $("q").value.trim()) search(); else schedule();
