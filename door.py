@@ -8,6 +8,7 @@ the person's own token. With nobody there, or no answer in time, it doesn't leav
 It runs in a thread of its own, so a busy server never leaves a page hanging. Not seen here: WebSocket messages, and data put into the
 address of a picture or script. BROWSER_DOOR names the profiles that have one ("owner,wife"); without it browser_actions.gate asks as before."""
 import asyncio
+import atexit
 import contextlib
 import json
 import os
@@ -21,16 +22,19 @@ from urllib.parse import parse_qsl, unquote_plus, urlparse
 KINDS = ("Document", "XHR", "Fetch", "Ping", "Other")
 READS = {"GET", "HEAD", "OPTIONS"}
 # Proves a browser, measures a visit: never waits. With something of the person's in it, a measuring one is dropped.
-PROVES = re.compile(r"recaptcha|hcaptcha|challenges\.cloudflare|/cdn-cgi/|arkoselabs|funcaptcha|captcha-delivery|datadome|friendlycaptcha|seondnsresolve", re.I)
-MEASURES = re.compile(r"(^|\.)(google-analytics\.com|analytics\.google\.com|doubleclick\.net|googlesyndication\.com|googleadservices\.com|googletagmanager\.com|facebook\.com|facebook\.net|"
+PROVES = re.compile(r"^([\w-]+\.)*(recaptcha\.net|hcaptcha\.com|challenges\.cloudflare\.com|arkoselabs\.com|funcaptcha\.com|captcha-delivery\.com|datadome\.co|friendlycaptcha\.(com|eu)|seondnsresolve\.com)/"
+                    r"|^(www\.)?(google|gstatic)\.com/recaptcha/|^[^/]+/cdn-cgi/", re.I)
+MEASURES = re.compile(r"(^|\.)(google-analytics\.com|analytics\.google\.com|doubleclick\.net|googlesyndication\.com|googleadservices\.com|googletagmanager\.com|facebook\.net|"
                       r"px\.ads\.linkedin\.com|alb\.reddit\.com|hotjar\.(com|io)|mixpanel\.com|segment\.(io|com)|fullstory\.com|clarity\.ms|sentry\.io|nr-data\.net|datadoghq(-browser-agent)?\.com|"
                       r"browser-intake-[\w-]*datadoghq\.com|amplitude\.com|snowplowanalytics\.com|spl\.greenhouse\.io|events\.framer\.com|usercentrics\.eu|cookielaw\.org|onetrust\.com)$"
-                      r"|^www\.google\.(com|co\.\w+)/(g|j|ccm|rmkt|pagead)/|^www\.linkedin\.com/li/track", re.I)
+                      r"|^www\.google\.(com|co\.\w+)/(g|j|ccm|rmkt|pagead)/|^www\.linkedin\.com/li/track|^www\.facebook\.com/tr/?$", re.I)
 SECRET_KEY = re.compile(r"passw|passcode|secret|otp\b|csrf|xsrf|verificationcode|authenticity|captcha|card.?number|cvv|cvc", re.I)
 ASK_WAIT = float(os.environ.get("BROWSER_DOOR_WAIT", "45"))  # seconds a page may wait for the answer
 NOBODY = 15  # seconds since the last look at the questions: nobody is there to answer
 BODY = 60_000  # characters of a request that are shown
 TREE_FOR = 20  # seconds a frame's tab is remembered
+HAND = 45  # seconds after the person's own click or key that what their page sends counts as sent by them (captcha and checks included)
+AFTER_US = 5  # ...when their click came this long after the agent's last step: a click to stop it is no yes to what the agent did
 
 # What the page shows around the request: enough to tell step 2 of 6 from the last one, and whom a message is for.
 PAGE = r"""(() => {
@@ -38,8 +42,14 @@ PAGE = r"""(() => {
   const all = (s) => docs.flatMap((d) => [...d.querySelectorAll(s)]).filter((e) => e.getClientRects().length), clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
   const words = (s, n, long) => [...new Set(all(s).map((e) => clean(e.innerText || e.value || e.getAttribute('aria-label')).slice(0, long)).filter(Boolean))].slice(0, n);
   const label = (e) => clean(e.labels?.[0]?.innerText || e.getAttribute('aria-label') || e.placeholder || e.name || e.id).slice(0, 200);
+  /* a chosen option: the question it answers, and its own words */
+  const question = (e) => { const g = e.closest('fieldset,[role=radiogroup],[role=group]');
+    return clean(g && (g.querySelector('legend')?.innerText || g.getAttribute('aria-label') || (g.getAttribute('aria-labelledby') || '').split(' ').map((i) => e.ownerDocument.getElementById(i)?.innerText || '').join(' ')) || e.name).slice(0, 200); };
   const values = all('input,textarea,select,[contenteditable=true]').filter((e) => !['hidden', 'password', 'submit', 'button', 'file', 'image'].includes(e.type) && (!['radio', 'checkbox'].includes(e.type) || e.checked))
-    .map((e) => [label(e), clean(e.tagName === 'SELECT' ? e.selectedOptions[0]?.text : ['radio', 'checkbox'].includes(e.type) ? 'yes' : e.value ?? e.innerText).slice(0, 4000)]).filter(([, v]) => v).slice(0, 120);
+    .map((e) => e.type === 'radio' ? [question(e), label(e) || e.value] : e.type === 'checkbox' ? [[question(e), label(e)].filter(Boolean).join(': ').slice(0, 300), 'ticked']
+      : [label(e), clean(e.tagName === 'SELECT' ? e.selectedOptions[0]?.text : e.value ?? e.innerText).slice(0, 4000)]).filter(([, v]) => v).slice(0, 120);
+  for (const e of docs.flatMap((d) => [...d.querySelectorAll('[role=radio][aria-checked=true],[role=combobox]:not(input)')]).filter((e) => e.getClientRects().length).slice(0, 60))
+    { const v = clean(e.innerText || e.getAttribute('aria-label')).slice(0, 200); if (v) values.push([e.getAttribute('role') === 'radio' ? question(e) : label(e) || question(e), v]); }
   const talk = docs.flatMap((d) => [...d.querySelectorAll('.msg-overlay-conversation-bubble--is-active, .msg-convo-wrapper, .msg-thread, .artdeco-modal')]).filter((e) => e.getClientRects().length);
   const people = [...new Set(talk.flatMap((e) => [...e.querySelectorAll('a[href*="/in/"]')].map((a) => a.href.split(/[?#]/)[0])))].slice(0, 6);
   return { url: location.href, title: document.title, text: clean(document.body?.innerText).slice(0, 900), headings: words('h1,h2,h3,legend,[aria-current],[role=progressbar],[class*=step][class*=active]', 14, 120), buttons: words('button,input[type=submit],[role=button]', 24, 50), values, people,
@@ -59,6 +69,7 @@ def of(profile: str, url: str = "", **watch) -> "Door | None":
         return None
     if profile not in DOORS and url:
         DOORS[profile] = Door(profile, url, **watch)
+        atexit.register(DOORS[profile].shut)
         threading.Thread(target=DOORS[profile].work, name=f"door {profile}", daemon=True).start()
     return DOORS.get(profile)
 
@@ -102,14 +113,14 @@ def carried(values: list, body: str) -> list[int]:
     """[how many of the answers on the page leave with this request, how many there are]. Ticks and one-letter answers don't count."""
     plain = " ".join(body.replace("\\n", " ").split()).lower()
     plain += " " + unquote_plus(body).lower()
-    counted = {" ".join(value.split()).lower() for _, value in values if len(value) > 2 and value != "yes"}
+    counted = {" ".join(value.split()).lower() for _, value in values if len(value) > 2 and value != "ticked"}
     return [sum(value[:200] in plain or json.dumps(value[:200])[1:-1] in plain for value in counted), len(counted)]
 
 
 class Door:
-    def __init__(self, profile: str, url: str, tabs, held, tell):
-        """tabs() -> the Chrome ids of the agents' tabs; held() -> whether the person has the browser; tell(tab, text): a note for the agent there."""
-        self.profile, self.url, self.tabs, self.held, self.tell = profile, url.rstrip("/"), tabs, held, tell
+    def __init__(self, profile: str, url: str, tabs, tell):
+        """tabs() -> the Chrome ids of the agents' tabs; tell(tab, text): a note for the agent there."""
+        self.profile, self.url, self.tabs, self.tell = profile, url.rstrip("/"), tabs, tell
         self.up = False
         self.ws = None
         self.calls: dict[int, asyncio.Future] = {}
@@ -124,6 +135,11 @@ class Door:
         self.looked = 0.0
         self.did: dict[str, str] = {}  # tab -> the agent's last step there
         self.before: dict[str, dict] = {}  # tab -> its page right before that step
+        self.stepped: dict[str, float] = {}  # tab -> when that was
+        self.touched: dict[str, float] = {}  # tab -> when the person clicked or typed there
+        self.trail: dict[str, list[str]] = {}  # tab -> the pages it came through since an address was typed: a form is often on another site than the posting
+        self.files: dict[str, dict[str, dict]] = {}  # tab -> where a file was attached -> {"name", "sha256"}
+        self.held: set[str] = set()  # requests Chrome holds for us now
         self.loop = None
         self.looking: set = set()
 
@@ -149,13 +165,38 @@ class Door:
 
     async def step(self, tab: str, did: str) -> None:
         """An agent is about to do this in its tab."""
-        self.did[tab] = did[:300]
+        self.did[tab], self.stepped[tab] = did[:300], time.time()
 
         async def look():
             with contextlib.suppress(Exception):
                 self.before[tab] = await self._read_tab(tab)
         if self.loop and tab:
             await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(look(), self.loop))
+
+    def touch(self, tab: str) -> None:
+        """The person clicked or typed in this tab themselves."""
+        self.touched[tab] = time.time()
+
+    def by_hand(self, tab: str) -> bool:
+        """Whether the person, not the agent, made this tab send something. That they stopped the agent, or only look on, doesn't make it theirs."""
+        last = self.touched.get(tab, 0)
+        return time.time() - last < HAND and last > self.stepped.get(tab, 0) + AFTER_US
+
+    def attached_file(self, tab: str, where: str, name: str, digest: str) -> None:
+        self.files.setdefault(tab, {})[where] = {"name": name, "sha256": digest}
+
+    def typed_address(self, tab: str) -> None:
+        """The agent opens an address of its own choice: what came before is no way to it."""
+        self.trail[tab] = []
+        self.files.pop(tab, None)
+
+    def shut(self) -> None:
+        """The server stops: Chrome would send what it still holds as soon as our line is gone, so that is thrown away first."""
+        async def drop():
+            await asyncio.gather(*(self.call("Fetch.failRequest", requestId=number, errorReason="Aborted") for number in list(self.held)), return_exceptions=True)
+        if self.up and self.loop and self.held:
+            with contextlib.suppress(Exception):
+                asyncio.run_coroutine_threadsafe(drop(), self.loop).result(3)
 
     def busy(self, tabs) -> bool:
         return any(self.waiting.get(tab) for tab in tabs)
@@ -180,7 +221,7 @@ class Door:
         async with httpx.AsyncClient(timeout=5) as client:
             address = (await client.get(f"{self.url}/json/version")).json()["webSocketDebuggerUrl"]
         async with websockets.connect(address, max_size=None, ping_interval=10, ping_timeout=20) as self.ws:
-            self.calls, self.targets, self.frames, self.waiting = {}, {}, {}, {}
+            self.calls, self.targets, self.frames, self.waiting, self.held = {}, {}, {}, {}, set()
             reading = asyncio.ensure_future(self._listen())
             try:
                 await self.call("Target.setDiscoverTargets", discover=True)
@@ -220,10 +261,15 @@ class Door:
             elif method in ("Target.targetCreated", "Target.targetInfoChanged"):
                 info = params["targetInfo"]
                 self.targets[info["targetId"]] = {"type": info["type"], "opener": info.get("openerId") or "", "parent": info.get("parentFrameId") or info.get("openerFrameId") or "", "url": info.get("url") or ""}
+                if info["type"] == "page" and info.get("url", "").startswith("http"):
+                    way = self.trail.setdefault(info["targetId"], list(self.trail.get(info.get("openerId") or "", [])))
+                    if info["url"] not in way[-1:]:
+                        way.append(info["url"][:1000])
+                        del way[:-15]
             elif method == "Target.targetDestroyed":
                 self.targets.pop(params["targetId"], None)
-                self.did.pop(params["targetId"], None)
-                self.before.pop(params["targetId"], None)
+                for of_tab in (self.did, self.before, self.stepped, self.touched, self.trail, self.files):
+                    of_tab.pop(params["targetId"], None)
 
     async def call(self, name: str, session: str = "", **params):
         self.number += 1
@@ -286,6 +332,7 @@ class Door:
 
     async def _paused(self, event: dict) -> None:
         number, request = event["requestId"], event["request"]
+        self.held.add(number)
         try:
             if "responseStatusCode" in event or "responseErrorReason" in event:  # the site's answer to one that was let out as the last step
                 self.news.append({"id": self.out.pop(number, ""), "status": event.get("responseStatusCode") or 0})
@@ -298,12 +345,16 @@ class Door:
             print(f"door {self.profile}: {request['method']} {request['url'][:120]}: {error!r}", flush=True)
             with contextlib.suppress(Exception):
                 await self.call("Fetch.failRequest", requestId=number, errorReason="Aborted")
+        finally:
+            self.held.discard(number)
 
     async def _waits(self, event: dict, tab: str) -> bool:
         request, place = event["request"], urlparse(event["request"]["url"])
         where = f"{place.hostname}{place.path}"
-        if event.get("redirectedRequestId") in self.passed or PROVES.search(where):
+        if PROVES.search(where):
             return False
+        if event.get("redirectedRequestId") in self.passed and (request["method"] in READS or same_site(place.hostname or "", urlparse(request["headers"].get("Origin") or "").hostname or place.hostname or "")):
+            return False  # where the site sends them on to
         if request["method"] in READS:  # a form can also put the answers into the address
             return event["resourceType"] == "Document" and len(parse_qsl(place.query)) > 2 and (await self._page(event, tab))["carries"][0] > 1
         return True
@@ -355,9 +406,9 @@ class Door:
                 if page["carries"][0]:
                     return await self.call("Fetch.failRequest", requestId=number, errorReason="BlockedByClient")
                 return await self.call("Fetch.continueRequest", requestId=number)
-            mine = self.held()
+            mine = self.by_hand(tab)
             headers = {name.lower(): value for name, value in request["headers"].items()}
-            facts = {"tab": tab, "page": {key: page[key] for key in ("url", "title", "headings", "buttons", "people")}, "values": page["values"], "carries": page["carries"], "did": self.did.get(tab, ""),
+            facts = {"tab": tab, "trail": self.trail.get(tab, [])[-15:], "files": list(self.files.get(tab, {}).values()), "page": {key: page[key] for key in ("url", "title", "headings", "buttons", "people")}, "values": page["values"], "carries": page["carries"], "did": self.did.get(tab, ""),
                      "method": request["method"], "url": without_query_secrets(request["url"]), "kind": event["resourceType"], "type": headers.get("content-type", "").split(";")[0],
                      "body": without_secrets(body_of(request), page["secrets"])[:BODY], "by_hand": mine}
             if mine:  # the person presses themselves: nothing to ask, but worth knowing

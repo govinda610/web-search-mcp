@@ -24,10 +24,10 @@ DENIED_METHODS = re.compile(
     r"Network\.(?:getCookies|getAllCookies|setCookies?|deleteCookies|clearBrowserCookies|loadNetworkResource|"
     r"setRequestInterception|enable|disable)$|Page\.(?:navigate|navigateToHistoryEntry|close|crash|"
     r"addScriptToEvaluateOnNewDocument|removeScriptToEvaluateOnNewDocument|setDocumentContent)$|"
-    r"Runtime\.(?:evaluate|callFunctionOn|compileScript|runScript)$|Security\.|SystemInfo\.|Input\.dispatchDragEvent$)",
+    r"DOM\.setFileInputFiles$|Runtime\.(?:evaluate|callFunctionOn|compileScript|runScript)$|Security\.|SystemInfo\.|Input\.dispatchDragEvent$)",
     re.IGNORECASE)
 _OWNER = {"Fetch.": "rewrite", "Runtime.": "eval", "Page.addScript": "inject", "Page.removeScript": "inject",
-          "Page.navigate": "open", "Network.enable": "network", "Network.disable": "network"}
+          "Page.navigate": "open", "DOM.setFileInputFiles": "upload", "Network.enable": "network", "Network.disable": "network"}
 MAX_RESULT = 4000
 MAX_RULES = 10
 MAX_BODY = 5_000_000

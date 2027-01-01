@@ -6,6 +6,7 @@ Design: full_control/research/R-028-browser-actions-dec2026.md section 5."""
 import asyncio
 import contextlib
 import contextvars
+import hashlib
 import json
 import os
 import re
@@ -169,7 +170,7 @@ def _door():
         st = _agents_tabs(profile).get(tab) or max((st for st in STATES.values() if st.profile == profile), key=lambda st: st.used, default=None)
         if st:
             st.notes.append(text)
-    return door.of(profile, chrome.endpoint() or "", tabs=lambda: _agents_tabs(profile), held=lambda: _holds().get(profile, 0) > time.time(), tell=tell)
+    return door.of(profile, chrome.endpoint() or "", tabs=lambda: _agents_tabs(profile), tell=tell)
 
 
 async def _door_shut() -> bool:
@@ -1553,6 +1554,8 @@ def _target(url: str) -> str:
 
 async def _load(page, url: str, where: str = "") -> None:
     """Load url in page: paced per host, and the error says where it happened."""
+    if shut := _door():
+        shut.typed_address(S.tids.get(page, ""))
     await chrome.pace(urlparse(url).hostname or "")
     try:
         await chrome.goto(page, url, 30)
@@ -2156,6 +2159,8 @@ async def upload(ref, path: str) -> str:
                               True, ref=e["ref"])
         if declined:
             return declined
+        if shut := _door():
+            shut.attached_file(S.tids.get(S.page, ""), d.get("name") or what(e), file.name, hashlib.sha256(file.read_bytes()).hexdigest())
         await sess.send("DOM.setFileInputFiles", {"files": [str(file)], "backendNodeId": bid})
         _record(info, {"action": "upload", "target": procedures.target_of(S.elements, e), "args": {"path": path}})
         return await finish(f"[ok] {note}upload {file.name} to {what(e)}")

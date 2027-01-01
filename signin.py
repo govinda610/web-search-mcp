@@ -13,6 +13,7 @@ import httpx
 import websockets
 
 import chrome
+import door
 import fetch
 import profiles
 
@@ -159,6 +160,8 @@ async def act(body: dict) -> dict:
         return {"ok": True}
     _, page = await _target()
     ws = page["webSocketDebuggerUrl"]
+    if kind in ("click", "text", "key", "back") and (shut := door.DOORS.get(profiles.current())):
+        shut.touch(page["id"])
     if kind == "click":
         x, y = float(body["x"]), float(body["y"])
         mouse = {"x": x, "y": y, "button": "left", "clickCount": 1}

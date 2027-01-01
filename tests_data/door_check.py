@@ -64,14 +64,14 @@ async def main():
         page, theirs = await chrome.new_page(), await chrome.new_page()
         cdp = await page.context.new_cdp_session(page)
         tab = (await cdp.send("Target.getTargetInfo"))["targetInfo"]["targetId"]
-        ours, notes, hand, said, seen = {tab}, [], [False], [lambda q: (False, "needs a yes")], []
+        ours, notes, said, seen = {tab}, [], [lambda q: (False, "needs a yes")], []
         os.environ["BROWSER_DOOR"] = "me"
         early = await chrome.new_page()  # open before the door is
         ours.add((await (await page.context.new_cdp_session(early)).send("Target.getTargetInfo"))["targetInfo"]["targetId"])
         await early.goto(f"http://localhost:{HERE}/")
         await early.evaluate("window.w = new Worker('/w.js'); 1")
-        shut = door.of("me", f"http://127.0.0.1:{port}", tabs=lambda: ours, held=lambda: hand[0], tell=lambda t, text: notes.append(text))
-        ok("no door for a profile that has none", door.of("somebody", "http://127.0.0.1:1", tabs=set, held=bool, tell=print) is None)
+        shut = door.of("me", f"http://127.0.0.1:{port}", tabs=lambda: ours, tell=lambda t, text: notes.append(text))
+        ok("no door for a profile that has none", door.of("somebody", "http://127.0.0.1:1", tabs=set, tell=print) is None)
         for _ in range(100):
             if shut.up:
                 break
@@ -123,17 +123,29 @@ async def main():
             ok(f"after a held change of page, a {name} from the same page is held too", not GOT and len(seen) == 1 and want in seen[0]["url"], (GOT, [q["url"] for q in seen]))
         await step("fetch('/mine',{method:'POST',body:'x'})&&1", theirs)
         ok("a tab that isn't an agent's: nobody is asked", GOT == ["POST /mine"] and not seen, (GOT, seen))
-        await step("fetch('http://localhost:%d/hcaptcha/x',{method:'POST',mode:'no-cors',body:'x'})&&1" % OTHER)
-        ok("a captcha goes through unasked", GOT == ["POST /hcaptcha/x"] and not seen, GOT)
+        await step("fetch('http://localhost:%d/cdn-cgi/x',{method:'POST',mode:'no-cors',body:'x'})&&1" % OTHER)
+        ok("a captcha goes through unasked", GOT == ["POST /cdn-cgi/x"] and not seen, GOT)
+        await step("fetch('/applications/recaptcha/submit',{method:'POST',body:'x'}).catch(()=>0)&&1")
+        ok("an address that only has such a word in it doesn't", not GOT and len(seen) == 1, GOT)
+        await page.evaluate("document.body.insertAdjacentHTML('beforeend', '<fieldset><legend>Do you need a visa?</legend><label><input type=radio name=v value=1>Yes</label><label><input type=radio name=v value=0 checked>No</label></fieldset><label><input type=checkbox checked>I agree</label>')")
+        await step("fetch('/v',{method:'POST',body:'x'}).catch(()=>0)&&1")
+        ok("a chosen option is told with its question", ["Do you need a visa?", "No"] in seen[0]["values"] and ["I agree", "ticked"] in seen[0]["values"], seen[0]["values"])
         await step("location.href='/search?q=ai&where=Pune'")
         ok("an ordinary address is no question", not seen and GOT, seen)
         await page.goto(home)
         await step("location.href='/apply?name=Asha+Rao&mail=asha%40example.com&x=1'")
         ok("answers put into an address are", len(seen) == 1 and not GOT, (GOT, seen))
-        hand[0] = True
-        await step("fetch('/byhand',{method:'POST',body:'secret thing'})&&1")
+        ok("the way to this page is told", seen and seen[0]["trail"][-1].startswith(home), seen and seen[0].get("trail"))
+        shut.touch(tab)
+        await step("fetch('/stopped',{method:'POST',body:'x'}).catch(()=>0)&&1")
+        ok("a click right after the agent's step doesn't make it the person's", not GOT and not seen[0]["by_hand"], (GOT, seen))
+        shut.stepped[tab] = time.time() - 60
+        shut.touch(tab)
+        GOT.clear(), seen.clear()
+        await page.evaluate("fetch('/byhand',{method:'POST',body:'secret thing'})&&1")
+        await asyncio.sleep(0.7)
         ok("the person's own press goes at once; their words aren't passed on", GOT == ["POST /byhand"] and seen[0]["by_hand"] and not seen[0]["body"] and not seen[0]["values"], (GOT, seen))
-        hand[0] = False
+        shut.touched.clear()
         said[0] = lambda q: (True, "", "final")
         news.clear()
         await page.goto(home)
@@ -156,6 +168,15 @@ async def main():
         await asyncio.sleep(0.2)
         ok("with nobody to answer, nothing leaves", not GOT and "Nobody" in notes[0] and time.time() - t < 6, (GOT, notes))
         ok("nothing is left waiting", not any(shut.waiting.values()), shut.waiting)
+        door.NOBODY = 15
+        await page.goto(home)
+        GOT.clear()
+        await page.evaluate("fetch('/held',{method:'POST',body:'x'}).catch(()=>0)&&1")
+        await asyncio.sleep(0.4)
+        await asyncio.to_thread(shut.shut)
+        await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(shut.ws.close(), shut.loop))
+        await asyncio.sleep(0.6)
+        ok("the server stops: what was held is thrown away, not sent", not GOT, GOT)
         await chrome.close()
         await asyncio.sleep(1)
         ok("Chrome gone: it is down", not shut.up)
