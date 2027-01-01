@@ -14,6 +14,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import threading
 import time
 from base64 import b64decode
@@ -45,14 +46,16 @@ PAGE = r"""(() => {
   /* a chosen option: the question it answers, and its own words */
   const question = (e) => { const g = e.closest('fieldset,[role=radiogroup],[role=group]');
     return clean(g && (g.querySelector('legend')?.innerText || g.getAttribute('aria-label') || (g.getAttribute('aria-labelledby') || '').split(' ').map((i) => e.ownerDocument.getElementById(i)?.innerText || '').join(' ')) || e.name).slice(0, 200); };
-  const values = all('input,textarea,select,[contenteditable=true]').filter((e) => !['hidden', 'password', 'submit', 'button', 'file', 'image'].includes(e.type) && (!['radio', 'checkbox'].includes(e.type) || e.checked))
-    .map((e) => e.type === 'radio' ? [question(e), label(e) || e.value] : e.type === 'checkbox' ? [[question(e), label(e)].filter(Boolean).join(': ').slice(0, 300), 'ticked']
-      : [label(e), clean(e.tagName === 'SELECT' ? e.selectedOptions[0]?.text : e.value ?? e.innerText).slice(0, 4000)]).filter(([, v]) => v).slice(0, 120);
+  const boxes = all('input,textarea,select,[contenteditable=true]').filter((e) => !['hidden', 'password', 'submit', 'button', 'file', 'image'].includes(e.type)), on = (e) => !['radio', 'checkbox'].includes(e.type) || e.checked;
+  const said = boxes.map((e) => e.type === 'radio' ? [question(e), label(e) || e.value] : e.type === 'checkbox' ? [[question(e), label(e)].filter(Boolean).join(': ').slice(0, 300), 'ticked']
+      : [label(e), clean(e.tagName === 'SELECT' ? e.selectedOptions[0]?.text : e.value ?? e.innerText).slice(0, 4000)]);
+  const values = said.filter(([, v], i) => v && on(boxes[i])).slice(0, 120);
   for (const e of docs.flatMap((d) => [...d.querySelectorAll('[role=radio][aria-checked=true],[role=combobox]:not(input)')]).filter((e) => e.getClientRects().length).slice(0, 60))
     { const v = clean(e.innerText || e.getAttribute('aria-label')).slice(0, 200); if (v) values.push([e.getAttribute('role') === 'radio' ? question(e) : label(e) || question(e), v]); }
+  const empty = [...new Set(said.filter(([q, v], i) => !(v && on(boxes[i])) && !values.some(([asked]) => asked === q)).map(([q]) => q))].slice(0, 120); // what was there on an earlier look may have been taken out since
   const talk = docs.flatMap((d) => [...d.querySelectorAll('.msg-overlay-conversation-bubble--is-active, .msg-convo-wrapper, .msg-thread, .artdeco-modal')]).filter((e) => e.getClientRects().length);
   const people = [...new Set(talk.flatMap((e) => [...e.querySelectorAll('a[href*="/in/"]')].map((a) => a.href.split(/[?#]/)[0])))].slice(0, 6);
-  return { url: location.href, title: document.title, text: clean(document.body?.innerText).slice(0, 900), headings: words('h1,h2,h3,legend,[aria-current],[role=progressbar],[class*=step][class*=active]', 14, 120), buttons: words('button,input[type=submit],[role=button]', 24, 50), values, people,
+  return { url: location.href, title: document.title, text: clean(document.body?.innerText).slice(0, 900), headings: words('h1,h2,h3,legend,[aria-current],[role=progressbar],[class*=step][class*=active]', 14, 120), buttons: words('button,input[type=submit],[role=button]', 24, 50), values, empty, people,
     secrets: docs.flatMap((d) => [...d.querySelectorAll('input[type=password]')]).map((e) => e.value).filter((v) => v.length > 2) };
 })()"""
 
@@ -70,6 +73,8 @@ def of(profile: str, url: str = "", **watch) -> "Door | None":
     if profile not in DOORS and url:
         DOORS[profile] = Door(profile, url, **watch)
         atexit.register(DOORS[profile].shut)
+        if threading.current_thread() is threading.main_thread():
+            shut_on_signal()
         threading.Thread(target=DOORS[profile].work, name=f"door {profile}", daemon=True).start()
     return DOORS.get(profile)
 
@@ -140,6 +145,7 @@ class Door:
         self.trail: dict[str, list[str]] = {}  # tab -> the pages it came through since an address was typed: a form is often on another site than the posting
         self.files: dict[str, dict[str, dict]] = {}  # tab -> where a file was attached -> {"name", "sha256"}
         self.held: set[str] = set()  # requests Chrome holds for us now
+        self.closing = False
         self.loop = None
         self.looking: set = set()
 
@@ -183,7 +189,9 @@ class Door:
         return time.time() - last < HAND and last > self.stepped.get(tab, 0) + AFTER_US
 
     def attached_file(self, tab: str, where: str, name: str, digest: str) -> None:
-        self.files.setdefault(tab, {})[where] = {"name": name, "sha256": digest}
+        files = self.files.setdefault(tab, {})
+        files.pop(where, None)
+        files[where] = {"name": name, "sha256": digest}  # the latest last
 
     def typed_address(self, tab: str) -> None:
         """The agent opens an address of its own choice: what came before is no way to it."""
@@ -192,6 +200,8 @@ class Door:
 
     def shut(self) -> None:
         """The server stops: Chrome would send what it still holds as soon as our line is gone, so that is thrown away first."""
+        self.closing = True  # and what comes now is not asked about any more
+
         async def drop():
             await asyncio.gather(*(self.call("Fetch.failRequest", requestId=number, errorReason="Aborted") for number in list(self.held)), return_exceptions=True)
         if self.up and self.loop and self.held:
@@ -367,7 +377,7 @@ class Door:
             if event["resourceType"] != "Document":  # while Chrome holds a change of page, that page doesn't answer: then as it was before the step
                 with contextlib.suppress(Exception):
                     page = await self._read_tab(tab)
-            page = page or self.before.get(tab) or {"url": self.targets.get(tab, {}).get("url", ""), "title": "", "headings": [], "buttons": [], "values": [], "people": [], "secrets": [], "text": ""}
+            page = page or self.before.get(tab) or {"url": self.targets.get(tab, {}).get("url", ""), "title": "", "headings": [], "buttons": [], "values": [], "empty": [], "people": [], "secrets": [], "text": ""}
             event["seen"] = {**page, "carries": carried(page["values"], body_of(request) or urlparse(request["url"]).query)}
         return event["seen"]
 
@@ -394,11 +404,13 @@ class Door:
     @staticmethod
     def _add(page: dict, inner: dict) -> None:
         if inner["values"] or inner["secrets"]:
-            for key in ("headings", "buttons", "values", "people", "secrets"):
+            for key in ("headings", "buttons", "values", "empty", "people", "secrets"):
                 page[key] += [one for one in inner[key] if one not in page[key]]
 
     async def _ask(self, event: dict, tab: str) -> None:
         number, request, place = event["requestId"], event["request"], urlparse(event["request"]["url"])
+        if self.closing:
+            return await self.call("Fetch.failRequest", requestId=number, errorReason="Aborted")
         self.waiting[tab] = self.waiting.get(tab, 0) + 1
         try:
             page = await self._page(event, tab)
@@ -408,7 +420,7 @@ class Door:
                 return await self.call("Fetch.continueRequest", requestId=number)
             mine = self.by_hand(tab)
             headers = {name.lower(): value for name, value in request["headers"].items()}
-            facts = {"tab": tab, "trail": self.trail.get(tab, [])[-15:], "files": list(self.files.get(tab, {}).values()), "page": {key: page[key] for key in ("url", "title", "headings", "buttons", "people")}, "values": page["values"], "carries": page["carries"], "did": self.did.get(tab, ""),
+            facts = {"tab": tab, "trail": self.trail.get(tab, [])[-15:], "files": list(self.files.get(tab, {}).values()), "page": {key: page[key] for key in ("url", "title", "headings", "buttons", "people")}, "values": page["values"], "empty": page["empty"], "carries": page["carries"], "did": self.did.get(tab, ""),
                      "method": request["method"], "url": without_query_secrets(request["url"]), "kind": event["resourceType"], "type": headers.get("content-type", "").split(";")[0],
                      "body": without_secrets(body_of(request), page["secrets"])[:BODY], "by_hand": mine}
             if mine:  # the person presses themselves: nothing to ask, but worth knowing
@@ -453,3 +465,20 @@ class Door:
 
 def without_query_secrets(url: str) -> str:
     return re.sub(r"(?i)([?&][^=&]*(?:token|key|secret|sig|auth|code)[^=&]*=)[^&#]+", r"\1[hidden]", url)[:2000]
+
+
+def shut_on_signal() -> None:
+    """A service is stopped with SIGTERM, and uvicorn then ends the process without Python's goodbye (atexit): the doors are shut in the signal itself, then it goes on as before."""
+    before = signal.getsignal(signal.SIGTERM)
+    if getattr(before, "shuts_doors", False):
+        return
+
+    def stop(number, frame):
+        for one in DOORS.values():
+            one.shut()
+        if callable(before):
+            return before(number, frame)
+        signal.signal(number, signal.SIG_DFL)
+        os.kill(os.getpid(), number)
+    stop.shuts_doors = True
+    signal.signal(signal.SIGTERM, stop)
