@@ -564,6 +564,12 @@ dialog whose text sounds consequential (each dialog: an accept armed for one nev
 number, an upload, and a script (shown in full, unless Chrome itself proves that it only reads) always ask you first: a native macOS Allow/Deny
 dialog (Deny by default, 90 s timeout), or on a server an Allow/Deny card on the search page (180 s, also
 announced over Telegram when `TELEGRAM_NOTIFY_CHAT_ID` is set). `BROWSER_CONFIRM=always|consequential|never` (default consequential; `never` covers only the owner's agents, other profiles are always asked). `BROWSER_OFF_LIMITS` is a pattern of steps no agent may ever take
+
+**The door** (`door.py`, `BROWSER_DOOR=owner,wife`, off by default): instead of asking by the name of a button, Chrome holds every request that writes something (POST, PUT, PATCH, DELETE, a form that puts
+its answers into an address) from the tabs agents work in, also from frames, workers and new windows, and whatever a script sends. `GET /ui/api/door?wait=20` with the person's own token gives the questions (the request,
+the page around it, which of the answers on it leave, the agent's last step) and what became of those let out; `POST /ui/api/door {"id", "allow", "why", "final", "watch"}` answers one. An agent's token can do neither. Nobody
+there, or no answer in 45 seconds: it doesn't leave, and the agent is told. The person's own clicks go at once. Captchas and plain visit counters pass; a counter that carries the person's details is dropped. Not seen: WebSocket
+messages, and data in the address of a picture. Check: `python tests_data/door_check.py`.
 (on "ADDRESS ACTION"); `linkedin-send` in it stands for LinkedIn's Send button, its message box and scripts that could press them. The person can stop every agent in their browser at once and let them go on later (`/ui/api/signin`, `{"type": "hold", "on": true}`; `/ui/api/driving` says who has it); it
 lets go by itself 30 minutes after their last touch. A page's
 own text is never typed into a password field, and a click whose target is covered by a banner is refused

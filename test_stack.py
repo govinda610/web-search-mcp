@@ -2520,7 +2520,7 @@ async def profiles_tests():
 
         async def inner(scope, receive, send):
             from starlette.requests import Request
-            for action in ("approvals", "signin", "accounts", "history", "files", "driving"):
+            for action in ("approvals", "signin", "accounts", "history", "files", "driving", "door"):
                 seen[action] = ui._allowed(Request({**scope, "path_params": {"action": action}}), api=True)
             seen["run an agent"], seen["the page"] = ui._allowed(Request({**scope, "path_params": {"op": "run"}}), api=True), ui._allowed(Request(scope), api=False)
 

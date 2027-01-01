@@ -364,6 +364,19 @@ def register(mcp, env: dict, fetch_page, media_download, book_download, server=N
                 body = await request.json()
                 return JSONResponse({"ok": hostenv.answer(str(body.get("id", "")), bool(body.get("allow")))})
             return JSONResponse(hostenv.pending())
+        if action == "door":  # what the agents' tabs want to send, for whoever answers in the person's name (door.py); ?wait=SECONDS holds the line
+            import door
+            import profiles
+
+            if (shut := door.DOORS.get(profiles.current())) is None:
+                return JSONResponse({"up": False, "questions": [], "news": []})
+            if request.method == "POST":
+                body = await request.json()
+                return JSONResponse({"ok": shut.answer(str(body.get("id", "")), body.get("allow") is True, str(body.get("why") or ""), bool(body.get("final")), bool(body.get("watch")))})
+            until = time.time() + min(float(request.query_params.get("wait") or 0), 25)
+            while not (found := shut.asked())["questions"] and not found["news"] and time.time() < until:
+                await asyncio.sleep(0.05)
+            return JSONResponse({"up": shut.up, **found})
         if action == "driving":  # who has this profile's browser now: the agent or the person
             import signin
             return JSONResponse(signin.driving())

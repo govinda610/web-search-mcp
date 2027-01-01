@@ -154,6 +154,47 @@ def _require_free() -> None:
                            "say in one line where you stopped, and wait until they give it back.")
 
 
+def _agents_tabs(profile: str) -> dict:
+    """Chrome id of every tab an agent has open in this profile -> the client's state."""
+    return {tid: st for st in list(STATES.values()) if st.profile == profile for tid in list(st.tids.values())}
+
+
+def _door():
+    """This profile's door (door.py), started on first use; None when it has none."""
+    import door
+
+    profile = profiles.current()
+
+    def tell(tab: str, text: str) -> None:
+        st = _agents_tabs(profile).get(tab) or max((st for st in STATES.values() if st.profile == profile), key=lambda st: st.used, default=None)
+        if st:
+            st.notes.append(text)
+    return door.of(profile, chrome.endpoint() or "", tabs=lambda: _agents_tabs(profile), held=lambda: _holds().get(profile, 0) > time.time(), tell=tell)
+
+
+async def _door_shut() -> bool:
+    """Whether the door holds what leaves now. A profile that should have one never works without it."""
+    door = _door()
+    if door is None:
+        return False
+    for _ in range(100):
+        if door.up:
+            return True
+        await asyncio.sleep(0.1)
+    raise BrowserError("NOT DONE: the check on what leaves this browser isn't up yet. Nothing ran; try again in a minute.")
+
+
+async def _door_answers() -> None:
+    """Wait until what this client's tabs are sending has been let out or held back, so the answer of a step says which."""
+    door = _door()
+    if door and door.busy(list(S.tids.values())):
+        for _ in range(600):
+            await asyncio.sleep(0.1)
+            if not door.busy(list(S.tids.values())):
+                await asyncio.sleep(0.5)  # the page takes it in
+                return
+
+
 def _state() -> _State:
     """The calling client's state (the client is set by the tool layer from the request)."""
     key = CLIENT.get()
@@ -235,6 +276,11 @@ async def gate(tool: str, action: str, consequential: bool, force: bool = False,
     if OFF_LIMITS and re.search(OFF_LIMITS, f"{S.page.url if S.page else ''} {action}", re.IGNORECASE):
         audit(tool, "off_limits", action=action, **log)
         raise BrowserError(f"NOT DONE: {action} is off limits for agents on this site (BROWSER_OFF_LIMITS). Ask through the way your instructions name for it.")
+    if tool != "browser_rewrite" and await _door_shut():  # what it sends is looked at on the way out, so a name decides nothing here
+        await _door().step(S.tids.get(S.page, ""), action)
+        if consequential:
+            audit(tool, "door", gated=False, action=action, **log)
+        return ""
     mode = os.environ.get("BROWSER_CONFIRM", "consequential").lower()
     if mode == "never" and not profiles.is_owner():
         mode = "consequential"
@@ -1278,6 +1324,8 @@ async def _run_locked(tool: str, body, info: dict):
                 await sess.send("Runtime.releaseObjectGroup", {"objectGroup": OBJECTS})
     if live and SH.saver:
         await SH.saver.expect()  # any step may start a download, a wait for one included
+    if live and tool in _CHANGES_PAGE and await _door_shut():
+        await _door().step(S.tids.get(S.page, ""), tool.removeprefix("browser_"))
     S.text_before = await _visible_lines() if tool in _CHANGES_PAGE and live else None
     info["page"] = procedures.page_of(S.page.url) if S.page and not S.page.is_closed() else ""  # where the step runs
     try:
@@ -1321,6 +1369,7 @@ def _record(info: dict, step: dict) -> None:
 
 async def _settle() -> None:
     await asyncio.sleep(0.4)
+    await _door_answers()
     try:
         await S.page.wait_for_load_state("networkidle", timeout=1500)
     except Exception:  # noqa: BLE001, S110 - long-polling pages never go idle
@@ -2162,7 +2211,7 @@ async def console(level: str = "") -> str:
     return await run("browser_console", body)
 
 
-async def eval_js(code: str, ref=None) -> str:
+async def eval_js(code: str, ref=None, max_chars: int = 4000) -> str:
     """Run JavaScript in the page (BROWSER_EVAL: ask = the user approves each script (default), allow, off)."""
     import browser_devtools as bd
 
@@ -2178,17 +2227,22 @@ async def eval_js(code: str, ref=None) -> str:
             e, sess, oid, _ = await target(ref)
             label = what(e)
         info["code"] = code[:2000]
+        if mode != "allow" and await _door_shut():
+            await gate("browser_eval", f"run a script on {label}: {code}", True, force=True)
+            out = await bd.evaluate(sess, code, oid, max_chars)
+            await _door_answers()
+            return f"[ok] ran the script on {label}\n" + fence(out)
         if mode != "allow":
             if len(code) > EVAL_SHOWN:  # the user approves what they can read: all of it
                 raise BrowserError(f"the script is {len(code)} characters; at most {EVAL_SHOWN} can be shown to the "
                                    "user for approval. Split it into smaller scripts.")
-            proven = await bd.read_only(sess, code, oid)
+            proven = await bd.read_only(sess, code, oid, max_chars)
             if proven is not None:
                 return f"[ok] ran the script on {label}\n" + fence(proven)
             declined = await gate("browser_eval", f"run this script on {label}:\n\n{code}", True, force=True)
             if declined:
                 return declined
-        out = await bd.evaluate(sess, code, oid)
+        out = await bd.evaluate(sess, code, oid, max_chars)
         return f"[ok] ran the script on {label}\n" + fence(out)
     return await run("browser_eval", body)
 
@@ -2201,6 +2255,8 @@ async def _approve_code(tool: str, what: str, shown: str, info: dict) -> str:
         raise BrowserError(f"{tool} is off on this machine (BROWSER_EVAL=off). Use read, state, network or the other actions.")
     info["call"] = shown[:2000]
     if mode != "allow":
+        if tool == "cdp" and await _door_shut():
+            return await gate(f"browser_{tool}", f"{what}: {shown}", True, force=True)
         if len(shown) > EVAL_SHOWN:
             raise BrowserError(f"this is {len(shown)} characters; at most {EVAL_SHOWN} can be shown to the user for approval. "
                                "Split it up.")
