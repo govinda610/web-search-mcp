@@ -2249,6 +2249,24 @@ async def site_api_tests():
             ok(name, False, f"{type(e).__name__}: {e}"[:600])
 
 
+async def download_sources_tests():
+    """Offline: the torrent and subtitle sites, share links, torrents' files and plain files, on made-up pages."""
+    sys.path.insert(0, str(Path(__file__).parent / "tests_data"))
+    try:
+        import download_sources_check
+    finally:
+        sys.path.pop(0)
+    for check in download_sources_check.CHECKS:
+        name = f"sources: {(check.__doc__ or check.__name__).splitlines()[0]}"
+        try:
+            result = check()
+            if asyncio.iscoroutine(result):
+                await result
+            ok(name, True)
+        except Exception as e:  # noqa: BLE001
+            ok(name, False, f"{type(e).__name__}: {e}"[:600])
+
+
 async def attach_tests():
     """Offline: a throwaway Chrome without a window (attaching leaves the person's tabs alone, our tabs and downloads
     work), and the stealth browser's files."""
@@ -4380,7 +4398,7 @@ async def browser_full_tests():
 
 async def main():
     _reset()
-    groups = (unit_tests, attach_tests, site_api_tests, reverse_image_tests, telegram_files_tests, agent_tests, search_tests, paper_tests, fetch_tests, reddit_tests, social_tests, download_tests, discover_tests,
+    groups = (unit_tests, attach_tests, site_api_tests, download_sources_tests, reverse_image_tests, telegram_files_tests, agent_tests, search_tests, paper_tests, fetch_tests, reddit_tests, social_tests, download_tests, discover_tests,
               llm_tests, research_tests, degradation_tests, media_tests, media_quality_tests, data_tests, usage_test,
               browser_tests, browser_full_tests, jobs_boards_tests, jobs_company_tests, jobs_sources_tests, social_lists_tests, agent_ease_tests, ws_cli_tests, profiles_tests, browser_protocol_tests, egress_tests, solver_click_tests, mirror_sweep_tests, transport_stdio, transport_http, accounts_tests, personal_tests, chat_tests, toolsearch_tests, jobs_tests, shopping_tests,
               ocr_tests, alerts_tests, genuine_tests, searchquality_tests)

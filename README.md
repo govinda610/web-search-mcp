@@ -59,8 +59,8 @@ but are not listed, so a small model sees one tool per job. Parameters shown are
 | `transcript(url, episode, lang, max_chars, start, comments)` | A video's or podcast episode's transcript with [m:ss] marks, paged with `start`. Videos (YouTube and others): captions or auto captions, or the audio transcribed locally with whisper.cpp when there are none (`brew install whisper-cpp` and a ggml model, see `WHISPER_MODEL`); `comments=N` adds the top N comments. Podcasts (an RSS feed URL from `knowledge_search(sites=["podcasts"])` or an Apple Podcasts link; `episode`: words from its title, empty = newest): the feed's own `<podcast:transcript>` when it has one, otherwise whisper.cpp (about 5 s per minute of audio, 90 minutes at most) |
 | `social_fetch(target, num_results, sort, window)` | Posts, profiles, channels and feeds. Reddit (post, `r/name`, `u/name`, `search: words`, `r/name search: words`; `sort` hot/new/top/best, `window` hour to all for `sort=top`), X/Twitter, Bluesky, Mastodon (any instance), Telegram (`t.me/s/<channel>?q=word` searches a channel), Tumblr, Pinterest, TikTok, Instagram, Threads, LinkedIn, Facebook, Quora, and Discord channels. The first line of a Reddit answer names the route used. X profiles (`@handle`) come from fxtwitter, retried because it fails at random, then X's own embed timeline; Bluesky profiles start with a header line (followers, posts, joined) and mark reposts. A failure names what to try for that platform. **Long lists are read to the end**, not just the first screenful: see "Reading whole lists" below. See Fetching and Reddit below for which need the agent Chrome |
 | `deep_research(question, depth, sub_questions, report)` | Multi-round research: plans sub-queries (or takes yours in `sub_questions`), searches, reads the best pages, notes gaps, searches again, then writes a report citing every claim as [n]. `report=False` returns the sources and their best passages without the write-up, for an agent that writes its own. `standard` ~4 min / 8 sources, `deep` ~8 min / 16 |
-| `media_search(query, category, num_results, sites, platform, format, min_size_mb, max_size_mb)` | Books, comics, magazines, manga/manhwa, anime, movies, TV/K-drama, games, audiobooks, music, podcasts, software, subtitles. Parallel across sources; filters by system (windows, mac, linux, android, ios, playstation, xbox, switch: also passed to The Pirate Bay and Knaben as their own category codes), file format (epub, pdf, cbz, flac, mkv, apk, ...) and size; searches the torrent indexes, app stores, book libraries and download sites directly and returns what the title is and where to get it: magnets with seeders and md5s (both saved with `download(target)`), install commands for packages and app stores, direct links. Sources per category below |
-| `download(target, format, max_height, save_dir, playlist, wait_seconds)` | Saves what `media_search` or `paper_fetch` found. `target` is a book md5 or Z-Library key (books, comics, papers: LibGen, then Z-Library with a free account in the agent Chrome, then Anna's Archive; every file is checked against its md5 and named `Title - Author`), a magnet link (aria2c with public trackers, no seeding afterwards; a torrent stalled for 5 minutes is abandoned), or a page URL (YouTube and ~1800 other sites through yt-dlp + ffmpeg: mp4, mkv, webm, or audio as mp3, m4a, opus, flac, wav; `max_height` caps the resolution; `playlist` takes up to 50 items). Waits up to `wait_seconds` (90); a slower download carries on as a background job (shown in the search page's Downloads panel), and calling again with the same target reports on it |
+| `media_search(query, category, num_results, sites, platform, format, min_size_mb, max_size_mb, language)` | Books, comics, magazines, manga/manhwa, anime, movies, TV/K-drama, games, audiobooks, music, podcasts, software, subtitles. Parallel across sources; filters by system (windows, mac, linux, android, ios, playstation, xbox, switch: also passed to The Pirate Bay and Knaben as their own category codes), file format (epub, pdf, cbz, flac, mkv, apk, ...) and size; searches the torrent indexes, app stores, book libraries and download sites directly and returns what the title is and where to get it: magnets with seeders and md5s (both saved with `download(target)`), install commands for packages and app stores, direct links. Sources per category below |
+| `download(target, format, max_height, save_dir, playlist, subtitles, language, files, wait_seconds)` | Saves what `media_search` or `paper_fetch` found. `target` is a book md5 or Z-Library key (books, comics, papers: LibGen, then Z-Library with a free account in the agent Chrome, then Anna's Archive; every file is checked against its md5 and named `Title - Author`), a magnet link (aria2c with public trackers, no seeding afterwards; a torrent stalled for 5 minutes is abandoned), or a page URL (YouTube and ~1800 other sites through yt-dlp + ffmpeg: mp4, mkv, webm, or audio as mp3, m4a, opus, flac, wav; `max_height` caps the resolution; `playlist` takes up to 50 items, in a folder of their own). Also any other link: see "What `download` takes" below. Waits up to `wait_seconds` (90); a slower download carries on as a background job (shown in the search page's Downloads panel), and calling again with the same target reports on it |
 | `prices(query, country, history)` | Prices across stores, cheapest first, for the exact model asked about. Up to 3 listings per store; listings of another model (a "141" query never shows a 148) and accessories are dropped and counted. `IN`: Smartprix, Amazon.in and Flipkart directly, plus Croma, Reliance Digital, Tata CLiQ and Vijay Sales through the agent Chrome. `US`: Amazon.com and Walmart. UK, DE, AE, SG...: that country's Amazon in its own currency (Google Shopping was dropped: it answers scripted visits with a CAPTCHA). `history=True`: pricehistory.app for an Amazon.in/Flipkart URL, ASIN or name: current, lowest (+date), average, highest (+date), MRP, recent drops and a good / average / high verdict. Cached 6 h |
 | `watch(action, kind, query, interval_hours, category, min_quality, since)` | Subscriptions that bring news to you, checked by the HTTP server in the background. `kind`: `rss`, `hn`, `hn_hiring`, `ats_jobs`, `jobs` ("role, place, boards or groups": new postings), `reddit`, `github_releases`, `search`, `page` (a URL: `check` shows what changed since the last check, optionally only paragraphs with given words) or `release` (a film/show/anime title: a notification (macOS, or Telegram on a server) when a copy at `min_quality`, WEB-DL by default, appears). `action`: `new` (what arrived; call it at the start of a session), `add`, `remove`, `list`, `read`, `clear`, `check` |
 | `telegram_files(action, bot, text, message_id, button)` | Books and other files over Telegram, with your own Telegram login: `ask` sends text to a bot (a book bot, Z-Library's personal bot) and returns its reply with numbered buttons; `click` presses one; `find` searches your chats and channels for files. A file shows a `tg:@Bot/1234` target for `download`. Messages go only to accounts Telegram marks as bots, never to people, groups or channels, and each one is logged to `state/telegram-sent.jsonl` |
@@ -228,21 +228,46 @@ RSS is throttled to one request a minute with backoff on 429. Share links (`/r/x
 
 | Category | Sources |
 |---|---|
-| books | Goodreads (ratings), LibGen, Anna's Archive, Z-Library, Open Library, Project Gutenberg, Knaben (ebook torrents), 1337x |
+| books | Goodreads (ratings), LibGen, Anna's Archive, Z-Library, Open Library, Project Gutenberg, Knaben (ebook torrents), 1337x, TheRARBG |
 | comics | LibGen comics, GetComics, Anna's Archive, Z-Library |
 | magazines | LibGen, Anna's Archive |
 | manga | AniList, MangaUpdates, MangaDex, WeebCentral, Nyaa, LibGen |
-| anime | AniList, SubsPlease, AnimeTosho, Nyaa, Knaben, Torlink, TorrentGalaxy, Torlock, AniLibria |
-| movies | IMDb (what the title is, runtime, where it's streaming), YTS, Knaben, The Pirate Bay, Torrents-CSV, LimeTorrents, 1337x, TorrentGalaxy, Torlock, Torrentio, Torlink, your Prowlarr/Jackett |
-| tv | IMDb, TVmaze, MyDramaList (Kuryana), EZTV (episodes: "show s01e02"), Kisskh, Knaben, The Pirate Bay, Torrents-CSV, LimeTorrents, 1337x, TorrentGalaxy, Torlock, Torrentio (needs an episode), Torlink, your Prowlarr/Jackett |
-| subtitles | OpenSubtitles |
-| audiobooks | iTunes, Internet Archive (incl. every LibriVox recording), AudioBookBay |
-| music | iTunes, Internet Archive, Knaben, LimeTorrents, 1337x, TorrentGalaxy, Torlock |
+| anime | AniList, SubsPlease, AnimeTosho, Nyaa, Knaben, Torlink, TorrentGalaxy, Torlock, AniLibria, NekoBT, AniRena, Tokyo Toshokan, TheRARBG |
+| movies | IMDb (what the title is, runtime, where it's streaming), YTS, Knaben, The Pirate Bay, Torrents-CSV, LimeTorrents, 1337x, TorrentGalaxy, Torlock, Torrentio, Torlink, TheRARBG, Rutor, your Prowlarr/Jackett |
+| tv | IMDb, TVmaze, MyDramaList (Kuryana), EZTV (episodes: "show s01e02"), Kisskh, Knaben, The Pirate Bay, Torrents-CSV, LimeTorrents, 1337x, TorrentGalaxy, Torlock, Torrentio (needs an episode), Torlink, TheRARBG, Rutor, showRSS (newest episodes), your Prowlarr/Jackett |
+| subtitles | 21 sites: OpenSubtitles, Subf2m, YIFY Subtitles, Subtitle Cat, Gestdown (Addic7ed), Moviesubtitles, TVsubtitles, Kitsunekko (anime), Subtitulamos.tv, Subtis (Spanish), SousTitres.eu, SubSynchro (French), Titrari, RegieLive, Subtitrări-Noi (Romanian), Vladoon, Subsunacs (Bulgarian), SuperSubtitles (Hungarian), SubClub (Estonian), Nekur (Latvian), SubtitleStar (Persian). See "Subtitles" below |
+| audiobooks | iTunes, Internet Archive (incl. every LibriVox recording), LibriVox, AudioBookBay |
+| music | iTunes, Internet Archive, Knaben, LimeTorrents, 1337x, TorrentGalaxy, Torlock, TheRARBG, Rutor |
 | podcasts | iTunes |
-| games | Steam (price, review summary), FitGirl, Xatab, Online-Fix (repackers; Xatab and Online-Fix give a .torrent link, no magnet), Internet Archive, Torlink, and the general torrent indexes: Knaben, The Pirate Bay, Torrents-CSV, Nyaa, LimeTorrents, 1337x, TorrentGalaxy, Torlock, your Prowlarr/Jackett |
-| software | Internet Archive, the general torrent indexes (as games), and package catalogs with a copyable install command: Homebrew (`brew install`), winget, Chocolatey, F-Droid, Flathub (`flatpak install`), Snapcraft, the App Store and Mac App Store (iTunes), Google Play, APKMirror |
-| torrents | Knaben, The Pirate Bay, Torrents-CSV, Nyaa, LimeTorrents, 1337x, TorrentGalaxy, Torlock, your Prowlarr/Jackett |
+| games | Steam (price, review summary), FitGirl, Xatab, Online-Fix (repackers; Xatab and Online-Fix give a .torrent link, no magnet), Internet Archive, Torlink, and the general torrent indexes: Knaben, The Pirate Bay, Torrents-CSV, Nyaa, LimeTorrents, 1337x, TorrentGalaxy, Torlock, TheRARBG, Rutor, your Prowlarr/Jackett |
+| software | Internet Archive, the general torrent indexes (as games), and package catalogs with a copyable install command: Homebrew (`brew install`), winget, Chocolatey, F-Droid, Flathub (`flatpak install`), Snapcraft, the App Store and Mac App Store (iTunes), Google Play, APKMirror; Linux and BSD images from LinuxTracker and DistroWatch |
+| torrents | Knaben, The Pirate Bay, Torrents-CSV, Nyaa, LimeTorrents, 1337x, TorrentGalaxy, Torlock, TheRARBG, FileMood, LinuxTracker, Rutor, MegaPeer (Russian), OxTorrent, Torrent9 (French), your Prowlarr/Jackett |
 | hentai | Knaben, Sukebei (adult anime and manga torrents) |
+| adult | Sukebei, MyPornClub, XXXClub, XXXTracker, ZeroMagnet, U3C3. Never part of `all`; anything that looks like sexual content with minors is refused and dropped |
+
+When a category's own sources find nothing, `media_search` also asks the regional ones and those that are hard to reach: Rutor, MegaPeer,
+OxTorrent, Torrent9, FileMood, BTSOW, TorrentKitty, ePubLibre (Spanish books), BlueRoms (games), ACG.RIP, Bangumi Moe, DMHY and Mikan
+(Chinese anime), and BitSearch, EXT, TorrentDownload and TorrentDownloads. The last four answered nobody when they were added (one was
+down, three sit behind a check nothing here passes), so they are written from their page layout and untested. `sites=[...]` asks any
+source by name.
+
+**Subtitles.** `media_search(category="subtitles", language="fr", query="some show s01e02")` asks every site that has the language. The
+query is a title (with a year), an episode, a release name, or the path of a video file on the same computer: then the file's own hash
+finds the exact subtitle, and it is saved next to the video under its name. `language` takes one or more codes (`"en"`, `"hi,en"`, 56 of
+them). `download(target="sub:...")` saves the result as UTF-8 text, picks the asked episode out of a season's archive, and refuses to
+guess when it isn't there. Machine translations are labelled and listed last. RAR and 7z archives need `bsdtar` (on macOS already there;
+Linux: `libarchive-tools`).
+
+**What `download` takes** besides books, magnets, videos and Telegram files:
+
+- **Any file link.** Big files come in four parts at once, an interrupted download goes on where it stopped, and a site this network
+  blocks is asked through the exits. Every redirect is checked against private addresses.
+- **Share links** of Google Drive (files, and Docs, Sheets and Slides as Office files), OneDrive, SharePoint, MediaFire and Dropbox.
+- **A `.torrent` link, or the page of one torrent.** `files="list"` shows what is inside without saving anything; `files="1,3-5"` or
+  `files="s01e05"` saves only those. Today's best public trackers are added, except to private torrents.
+- **A post's photos** in full size: X, Reddit, Bluesky, Tumblr, Flickr, Pinterest.
+- **Videos** get their title, date and chapters, audio its cover, `subtitles=True` the captions in `language`. One that asks for a login
+  is tried again with the agent Chrome's cookies for that site.
 
 Games run code on your machine, so any game or software torrent that doesn't come from FitGirl,
 Xatab or Online-Fix is flagged "unverified game/software torrent: scan it and prefer an
@@ -934,7 +959,8 @@ uv run test_stack.py media_tests fetch_tests   # only the named groups
 Groups: `unit_tests`, `search_tests`, `paper_tests`, `fetch_tests`, `reddit_tests`, `social_tests`,
 `download_tests`, `discover_tests`, `llm_tests`, `research_tests`, `degradation_tests`,
 `media_tests`, `media_quality_tests`, `data_tests`, `usage_test`, `transport_stdio`,
-`transport_http`. Tests hit the live network and run on a copy of `state/`, so your mirrors,
+`transport_http`, and `download_sources_tests` (torrent and subtitle sites, share links, partial torrents, resumed files: offline).
+Tests hit the live network and run on a copy of `state/`, so your mirrors,
 cookies and snapshots are untouched.
 
 `eval.py` measures answer quality on public benchmarks, graded by an LLM judge: SimpleQA short
@@ -953,7 +979,7 @@ uv run eval.py frames 20
   `prices`, `watch`, `setup`, `personal`, `browser`); `site_api.py` the learned site APIs; `websearch.py` the web_search pipeline; `fetch.py` the
   page fetcher; `net.py` the one HTTP client every source uses (public-address checks on every redirect,
   politeness, Tor fallback, bot-check solving through `solver.py`); `media.py` routes a media search to
-  `media_sources.py` (one function per site), filters and orders the rows with `media_rank.py`, and
+  `media_sources.py`, `torrent_sites.py` and `subtitles.py` (one function per site), filters and orders the rows with `media_rank.py`, and
   `media_dl.py` downloads books; `ui.py`/`ui.html` the search page, which calls the same functions as the tools
 - Memory: the idle HTTP server uses about 76 MB (Python and the MCP libraries are ~70 MB of that). PDF
   reading (pymupdf), yt-dlp, page extraction (trafilatura) and torrent-name parsing (RTN) load on first use.

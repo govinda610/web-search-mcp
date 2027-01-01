@@ -39,6 +39,14 @@ CANARIES = {
     "nyaa": ("nyaa", "naruto", "anime", "nyaa"),
     "eztv": ("eztv", "severance", "tv", "eztv"),
     "audiobookbay": ("audiobookbay", "dune", "audiobooks", "audiobookbay"),
+    "therarbg": ("therarbg", "ubuntu", "", "therarbg"),
+    "rutor": ("rutor", "ubuntu", "", "rutor"),
+    "torrent9": ("torrent9", "dune", "", "torrent9"),
+    "torrentkitty": ("torrentkitty", "ubuntu", "", "torrentkitty"),
+    "bitsearch": ("bitsearch", "ubuntu", "", "bitsearch"),
+    "torrentdownload": ("torrentdownload", "ubuntu", "", "torrentdownload"),
+    "torrentdownloads": ("torrentdownloads", "ubuntu", "", "torrentdownloads"),
+    "ext": ("ext", "ubuntu", "", "ext.to"),
 }
 
 
@@ -80,10 +88,10 @@ async def _probe(site: str, fn, query: str, category: str, base: str) -> tuple[b
 
 async def sweep_site(site: str) -> dict:
     """Test every candidate for one site and save the new order. Returns the site's report."""
-    import media_sources as ms
+    import media
 
     name, query, category, word = CANARIES[site]
-    fn = getattr(ms, name)
+    fn = getattr(media, name)
     state = mirrors._load()
     entry = state.setdefault(site, {"domains": [], "refreshed": 0})
     if not entry.get("updates"):  # the site hasn't been searched since mirrors.call began recording its seeds: once, normally

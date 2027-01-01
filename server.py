@@ -12,7 +12,9 @@ import json
 import logging
 import os
 import re
+import shutil
 import sys
+import tempfile
 import time
 from datetime import date, timedelta
 from pathlib import Path
@@ -32,6 +34,7 @@ import browser_actions
 import chrome
 import crawl
 import datasets
+import direct
 import discover
 import download
 import fetch
@@ -46,6 +49,7 @@ import llm
 import media
 import mirrors
 import monitor
+import net
 import papers
 import personal
 import profiles
@@ -62,6 +66,7 @@ import similar
 import social
 import sources
 import store
+import subtitles as subtitles_  # `subtitles` is a parameter of media_download
 import surface
 import toolcards
 import torrent
@@ -234,7 +239,7 @@ def _fenced(text: str) -> str:
 
 READ_ONLY = ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=True)
 WRITES_FILES = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True)
-MediaSite = Literal[tuple(f.__name__ for f in media.SOURCES["all"])]
+MediaSite = Literal[tuple(f.__name__ for f in media.EVERY)]
 MediaCategory = Literal[tuple(media.SOURCES)]
 KnowledgeSource = Literal[tuple(knowledge.SOURCES)]
 TIMEOUT = CONFIG.get("request_timeout_seconds", 15)
@@ -1224,7 +1229,9 @@ async def media_search(
     category: Annotated[MediaCategory, Field(description=(
         "What kind of thing; all = every source. manga includes manhwa; tv includes K-drama; magazines = "
         "magazine issues; software = torrents plus brew/winget/choco/F-Droid/Flathub/Snap/app-store packages; "
-        "games = Steam plus repackers and general torrent indexes; torrents = general torrent indexes; hentai = adult anime/manga torrents. For episodes query SHOW TITLE + SEASON "
+        "games = Steam plus repackers and general torrent indexes; torrents = general torrent indexes; subtitles = 21 subtitle sites "
+        "(query a title, \"SHOW s01e02\" or the path of a video file here, and set language); hentai = adult anime/manga "
+        "torrents; adult = adult videos (never part of all). For episodes query SHOW TITLE + SEASON "
         "(\"the last of us season 2\"). If zero results, try all, drop the year or use the alternate title; "
         "never invent results."))] = "all",
     num_results: Annotated[int, Field(description="Results per source.", ge=1, le=30)] = 10,
@@ -1236,6 +1243,7 @@ async def media_search(
         'Only this file format, e.g. "epub", "cbz", "flac", "apk". Empty = any.'))] = "",
     min_size_mb: Annotated[float, Field(description="Only files at least this big (MB). 0 = no limit.", ge=0)] = 0,
     max_size_mb: Annotated[float, Field(description="Only files at most this big (MB), e.g. 4000. 0 = no limit.", ge=0)] = 0,
+    language: Annotated[str, Field(description='Subtitles only: language code(s), e.g. "en", "hi", "fr,en".')] = "en",
 ) -> str:
     """Find books, comics, magazines, manga, anime, films, TV, games, audiobooks, music, podcasts,
     software and subtitles. Searches the torrent indexes, app stores and package catalogs, book libraries
@@ -1243,7 +1251,7 @@ async def media_search(
     to get it: torrents with magnet and seeders, books with an md5 (both saved with download(target=...)),
     install commands for packages and app stores, or direct links."""
     catalog, found, notes = await media.search(query, category, num_results, sites, platform, format,
-                                               min_size_mb, max_size_mb)
+                                               min_size_mb, max_size_mb, language)
     if not catalog and not found:
         return f"Nothing found. sources: {', '.join(notes)}"
     return media.format_results(catalog, found, notes, num_results)
@@ -1346,8 +1354,9 @@ async def _book_download_now(md5: str, save_dir: str = "~/Downloads/books") -> s
 @mcp.tool(title="Download video or audio (YouTube and more)", annotations=WRITES_FILES, structured_output=False)
 async def media_download(
     url: Annotated[str, Field(description=(
-        "A video, playlist or track page on any yt-dlp site (YouTube, Vimeo, SoundCloud...), or a magnet "
-        "link from media_search (format options then don't apply)."))],
+        "A video, playlist or track page on any yt-dlp site (YouTube, Vimeo, SoundCloud...), a magnet link, a "
+        ".torrent link or a torrent's page, a direct link to any file, a Google Drive/OneDrive/MediaFire/Dropbox share "
+        "link, a photo post (X, Reddit, Bluesky, Tumblr, Flickr, Pinterest), or a subtitle target (sub:...)."))],
     format: Annotated[Literal["mp4", "mkv", "webm", "mp3", "m4a", "opus", "flac", "wav"], Field(description=(
         "mp4/mkv/webm = video; mp3/m4a/opus/flac/wav = audio only. mp4 prefers H.264 so it plays everywhere."))] = "mp4",
     max_height: Annotated[int, Field(description="Highest video resolution, e.g. 720, 1080, 2160. 0 = best available.",
@@ -1356,35 +1365,80 @@ async def media_download(
     playlist: Annotated[bool, Field(description=(
         f"If the URL is a playlist or channel, download its items (at most {download.MAX_PLAYLIST_ITEMS}). "
         "Otherwise only the one video."))] = False,
-    subtitles: Annotated[bool, Field(description="Embed English subtitles (video formats only).")] = False,
+    subtitles: Annotated[bool, Field(description="Embed subtitles (video formats only).")] = False,
+    language: Annotated[str, Field(description='Subtitle language, e.g. "en", "hi", "en,fr".')] = "en",
+    files: Annotated[str, Field(description=(
+        'Torrents: "list" shows the files inside without saving; "1,3-5" or words of a name save only those.'))] = "",
     wait_seconds: Annotated[int, Field(description=(
         "Wait this long; a longer download (most torrents) carries on in the background. Call again with the same "
         "url to check on it."), ge=0, le=600)] = DOWNLOAD_WAIT,
     ctx: Context | None = None,
 ) -> str:
-    """Download a video or audio (yt-dlp) or a magnet link's files (aria2c, no seeding). Skips
-    files already saved. Returns the saved paths and sizes."""
+    """Download a video or audio (yt-dlp), a torrent's files (aria2c, no seeding), any plain file, a shared cloud
+    file, a post's photos or a subtitle. Skips videos already saved. Returns the saved paths and sizes."""
     _download_dir(save_dir)  # a bad folder fails now, not inside the background job
     return await _as_job({"url": url, "format": format, "max_height": max_height, "save_dir": save_dir,
-                          "playlist": playlist, "subtitles": subtitles, "label": url}, wait_seconds)
+                          "playlist": playlist, "subtitles": subtitles, "language": language, "files": files.strip(),
+                          "label": url}, wait_seconds)
+
+
+async def _torrent(source: str, folder: Path, on_progress, files: str) -> str:
+    # e.g. a cloud server: swarms log every peer. A magnet's file list comes from the swarm too, a .torrent's from the file
+    if os.environ.get("DOWNLOAD_TORRENTS", "1") == "0" and (files != "list" or source.startswith("magnet:")):
+        raise ToolError("Torrent downloads are off on this server (DOWNLOAD_TORRENTS=0): a torrent shows the "
+                        "server's address to everyone in the swarm. Download magnets on your own machine.")
+    return await torrent.download(source, folder, on_progress, files=files)
+
+
+def _saved_photos(photos: list[Path]) -> str:
+    if not photos:
+        raise RuntimeError("that post has no video and no photos")
+    return f"Saved {len(photos)} photo(s):\n" + "\n".join(f"  {p} ({p.stat().st_size / 1e6:.1f} MB)" for p in photos)
 
 
 async def _media_download_now(url: str, format: str = "mp4", max_height: int = 1080,  # noqa: A002 - the tool's name
                               save_dir: str = "~/Downloads/media", playlist: bool = False, subtitles: bool = False,
-                              ctx: Context | None = None) -> str:
+                              language: str = "en", files: str = "", ctx: Context | None = None) -> str:
     folder = _download_dir(save_dir)
 
     async def on_progress(line: str):
         await _progress(ctx, 0, None, line)
     try:
         if url.startswith("magnet:"):
-            if os.environ.get("DOWNLOAD_TORRENTS", "1") == "0":  # e.g. a cloud server: swarms log every peer's address
-                raise ToolError("Torrent downloads are off on this server (DOWNLOAD_TORRENTS=0): a torrent shows the "
-                                "server's address to everyone in the swarm. Download magnets on your own machine.")
-            return await torrent.download(url, folder, on_progress)
-        return await download.download(url, format, max_height, folder, playlist, subtitles, on_progress)
+            return await _torrent(url, folder, on_progress, files)
+        if url.startswith("sub:"):
+            return await subtitles_.download(url, lambda path: _download_dir(path) if path else folder)
+        # a site yt-dlp has a reader for; a shared cloud file comes as it is, whatever kind of file it is
+        if playlist or not direct.share_link(url) and await asyncio.to_thread(download.knows, url):
+            if direct.names_photos(url) and format not in download.AUDIO:
+                with contextlib.suppress(Exception):  # its list of photos can't be read: maybe it is a video
+                    return _saved_photos(await direct.photos(url, folder))
+            try:
+                return await download.download(url, format, max_height, folder, playlist, subtitles, on_progress, language)
+            except RuntimeError:
+                if direct.names_photos(url) or not direct.is_post(url):
+                    raise
+                return _saved_photos(await direct.photos(url, folder))
+        with tempfile.TemporaryDirectory() as tmp:  # a .torrent file is only needed until its torrent starts
+            is_torrent = re.search(r"\.torrent(?:$|\?)", url)
+            kind, found = await direct.save(url, Path(tmp) if is_torrent else folder, on_progress, format in download.AUDIO)
+            if kind == "file" and not is_torrent:
+                return f"Saved {found} ({found.stat().st_size / 1e6:.1f} MB)"
+            if kind in ("file", "torrent"):
+                if not is_torrent:
+                    found = Path(shutil.move(found, tmp))
+                return await _torrent(str(found), folder, on_progress, files)
+        if kind == "wall":  # the site turns plain clients away: read the page as a browser
+            found = (await net.html_page(url, "</html>", budget=170)).text
+        torrent_link = direct.torrent_on(found, url)
+        if torrent_link:
+            return await _media_download_now(torrent_link, save_dir=save_dir, files=files, ctx=ctx)
+        return await download.download(url, format, max_height, folder, playlist, subtitles, on_progress, language)
     except Exception as e:  # noqa: BLE001
-        raise ToolError(f"Download failed for {url}: {e}") from e
+        why = str(e)
+        if "Unsupported URL" in why:
+            why = "that page has no video, file or torrent of its own; read it with fetch_page to find the file's link"
+        raise ToolError(f"Download failed for {url}: {why}") from e
 
 
 ACTS = ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=True)  # clicks, typing, forms

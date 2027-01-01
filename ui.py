@@ -32,6 +32,7 @@ import movies
 import papers
 import providers
 import social
+import subtitles as subs
 import torrent
 from store import trim
 
@@ -305,6 +306,9 @@ def register(mcp, env: dict, fetch_page, media_download, book_download, server=N
             every = {f.__name__ for f in media.SOURCES["all"]}  # the page sends every name when none was picked
             if category == "all" and wanted not in ("", "all") and (not chosen or set(chosen) >= every):
                 category = wanted  # "... epub" under Everything: the book sources, not all 51
+            if media.about_minors(query, category in ("adult", "hentai")):
+                return JSONResponse({"error": "this search looks for sexual content involving minors; it is refused"}, status_code=400)
+            subs.LANGUAGE.set(params.get("language") or "en")
             media_fns = [f for f in media.SOURCES[category] if not chosen or f.__name__ in chosen]
             # media._cached records health and caches each source's results for the tools too
             jobs += [_run(f.__name__, lambda f=f: media._cached(f, query, limit, category, platform), record=False)
@@ -511,7 +515,7 @@ def register(mcp, env: dict, fetch_page, media_download, book_download, server=N
                             engines.setdefault(cat, []).append(e["name"])
         except Exception:  # noqa: BLE001, S110 - the page still works for the non-SearXNG tabs
             pass
-        names = {f.__name__ for fns in media.SOURCES.values() for f in fns} | set(knowledge.SOURCES) \
+        names = {f.__name__ for f in media.EVERY} | set(knowledge.SOURCES) \
             | {f.__name__ for f in papers.EXTRA_SOURCES}
         return {"searxng": engines, "papers": [f.__name__ for f in papers.EXTRA_SOURCES],
                 "news": [*engines.get("news", []), "google_news"], "live": LIVE_KINDS,
@@ -525,7 +529,8 @@ def register(mcp, env: dict, fetch_page, media_download, book_download, server=N
 def start_download(body: dict, media_download, book_download) -> dict:
     """Downloads run in the background; the page polls /ui/api/jobs for progress. The download tools use these
     jobs too, so an agent's downloads show on the page. A running job for the same md5/url is reused."""
-    key = body.get("md5") or f"{body.get('url')}|{body.get('format') or 'mp4'}"  # mp3 and mp4 of one video differ
+    # mp3 and mp4 of one video differ, and so do two files of one torrent
+    key = body.get("md5") or f"{body.get('url')}|{body.get('format') or 'mp4'}|{body.get('files') or ''}"
     running = next((j for j in _jobs.values() if j["status"] == "running" and j.get("key") == key), None)
     if running:
         return running
@@ -556,7 +561,7 @@ def start_download(body: dict, media_download, book_download) -> dict:
                 job["result"] = await media_download(
                     url=body["url"], format=body.get("format") or "mp4", max_height=int(body.get("max_height") or 1080),
                     save_dir=job["folder"], playlist=bool(body.get("playlist")), subtitles=bool(body.get("subtitles")),
-                    ctx=Progress())
+                    language=body.get("language") or "en", files=body.get("files") or "", ctx=Progress())
             job["status"] = "done"
         except asyncio.CancelledError:
             job["status"], job["result"] = "cancelled", "Cancelled. A partial file may be left in the folder."

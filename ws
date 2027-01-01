@@ -59,11 +59,15 @@ HELP = """ws: web tools. Run with the bash tool, e.g. bash: ws search "query". L
   ws reverse-image PICTURE [--match exact|similar] [-n 10]   search with a picture (link or ./file): what it shows, copies, lookalikes
   ws deep QUESTION                      multi-round cited research report (slow, minutes)
   ws knowledge QUERY [--sites a,b]      wikipedia github stackoverflow hackernews...
-  ws media NAME [--category c] [--platform p] [--format f]   files: software games movies tv books...; p = android mac...
+  ws media NAME [--category c] [--platform p] [--format f] [--sites a,b]   files: software games movies tv books...; p = android mac...
+  ws media "SHOW s01e02" -c subtitles --language fr   subtitles from 21 sites, or for ./video.mkv (same computer)
   ws live KIND QUERY                    stock currency crypto weather flights sports economy
   ws reviews KIND QUERY                 ratings: product place film tv book game app employer
   ws social URL [-n 10]                 reddit, x, bluesky, telegram, instagram, @handle, r/subreddit, whole lists
-  ws download TARGET [--format mp3] [--dir FOLDER]   save a book (md5 / Z-Library key), torrent (magnet) video (URL) or Telegram file (tg:...)
+  ws download TARGET [--format mp3] [--dir FOLDER]   save a book (md5 / Z-Library key), torrent (magnet, .torrent), video, any file link,
+                   Drive/OneDrive/MediaFire/Dropbox share, photos of a post, subtitle (sub:...) or Telegram file (tg:...)
+  ws download TORRENT --files list      what is inside; --files "1,3-5" or "s01e05" saves only those
+  ws download VIDEO --subtitles --language hi [--playlist]   embed subtitles; save a whole playlist
   ws telegram_files '{"action":"bots"}'   Telegram book bots (bots, ask, click, find)
   ws transcript URL [--episode words]   text of a video or podcast episode
   ws prices PRODUCT [--country US] [--history]   prices across stores, or price history
@@ -599,14 +603,20 @@ def request_for(command: str, rest: list[str]) -> tuple[str, dict]:
         tool, args, needed = "knowledge_search", {"query": " ".join(words), **o}, bool(words)
     elif command == "media":
         words, o = parse(rest, {"--category": "category", "-c": "category", "-n": "num_results",
-                                "--platform": "platform", "--format": "format"})
+                                "--platform": "platform", "--format": "format", "--sites": "sites", "--language": "language"})
+        if "sites" in o:
+            o["sites"] = [s.strip() for s in o["sites"].split(",") if s.strip()]
+        if len(words) == 1 and os.path.isfile(words[0]):  # subtitles for a video file
+            words = [os.path.abspath(words[0])]
         tool, args, needed = "media_search", {"query": " ".join(words), **o}, bool(words)
     elif command in ("live", "reviews"):
         words, o = parse(rest, {"-n": "num_results"} if command == "reviews" else {})
         tool = "live_data" if command == "live" else "reviews"
         args, needed = {"kind": words[0] if words else "", "query": " ".join(words[1:]), **o}, len(words) > 1
     elif command == "download":
-        words, o = parse(rest, {"--format": "format", "--dir": "save_dir"})
+        words, o = parse([w for w in rest if w not in ("--subtitles", "--playlist")],
+                         {"--format": "format", "--dir": "save_dir", "--files": "files", "--language": "language"})
+        o.update({name: True for name in ("subtitles", "playlist") if f"--{name}" in rest})
         tool, args, needed = "download", {"target": " ".join(words), **o}, bool(words)
     elif command == "images":
         words, o = parse(rest, {"-n": "num_results"})

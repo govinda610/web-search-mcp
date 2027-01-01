@@ -992,20 +992,6 @@ async def kisskh(query: str, limit: int, category: str = "") -> list[dict]:
             for d in r.json()[:limit]]
 
 
-async def opensubtitles(query: str, limit: int, category: str = "") -> list[dict]:
-    """OpenSubtitles: English subtitles (.srt in a zip) for films and TV, K-drama included."""
-    r = await http(f"https://www.opensubtitles.org/en/search/sublanguageid-eng/moviename-{quote(query)}/rss_2_00")
-    out = []
-    for item in r.text.split("<item>")[1:limit + 1]:
-        zip_url = re.search(r'url="([^"]+)"[^>]*type="application/zip"|type="application/zip" url="([^"]+)"', item)
-        released = re.search(r"Released as: ([^;]+);", item)
-        out.append({"source": "opensubtitles", "title": _rss_tag(item, "title").removesuffix(" - subtitles"),
-                    "size": "", "seeders": 0, "year": _rss_tag(item, "pubDate")[12:16],
-                    "info": f"released as {released.group(1).strip()}" if released else "",
-                    "url": _rss_tag(item, "link"), "download": (zip_url.group(1) or zip_url.group(2)) if zip_url else ""})
-    return out
-
-
 # ---------------------------------------------------------------- audio, software
 
 ITUNES_MEDIA = {"audiobooks": "audiobook", "podcasts": "podcast", "music": "music"}

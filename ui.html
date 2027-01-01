@@ -116,7 +116,7 @@ kbd { font: 500 11px/1 var(--mono); color: var(--ink-3); border: 1px solid var(-
 .primary:hover { filter: brightness(1.07); }
 .primary:active { transform: translateY(1px); }
 .primary:disabled { opacity: .55; cursor: default; filter: none; }
-.opts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); padding-bottom: var(--s3); min-height: 44px; }
+.opts { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); padding-bottom: var(--s3); min-height: 44px; }
 .ctl { height: 32px; display: inline-flex; align-items: center; gap: 6px; padding: 0 var(--s3); border: 1px solid var(--line);
        border-radius: var(--r-sm); background: var(--panel); color: var(--ink-2); font-size: var(--t-sm);
        transition: border-color .15s, color .15s; }
@@ -798,7 +798,7 @@ body[data-mode="agent"] #main, body[data-mode="agent"] #tools { display: none; }
         <label class="lbl">Size <input class="ctl num" id="minMb" type="number" min="0" placeholder="min" style="width:64px">
           – <input class="ctl num" id="maxMb" type="number" min="0" placeholder="max" style="width:64px"> MB</label>
         <label class="lbl">Min seeders <input class="ctl num" id="minSeed" type="number" min="0" value="0" style="width:60px"></label>
-        <label class="lbl" data-for=",movies,tv,anime,torrents,hentai"><span class="vh">Resolution</span><select class="ctl" id="res">
+        <label class="lbl" data-for=",movies,tv,anime,torrents,hentai,adult"><span class="vh">Resolution</span><select class="ctl" id="res">
           <option value="">Any resolution</option><option value="2160">2160p</option><option value="1080">1080p</option>
           <option value="720">720p</option><option value="480">480p</option></select></label>
         <label class="check" data-for=",movies,tv,anime,torrents"><input type="checkbox" id="hideCam" checked> Hide cinema recordings</label>
@@ -978,7 +978,7 @@ function renderTabs() {
 const opt = (v, label, cur) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(label)}</option>`;
 const perSource = (v = 10) => `<label class="lbl">Per source <input class="ctl num" id="limit" type="number" min="1" max="50" value="${v}"></label>`;
 const MEDIA_ORDER = ["books", "movies", "tv", "anime", "games", "software", "music", "audiobooks", "comics", "manga",
-  "magazines", "podcasts", "subtitles", "torrents", "hentai"];
+  "magazines", "podcasts", "subtitles", "torrents", "hentai", "adult"];
 const MEDIA_LABEL = { all: "Everything", books: "Ebooks", movies: "Films", software: "Apps & software" };
 function renderOptions() {
   const t = state.tab, o = [];
@@ -993,6 +993,8 @@ function renderOptions() {
     o.push(`<label><span class="vh">Category</span><select class="ctl" id="cat">${categories().map(c => opt(c, pretty(c), cur)).join("")}</select></label>`);
   }
   if (!isText()) o.push(srcBtn);
+  if (t === "media" && state.category === "subtitles")
+    o.push(`<label><span class="vh">Subtitle language</span><input class="ctl" id="lang" placeholder="Language (en, hi, fr…)" style="width:170px"></label>`);
   if (t === "web") o.push(`<span class="sep"></span>
     <label><span class="vh">Time</span><select class="ctl" id="time">${opt("", "Any time")}${opt("day", "Past day")}${opt("week", "Past week")}${opt("month", "Past month")}${opt("year", "Past year")}</select></label>
     <label><span class="vh">Language</span><input class="ctl" id="lang" placeholder="Language (en, de…)" style="width:150px"></label>
@@ -1098,6 +1100,7 @@ async function search(push = true) {
   const p = new URLSearchParams({ tab: state.tab, q });
   if (state.category) p.set("category", state.category);
   if (state.tab === "media" && $("platform").value) p.set("platform", $("platform").value);
+  if (state.tab === "media" && val("lang")) p.set("language", val("lang"));
   if (sel.length) p.set("sources", sel.join(","));  // named explicitly, every engine reports back, even with 0 results
   if (val("limit")) p.set("limit", val("limit"));
   if (state.tab === "web") {
@@ -1257,6 +1260,7 @@ function actions(r) {
     `${icon(ic)}<span>${label}</span>${key ? `<kbd>${key}</kbd>` : ""}</button>`;
   if (r.magnet) a.push(b("copy", "magnet", "Copy magnet", "c", true), b("dl", "download", "Download", "d"));
   if (r.md5 || r.zlib) a.push(b("book", "download", "Download book", "d", true));  // a Z-Library row carries "id/hash/hash" in zlib
+  if (r.download && !r.magnet && !r.md5 && !r.zlib) a.push(b("dl", "download", "Download", "d", true));
   if (pdf) a.push(b("readpdf", "file", "Read PDF", "r"));
   if (web) a.push(b("read", "read", "Read", pdf ? "" : "r"));
   if (state.tab === "web" && ["videos", "music"].includes(state.category) && web)
@@ -1625,7 +1629,7 @@ function doAct(act, r, btn) {
   if (act === "readpdf") return read(safeUrl(r.pdf), r.title);
   if (act === "copy") return copy(withTrackers(r.magnet), `Magnet copied, with ${SOURCES?.trackers?.length || 0} public trackers added`, btn);
   if (act === "copylink") return copy(url, "Link copied", btn);
-  if (act === "dl") return download({ url: r.magnet || url, label: r.title }, btn);
+  if (act === "dl") return download({ url: r.magnet || r.download || url, label: r.title }, btn);
   if (act === "book") return download({ md5: r.md5 || r.zlib, label: r.title }, btn);  // the server takes a Z-Library key in the md5 field
   if (act === "mp4" || act === "mp3") return download({ url, format: act, label: r.title }, btn);
 }

@@ -172,27 +172,32 @@ def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged too
     async def download(
         target: Annotated[str, Field(description=(
             "What media_search returned: a book's md5 (or a Z-Library zlib key, as is), a magnet link, a "
-            "video/audio page URL (YouTube, Vimeo, SoundCloud...), or a Telegram file (tg:@SomeBot/1234, as "
-            "telegram_files prints it)."))],
+            "subtitle (sub:...), or a Telegram file (tg:@SomeBot/1234, as telegram_files prints it). Or any link: a "
+            "video/audio page (YouTube, Vimeo, SoundCloud...), a file, a .torrent or a torrent's page, a Google "
+            "Drive/OneDrive/MediaFire/Dropbox share link, a post's photos (X, Reddit, Bluesky, Tumblr, Flickr, Pinterest)."))],
         format: Annotated[Literal["mp4", "mkv", "webm", "mp3", "m4a", "opus", "flac", "wav"], Field(  # noqa: A002
             description="Video/audio only: file format.")] = "mp4",
         max_height: Annotated[int, Field(description="Video only: highest resolution, e.g. 720, 1080. 0 = best.",
                                          ge=0, le=4320)] = 1080,
         save_dir: Annotated[str, Field(description=folders)] = "",
         playlist: Annotated[bool, Field(description="Video only: download a whole playlist/channel.")] = False,
-        subtitles: Annotated[bool, Field(description="Video only: embed English subtitles.")] = False,
+        subtitles: Annotated[bool, Field(description="Video only: embed subtitles in `language`.")] = False,
+        language: Annotated[str, Field(description='Language of embedded subtitles, e.g. "en", "hi", "en,fr".')] = "en",
+        files: Annotated[str, Field(description=(
+            'Torrents only: "list" shows the files inside without saving anything; "1,3-5" or words of a file name '
+            '("s01e05") save only those. Empty = all.'))] = "",
         wait_seconds: Annotated[int, Field(description=(
             "Wait this long; a longer download carries on in the background. Call again to check."), ge=0, le=600)] = 90,
     ) -> str:
-        """Save a book, comic, film, episode, album, app or video to this computer. Books (md5 or Z-Library key)
+        """Save a book, comic, film, episode, album, app, video, subtitle or any linked file to this computer. Books (md5 or Z-Library key)
         are checked and named by title; torrents download without seeding. Returns the saved path, or where a
         background download is going."""
         t = target.strip()
         if re.fullmatch(r"[0-9a-fA-F]{32}", t) or re.fullmatch(r"\d+/[0-9a-fA-F]{32}/[A-Za-z0-9]+", t):
             return await s.book_download(md5=t, save_dir=save_dir or "~/Downloads/books", wait_seconds=wait_seconds)
-        if t.startswith(("magnet:", "http://", "https://")):
+        if t.startswith(("magnet:", "http://", "https://", "sub:")):
             return await s.media_download(url=t, format=format, max_height=max_height, playlist=playlist,
-                                          subtitles=subtitles,
+                                          subtitles=subtitles, language=language, files=files,
                                           save_dir=save_dir or "~/Downloads/media", wait_seconds=wait_seconds)
         if t.startswith("tg:"):
             import telegram_files
@@ -200,8 +205,8 @@ def register(mcp, s) -> None:  # noqa: C901 - one nested function per merged too
                 return await telegram_files.download(t, s._download_dir(save_dir or "~/Downloads/books"))
             except Exception as e:  # noqa: BLE001 - not logged in, no such message: said plainly
                 raise ToolError(f"Telegram download failed: {e}") from e
-        raise ToolError("target must be a 32-character md5, a Z-Library key (id/hash/hash), a magnet link, a URL "
-                        "or a Telegram file (tg:@Bot/1234).")
+        raise ToolError("target must be a 32-character md5, a Z-Library key (id/hash/hash), a magnet link, a URL, "
+                        "a subtitle (sub:...) or a Telegram file (tg:@Bot/1234).")
 
     @mcp.tool(title="Transcript of a video or podcast", annotations=READS, structured_output=False)
     async def transcript(

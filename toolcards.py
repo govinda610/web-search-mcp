@@ -127,7 +127,7 @@ META.update({
                      "searching reddit by topic: knowledge_search sites=[reddit]"),
     "deep_research": ("Multi-source cited research report", "report in-depth thorough investigate multi source cited comprehensive survey landscape pros cons write up many sources long research question rounds",
                       "a cited report (slow, minutes)", {"question": "Is uv ready to replace poetry?"}, "a quick answer: web_search"),
-    "media_search": ("Find books, films, anime, games, music", "books book novel novels ebook epub comics manga manhwa anime episodes season movies films tv series shows games apk android windows mac music albums audiobooks subtitles torrents magazines software apps libgen annas archive where to get download watch read pdf",
+    "media_search": ("Find books, films, anime, games, music, subtitles", "subtitle srt language books book novel novels ebook epub comics manga manhwa anime episodes season movies films tv series shows games apk android windows mac music albums audiobooks subtitles torrents magazines software apps libgen annas archive where to get download watch read pdf",
                      "per-source results with ids, magnets and md5s", {"query": "dune frank herbert", "category": "books"},
                      "ratings: reviews; facts about a film: web_search"),
     "release_watch": ("Notify me when a title releases", "notify alert notification when released release web-dl bluray quality watch list wait for movie episode tv anime",
@@ -137,7 +137,7 @@ META.update({
                    "past versions: page_history; movie releases: release_watch"),
     "book_download": ("Download a book by md5", "download book md5 libgen annas archive save pdf comic paper file",
                       "the saved file path", {"md5": "0123456789abcdef0123456789abcdef"}, "find the md5 first: media_search"),
-    "media_download": ("Download video, audio or a magnet", "download video audio mp3 mp4 youtube yt-dlp magnet torrent save playlist music clip rip offline",
+    "media_download": ("Download video, audio, a torrent, any file link or a subtitle", "google drive onedrive mediafire dropbox share link photos post gallery subtitle srt file direct link download video audio mp3 mp4 youtube yt-dlp magnet torrent save playlist music clip rip offline",
                        "the saved file paths", {"url": "https://youtu.be/dQw4w9WgXcQ", "format": "mp3"}, "only the text of a video: youtube_transcript"),
 })
 META.update({
@@ -326,7 +326,7 @@ def catalogue(cards: list[dict]) -> str:
 
 # Merged tools (surface.py): keywords pooled from the tools each one replaces.
 META.update({
-    'download': ('Download a book, film, episode, app or video', 'save get grab fetch file download torrent magnet epub pdf mp3 mp4 video audio book comic manga apk md5 libgen annas archive paper youtube yt-dlp playlist music clip rip offline',
+    'download': ('Download a book, film, app, video, subtitle or any linked file', 'google drive onedrive sharepoint mediafire dropbox share link photos gallery post image subtitle subtitles srt direct link files inside torrent list save get grab fetch file download torrent magnet epub pdf mp3 mp4 video audio book comic manga apk md5 libgen annas archive paper youtube yt-dlp playlist music clip rip offline',
         'returns the saved file path', {'target': '0123456789abcdef0123456789abcdef'}, 'finding what to download: media_search'),
     'transcript': ('Text of a video or podcast episode', 'transcript captions subtitles what was said spoken words video youtube podcast episode comments watch lecture talk rss feed audio show listen',
         'the transcript with [m:ss] marks', {'url': 'https://youtu.be/dQw4w9WgXcQ'}, 'a written article: fetch_page'),

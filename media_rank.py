@@ -22,7 +22,7 @@ _PLATFORM_WORDS = [  # (platform, title/category pattern); a row can be several 
 ]
 _SOURCE_PLATFORM = {"apkmirror": "android", "an1": "android", "5play": "android", "fdroid": "android",
                     "googleplay": "android", "homebrew": "mac", "winget": "windows", "chocolatey": "windows",
-                    "flathub": "linux", "snapcraft": "linux", "steam": "windows", "fitgirl": "windows",
+                    "flathub": "linux", "snapcraft": "linux", "linuxtracker": "linux", "distrowatch": "linux", "steam": "windows", "fitgirl": "windows",
                     "xatab": "windows", "onlinefix": "windows", "apple-app-store": "ios", "mac-app-store": "mac"}
 # The Pirate Bay's numeric categories (apibay "category")
 _TPB_PLATFORM = {301: "windows", 302: "mac", 303: "linux", 305: "ios", 306: "android", 401: "windows",
@@ -97,13 +97,27 @@ _STOP = {"the", "and", "for", "with", "from", "of", "a", "an", "to", "in", "on",
 def search_terms(query: str, category: str) -> str:
     """The query as sources should see it: words describing the file rather than naming it ("apk",
     "torrent", "free download"; "crack"/"setup" for software and games) removed, never down to nothing."""
-    q = re.sub(_FORMAT_WORDS, " ", query, flags=re.I)
+    q = re.sub(_FORMAT_WORDS, " ", query, flags=re.IGNORECASE)
     if category in ("software", "games", "all", "torrents"):
-        q = re.sub(_CRACK_WORDS, " ", q, flags=re.I)
+        q = re.sub(_CRACK_WORDS, " ", q, flags=re.IGNORECASE)
     if category in ("books", "comics", "magazines", "manga", "audiobooks", "all"):
-        q = re.sub(r"\b(?:e-?books?|epub|mobi|azw3?|pdf|djvu|fb2|cbz|cbr|kindle|audiobook|m4b)\b", " ", q, flags=re.I)
+        q = re.sub(r"\b(?:e-?books?|epub|mobi|azw3?|pdf|djvu|fb2|cbz|cbr|kindle|audiobook|m4b)\b", " ", q, flags=re.IGNORECASE)
     q = re.sub(r"\s+", " ", q).strip(" -:|")
     return q or query
+
+
+# Sexual content with minors: refused as a search, dropped as a result. The code words count anywhere; the second list
+# only in the adult categories, where a word like "schoolgirl" or a novel's name has one meaning left.
+_MINORS = re.compile(r"\b(?:pthc|ptsc|kinder?porn\w*|(?:child|kids?|preteen|underage|infant|toddler)s?[\s._-]*(?:porn\w*|sex|xxx|nudes?|erotic\w*))\b"
+                     r"|детск\w*\s+(?:порн|секс)\w*|儿童色情|兒童色情|児童ポルノ", re.IGNORECASE)
+_MINORS_ADULT = re.compile(r"\b(?:lol[iy](?:ta)?s?(?:con)?|shota(?:con)?|pre-?teens?|under-?age[d]?|jail-?bait|toddlers?|infants?|child(?:ren)?|kids?|"
+                           r"school-?girls?|school-?boys?|(?:0?[1-9]|1[0-7])\s?-?(?:yo|y\.o\.?|yrs?(?:\s?old)?|years?\s?-?old))\b"
+                           r"|ロリ|ショタ|幼女|幼い|蘿莉|萝莉|正太|未成年|小学生|小學生|中学生|中學生|高中生|女子高生|女子校生|школьниц|малолет|несовершеннолет", re.IGNORECASE)
+
+
+def about_minors(text: str, adult: bool = False) -> bool:
+    text = re.sub(r"[_.+]+", " ", text)
+    return bool(_MINORS.search(text) or (adult and _MINORS_ADULT.search(text)))
 
 
 _ROMAN = {"ii": "2", "iii": "3", "iv": "4", "vi": "6", "vii": "7", "viii": "8", "ix": "9"}
@@ -133,9 +147,9 @@ def flag_subscription_builds(rows: list[dict]) -> list[dict]:
     membership at launch and stop working once the game leaves Netflix's catalogue."""
     for r in rows:
         text = f"{r.get('title', '')} {r.get('url', '')} {r.get('download', '')}"
-        if r.get("source") in MOD_SITES or re.search(r"\bmod\b|unlocked", r.get("title", ""), re.I):
+        if r.get("source") in MOD_SITES or re.search(r"\bmod\b|unlocked", r.get("title", ""), re.IGNORECASE):
             continue  # mod sites repackage these builds with the Netflix check removed
-        if re.search(r"\bnetflix\b|com\.netflix\.ngp", text, re.I) and "netflix" not in r.get("source", "").lower():
+        if re.search(r"\bnetflix\b|com\.netflix\.ngp", text, re.IGNORECASE) and "netflix" not in r.get("source", "").lower():
             r["warnings"] = [*r.get("warnings", []), ("Netflix Games build: needs an active Netflix membership and "
                                                       "stops working once the game leaves Netflix; prefer the "
                                                       "standalone store version")]
@@ -176,7 +190,7 @@ def category_from_urls(urls: list[str], need: int = 2) -> str:
     is a book, IMDb and Letterboxd a film, Steam a game."""
     counts: dict[str, int] = {}
     for url in urls:
-        kind = next((k for pattern, k in _SITE_KIND if re.search(pattern, url, re.I)), "")
+        kind = next((k for pattern, k in _SITE_KIND if re.search(pattern, url, re.IGNORECASE)), "")
         if kind:
             counts[kind] = counts.get(kind, 0) + 1
     best = max(counts, key=counts.get, default="")
@@ -241,4 +255,4 @@ def dedupe_similar(items: list[dict], threshold: int = 90) -> list[dict]:
 def _availability_rank(row: dict) -> tuple[int, int]:
     """Live magnets/seeded rows, then direct files/md5s, then usable package or store pages."""
     return (0 if row.get("magnet") or (row.get("seeders") or 0) > 0 else 1,
-            0 if row.get("download") or row.get("md5") or row.get("zlib") else 1)
+            0 if row.get("magnet") else 1 if row.get("download") or row.get("md5") or row.get("zlib") else 2)

@@ -16,9 +16,12 @@ import time
 import health
 import movies
 import quality
+import subtitles as subs
+import torrent_sites as ts
 from media_dl import _md5_names
 from media_rank import (
     _availability_rank,
+    about_minors,
     apply_filters,
     dedupe_similar,
     flag_subscription_builds,
@@ -62,7 +65,6 @@ from media_sources import (
     nyaa,
     onlinefix,
     openlibrary,
-    opensubtitles,
     piratebay,
     prowlarr,
     snapcraft,
@@ -89,38 +91,52 @@ _cache: dict[tuple, tuple[float, list]] = {}
 
 CATALOGS = {"anilist", "mangadex", "mangaupdates", "tvmaze", "kuryana", "itunes", "imdb", "goodreads", "steam"}
 SOURCES = {
-    "books": [goodreads, libgen, annas_archive, zlibrary, openlibrary, gutenberg, knaben, x1337],
+    "books": [goodreads, libgen, annas_archive, zlibrary, openlibrary, gutenberg, knaben, x1337, ts.therarbg],
     "comics": [libgen, getcomics, annas_archive, zlibrary],
     "manga": [anilist, mangaupdates, mangadex, weebcentral, zlibrary, annas_archive, nyaa, libgen],
-    "anime": [anilist, subsplease, animetosho, nyaa, knaben, torlink, torrentgalaxy, torlock, anilibria],
+    "anime": [anilist, subsplease, animetosho, nyaa, knaben, torlink, torrentgalaxy, torlock, anilibria,
+              ts.nekobt, ts.anirena, ts.tokyotoshokan, ts.therarbg],
     "movies": [imdb, yts, knaben, piratebay, torrents_csv, limetorrents, x1337, torrentio, prowlarr, jackett, torlink,
-               torrentgalaxy, torlock],
+               torrentgalaxy, torlock, ts.therarbg, ts.rutor],
     "tv": [imdb, tvmaze, kuryana, eztv, kisskh, knaben, piratebay, torrents_csv, limetorrents, x1337, torrentio,
-          prowlarr, jackett, torlink, torrentgalaxy, torlock],
-    "subtitles": [opensubtitles],
-    "audiobooks": [itunes, archive_org, audiobookbay],
-    "music": [itunes, archive_org, knaben, limetorrents, torrentgalaxy, torlock, x1337],
+          prowlarr, jackett, torlink, torrentgalaxy, torlock, ts.therarbg, ts.rutor, ts.showrss],
+    "subtitles": subs.SOURCES,
+    "audiobooks": [itunes, archive_org, audiobookbay, ts.librivox],
+    "music": [itunes, archive_org, knaben, limetorrents, torrentgalaxy, torlock, x1337,
+              ts.therarbg, ts.rutor],
     "podcasts": [itunes],
     "games": [steam, fitgirl, archive_org, torlink, xatab, onlinefix, knaben, piratebay, torrents_csv, nyaa,
-              limetorrents, x1337, torrentgalaxy, torlock, prowlarr, jackett, an1, fiveplay],
+              limetorrents, x1337, torrentgalaxy, torlock, prowlarr, jackett, an1, fiveplay, ts.therarbg, ts.rutor],
     "software": [archive_org, knaben, piratebay, torrents_csv, nyaa, limetorrents, x1337, torrentgalaxy, torlock,
                  prowlarr, jackett, homebrew, winget, chocolatey, fdroid, flathub, snapcraft, itunes, googleplay,
-                 apkmirror, an1, fiveplay],
+                 apkmirror, an1, fiveplay, ts.therarbg, ts.rutor, ts.linuxtracker, ts.distrowatch],
     "magazines": [libgen, annas_archive],
-    "torrents": [knaben, piratebay, torrents_csv, nyaa, limetorrents, x1337, prowlarr, jackett, torrentgalaxy, torlock],
+    "torrents": [knaben, piratebay, torrents_csv, nyaa, limetorrents, x1337, prowlarr, jackett, torrentgalaxy, torlock,
+                 *ts.GENERAL, *ts.REGIONAL, ts.linuxtracker],
     "hentai": [knaben, sukebei],
 }
-SOURCES["all"] = list(dict.fromkeys(f for fns in SOURCES.values() for f in fns))
+SOURCES["all"] = list(dict.fromkeys(f for kind, fns in SOURCES.items() for f in fns
+                                    if f not in ts.REGIONAL and (kind != "subtitles" or f is subs.opensubtitles)))
+SOURCES["adult"] = [sukebei, *ts.ADULT]  # never part of "all"
+# Asked when a category's own sources find nothing to download: sites in another language and ones that are hard to reach.
+MORE_SOURCES = {
+    "books": [ts.epublibre, *ts.REGIONAL, *ts.HARD], "comics": [ts.therarbg, *ts.HARD], "magazines": [ts.therarbg, *ts.REGIONAL],
+    "manga": [ts.anirena, ts.tokyotoshokan, ts.dmhy], "anime": [*ts.CHINESE_ANIME, ts.rutor, *ts.HARD],
+    "movies": [ts.filemood, *ts.REGIONAL, *ts.HARD], "tv": [ts.filemood, *ts.REGIONAL, *ts.HARD],
+    "music": [ts.filemood, *ts.REGIONAL, *ts.HARD], "games": [ts.blueroms, ts.filemood, *ts.REGIONAL, *ts.HARD],
+    "software": [ts.filemood, *ts.REGIONAL, *ts.HARD], "torrents": ts.HARD, "audiobooks": [ts.filemood, ts.btsow],
+    "all": [ts.epublibre, *ts.REGIONAL, *ts.HARD]}
+EVERY = list(dict.fromkeys(f for group in (*SOURCES.values(), *MORE_SOURCES.values()) for f in group))  # what `sites` can name
 
 
-EPISODE_RE = re.compile(r"[\s\-_.]*(s\d{1,2}\s?e\d{1,3}|\d{1,2}x\d{1,3}|season\s*\d+\s*episode\s*\d+|episode\s*\d+)\b", re.I)
+EPISODE_RE = re.compile(r"[\s\-_.]*(s\d{1,2}\s?e\d{1,3}|\d{1,2}x\d{1,3}|season\s*\d+\s*episode\s*\d+|episode\s*\d+)\b", re.IGNORECASE)
 
 SEARCH_DEADLINE = 45  # seconds; a still-running source is left running for the cache, not cancelled
 _pending: set[asyncio.Task] = set()  # keeps background tasks alive past search()'s return
 
 
 async def _cached(fn, query: str, limit: int, category: str, platform: str = ""):
-    key = (fn.__name__, query.lower(), limit, category, platform)
+    key = (fn.__name__, query.lower(), limit, category, platform, subs.LANGUAGE.get())
     PLATFORM.set(platform)  # this task's own context: knaben and piratebay read it
     hit = _cache.get(key)
     if hit and time.time() - hit[0] < CACHE_TTL:
@@ -139,7 +155,7 @@ async def _cached(fn, query: str, limit: int, category: str, platform: str = "")
         key = (r.get("md5") or r.get("zlib") or "").lower()  # md5, or a Z-Library row's id/hash
         if key and r.get("title"):
             author = (r.get("info") or "").split(" · ")[0].strip()
-            ok = author and not re.search(r"\d|\[|english|book|pdf|epub", author, re.I) and len(author) < 60
+            ok = author and not re.search(r"\d|\[|english|book|pdf|epub", author, re.IGNORECASE) and len(author) < 60
             _md5_names[key] = f"{r['title']} - {author}".strip() if ok else r["title"].strip()
     trim(_md5_names, 500)
     return results
@@ -200,10 +216,11 @@ def _merge(lists: list[tuple[bool, list]], runtime: int | None, seen: set | None
             if rank >= len(res):
                 continue
             r = res[rank]
-            key = r.get("hash") or r.get("md5") or r["url"] or r["title"]
+            key = r.get("hash") or r.get("md5") or r.get("download") or r["url"] or r["title"]
             if key not in seen:
                 seen.add(key)
-                if not is_catalog and r.get("magnet"):
+                # a torrent: with its magnet, or with a page that has it (its peers are known)
+                if not is_catalog and (r.get("magnet") or r.get("download") and (r.get("seeders") or r.get("leechers") is not None)):
                     q = quality.classify(r.get("title", ""), _size_bytes(r.get("size", "")), runtime)
                     r["tier"], r["resolution"], r["is_cam"] = q["tier"], q["resolution"], q["is_cam"]
                     r["quality_label"] = q["label"]
@@ -212,6 +229,7 @@ def _merge(lists: list[tuple[bool, list]], runtime: int | None, seen: set | None
     return catalog, found, seen
 
 
+ADULT_NAMES = {"sukebei", *(f.__name__ for f in ts.ADULT)}
 YEAR_RE = re.compile(r"\b(19|20)\d{2}\b")
 
 
@@ -233,12 +251,16 @@ async def _retry_queries(query: str, category: str) -> list[tuple[str, str]]:
 
 
 async def search(query: str, category: str = "all", limit: int = 10, only: list[str] | None = None,
-                 platform: str = "", fmt: str = "", min_mb: float = 0, max_mb: float = 0
+                 platform: str = "", fmt: str = "", min_mb: float = 0, max_mb: float = 0, language: str = "en"
                  ) -> tuple[list[dict], list[dict], list[str]]:
     """Fan out to every source for the category in parallel. If a movies/tv search comes back
     with nothing downloadable, retry with the year dropped and then an alternate title before
     giving up. Returns (catalog entries, downloadable results deduped, per-source notes)."""
-    fns = [f for f in SOURCES.get(category, SOURCES["all"]) if not only or f.__name__ in only]
+    adult = category in ("adult", "hentai")
+    if about_minors(query, adult):
+        raise ValueError("this search looks for sexual content involving minors; it is refused")
+    subs.LANGUAGE.set(language or "en")
+    fns = [f for f in EVERY if f.__name__ in only] if only else SOURCES.get(category, SOURCES["all"])
     lists, notes = await _fan_out(fns, query, limit, category, platform)
     runtime = await movies.runtime_min(query, category) if category in ("movies", "tv") else None
     catalog, found, seen = _merge(lists, runtime)
@@ -252,6 +274,10 @@ async def search(query: str, category: str = "all", limit: int = 10, only: list[
             if retry_found:
                 found = retry_found
                 break
+    if not found and not only and category in MORE_SOURCES:
+        more_lists, more_notes = await _fan_out(MORE_SOURCES[category], query, limit, category, platform)
+        more_catalog, found, seen = _merge(more_lists, runtime, seen)
+        catalog, notes = catalog + more_catalog, notes + more_notes
 
     catalog, found = finish(catalog, found, query, category, platform, fmt, min_mb, max_mb)
     return catalog, found, notes
@@ -263,9 +289,11 @@ def finish(catalog: list[dict], found: list[dict], query: str, category: str, pl
     warnings added, filters applied, near-duplicates collapsed, downloadable rows first."""
     if category in ("games", "software"):
         for row in found:
-            if row.get("magnet") and row["source"].split("/")[0] not in {"fitgirl", "xatab", "onlinefix"}:
+            if "tier" in row and row["source"].split("/")[0] not in {"fitgirl", "xatab", "onlinefix", "linuxtracker"}:
                 row["warnings"] = row.get("warnings", []) + [
                     "unverified game/software torrent — scan it and prefer an official/store download"]
+    adult = category in ("adult", "hentai")
+    found = [r for r in found if not about_minors(f"{r.get('title', '')} {r.get('info', '')}", adult or r["source"] in ADULT_NAMES)]
     found, catalog = flag_subscription_builds(on_topic(found, query, category)), on_topic(catalog, query, category)
     # Keep useful page/package/store URLs, but rank them below magnets, seeded rows and files.
     # Only truly empty rows are noise; dedicated metadata sources stay in the catalog section.
@@ -275,6 +303,8 @@ def finish(catalog: list[dict], found: list[dict], query: str, category: str, pl
     found = sorted(dedupe_similar(apply_filters(found, platform, fmt, min_mb, max_mb)), key=_availability_rank)
     if category in ("books", "comics", "magazines", "audiobooks"):
         found = phrase_first(found, query, category)
+    if category == "subtitles":
+        found = subs.rank(found, query)
     return catalog, found
 
 
@@ -333,7 +363,9 @@ def format_results(catalog: list[dict], found: list[dict], notes: list[str], lim
                 parts.append('(To save a torrent: download(target="magnet:?xt=...") with its magnet line as shown.)')
         if secondary:
             more = f"\n({len(secondary) - limit} more)" if len(secondary) > limit else ""
-            parts.append("STORES, APK AND DOWNLOAD PAGES:\n" + "\n".join(line(r) for r in secondary[:limit]) + more)
+            head = ('SUBTITLES (save one: download(target="sub:...") with its download line as shown)' if all("lang" in r for r in secondary)
+                    else "STORES, APK AND DOWNLOAD PAGES")
+            parts.append(f"{head}:\n" + "\n".join(line(r) for r in secondary[:limit]) + more)
     if cinema:
         parts.append("Cinema recordings (low quality, filmed in a theatre):\n"
                       + "\n".join(line(r) for r in cinema[:limit]))
@@ -347,8 +379,9 @@ def __getattr__(name: str):
     import media_rank
     import media_sources
     import net
+    import subtitles
 
-    for module in (media_sources, media_rank, media_dl, net):
+    for module in (media_sources, media_rank, media_dl, net, subtitles, ts):
         if hasattr(module, name):
             return getattr(module, name)
     raise AttributeError(f"module 'media' has no attribute {name!r}")
