@@ -39,7 +39,7 @@ _JOB_PAGE = re.compile(
     r"linkedin\.com/jobs|naukri\.com/|indeed\.[a-z.]+/(?:viewjob|jobs|rc/clk|m/)|glassdoor\.[a-z.]+/(?:job|Job)|foundit\.in/|"
     r"shine\.com/jobs|hirist\.|iimjobs\.com|apna\.co/job|myworkdayjobs\.com|greenhouse\.io|jobs\.lever\.co|jobs\.ashbyhq\.com|"
     r"smartrecruiters\.com|workable\.com|oraclecloud\.com/hcmUI|reed\.co\.uk/jobs|dice\.com/job|seek\.com\.au/job|"
-    r"jobstreet\.com/job|bayt\.com/.*/jobs?/|jobup\.ch/.*/jobs|hellowork\.com/.*/emplois|wellfound\.com/(?:jobs|company)|"
+    r"jobstreet\.com/job|mycareersfuture\.gov\.sg/job/|naukrigulf\.com/.*-jid-|gulftalent\.com/.*/jobs/|bayt\.com/.*/jobs?/|jobup\.ch/.*/jobs|hellowork\.com/.*/emplois|wellfound\.com/(?:jobs|company)|"
     r"weworkremotely\.com/remote-jobs|ycombinator\.com/(?:jobs|companies/.+/jobs)", re.I)
 
 

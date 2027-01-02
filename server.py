@@ -627,8 +627,8 @@ async def jobs_search(
         "(LinkedIn signed out, for scheduled scans: never touches the account); freehire (jobs from company career boards, "
         "keyless); India: foundit, shine, instahyre, "
         "hirist, iimjobs, apna, timesjobs, unstop, internshala, internshala_internships; remote and startups: weworkremotely, workingnomads, jobicy, remoterocketship, wellfound, "
-        "ycombinator, workatastartup (YC), builtin, fourdayweek; countries: jobup (ch), reed (uk), dice (us), jobstreet (sg), "
-        "seek (au), bayt (ae), hellowork (fr); freelance and contract: upwork, freelancer, guru, truelancer, alignerr; AI-training work: aitraining "
+        "ycombinator, workatastartup (YC), builtin, fourdayweek; countries: jobup (ch), reed (uk), dice (us), jobstreet and mycareersfuture (sg), "
+        "seek (au), bayt, naukrigulf and gulftalent (ae), hellowork (fr); freelance and contract: upwork, freelancer, guru, truelancer, alignerr; AI-training work: aitraining "
         "(65 platforms), micro1, handshake, mindrift, braintrust, mercor; expert-network projects: maven; competitions "
         "and bounties: kaggle, opire; India's non-tech boards: urbanpro (tutoring categories and rates), proz (translation "
         "jobs). Groups: india, internships, freelance, aitraining, experts, bounties, nontech, remote, startups, or a country code (uk, us, ae, sg, ch, au, fr)."))] = None,

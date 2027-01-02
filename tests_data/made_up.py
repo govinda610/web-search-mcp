@@ -119,6 +119,23 @@ def bayt_page(count: int = 20) -> str:
     return '<section><ul id="results">\n' + "".join(cards) + "</ul></section>"
 
 
+def mycareersfuture_answer(count: int = 3) -> dict:
+    return {"results": [{"title": title(n), "postedCompany": {"name": company(n)}, "hiringCompany": None, "salary": {"minimum": 7000, "maximum": 11000, "type": {"salaryType": "Monthly"}},
+                         "address": {"districts": [{"location": "Islandwide" if n else "D01 Raffles Place"}]}, "skills": [{"skill": "Python"}],
+                         "metadata": {"newPostingDate": "2026-12-30", "jobDetailsUrl": f"https://www.mycareersfuture.gov.sg/job/engineering/{slug(title(n))}-{n:032x}"}} for n in range(count)]}
+
+
+def naukrigulf_answer(count: int = 3) -> dict:
+    return {"Jobs": [{"Job": {"Designation": title(n), "Company": {"Name": company(n)}, "Location": "Dubai - United Arab Emirates", "LatestPostedDate": str(1798002000 + n * 86400),
+                              "Experience": {"Min": "4", "Max": "9"}, "keywords": "Python,SQL", "JdURL": f"https://www.naukrigulf.com/{slug(title(n))}-jobs-in-dubai-uae-in-x-4-to-9-years-n-cd-1-jid-{900 + n}"}} for n in range(count)]}
+
+
+def gulftalent_page(count: int = 3) -> str:
+    rows = [f'<tr class="content-visibility-auto"><td><p><a class="ga-job-click" href="/uae/jobs/{slug(title(n))}-{600000 + n}" >\n {title(n)}\n</a>\n<span class="gt-icon-box"></span></p>\n{company(n)}\n</td>'
+            '<td><a href="/uae/jobs/city/abu-dhabi"><span title="Abu Dhabi, UAE">\nAbu Dhabi</span></a></td><td class="col-sm-4">\n26 Dec\n</td></tr>\n' for n in range(count)]
+    return "<table><thead><tr><th>Position</th></tr></thead><tbody>" + "".join(rows) + "</tbody></table>"
+
+
 def hellowork_page(count: int = 12) -> str:
     cards = [f'<li data-id-storage-target="item"\n    data-id-storage-item-id="{7000 + n}">\n<header>'
              f'<a href="/fr-fr/emplois/{7000 + n}.html"\n   data-cy="offerTitle" title="{title(n)} H/F - {company(n)}">\n'

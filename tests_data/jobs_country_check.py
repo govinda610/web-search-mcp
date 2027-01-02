@@ -96,6 +96,21 @@ async def main():
     assert ok >= len(rows) * 0.8, ok
     print(f"bayt OK {len(rows)} rows, {ok} complete; first:", jobs_country_jobline(rows[0]))
 
+    # Singapore's and the Gulf's own APIs, and GulfTalent's table
+    jobs_country.http = patch_http_for({"mycareersfuture": json.dumps(made_up.mycareersfuture_answer()), "naukrigulf": json.dumps(made_up.naukrigulf_answer())})
+    rows = await jobs_country.mycareersfuture_jobs("data scientist")
+    assert (rows[0]["salary"], rows[0]["location"], rows[1]["location"], rows[0]["date"]) == ("SGD 7,000-11,000 monthly", "D01 Raffles Place, Singapore", "Singapore", "2026-12-30"), rows[0]
+    rows = await jobs_country.naukrigulf_jobs("data scientist")
+    assert rows[0]["date"] > rows[-1]["date"] and (rows[0]["exp"], rows[0]["skills"]) == ("4-9 years", ["Python", "SQL"]), rows[0]
+    async def fake_gulf(url, site):
+        await asyncio.sleep(0)
+        assert "/uae/jobs/title/data-scientist" in url, url
+        return made_up.gulftalent_page()
+    jobs_country._page = fake_gulf
+    rows = await jobs_country.gulftalent_jobs("data scientist", "United Arab Emirates")
+    assert len(rows) == 3 and rows[0]["location"] == "Abu Dhabi, UAE" and rows[0]["company"] == made_up.company(0) and rows[0]["date"].endswith("-12-26"), rows[0]
+    print("Singapore and Gulf OK")
+
     # hellowork: HTML cards
     async def fake_hw(url, site):
         await asyncio.sleep(0)

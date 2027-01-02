@@ -21,19 +21,20 @@ serves it to any logged-out visitor:
  - hellowork.com (hellowork, France): last resort, HTML cards of
    https://www.hellowork.com/fr-fr/emploi/recherche.html?k=..&l=.. — stable data-cy markers
    (offerTitle, localisationCard, contractCard), href /fr-fr/emplois/<id>.html, "il y a N jours" dates.
+ - mycareersfuture.gov.sg (Singapore) and naukrigulf.com (the Gulf): the JSON APIs their own pages use, list and detail.
+ - gulftalent.com (the Gulf): one HTML table per job title. Detail reader: the page's schema.org JobPosting.
 Rejected while probing: stepstone.de and totaljobs.com (browser-rendered HTML cards with hashed element
 classes, nothing structured — dropped as messy); cv-library.co.uk (same, and no job-card markers at all);
 arbeitsagentur.de (the keyless OAuth token endpoint api-con.arbeitsagentur.de currently serves a
 "Wartungsarbeiten" maintenance page, so its published client credentials can't get a token — retry when the
 service is back); welcometothejungle.com (the results page is a React Server Components shell with no job
-data server-side, and its search API needs a key); mycareersfuture.sg (JS shell, API unknown); naukrigulf and
-gulftalent (JS shells / no stable search URL found); dubizzle (login-walled); usajobs (needs a free API key,
+data server-side, and its search API needs a key); dubizzle (login-walled); usajobs (needs a free API key,
 USAJOBS_KEY unset); ziprecruiter (bot wall); Daijob (AWS WAF challenge); GaijinPot Jobs (per-request JS
 challenge, bm-verify); Japan Dev (fully client-side, no embedded job data); InfoJobs Italia (InfoJobs left
 Italy — infojobs.it is a farewell page); Job Bank Canada (jobsearch.aspx 404s even with browser headers);
 Eluta (HTTP 403).
 """
-from urllib.parse import urljoin
+from urllib.parse import urlencode, urljoin
 import json
 import re
 import time
@@ -466,12 +467,135 @@ async def hellowork_detail(url: str) -> dict | None:
                    d.get("skills"), d.get("description"))
 
 
+# ---------------------------------------------------------------- mycareersfuture.gov.sg (Singapore, keyless JSON API)
+
+async def mycareersfuture_jobs(query: str, location: str = "", limit: int = 25, posted_within: int = 0, sort: str = "date",
+                               page: int = 1) -> list:
+    """Singapore's state job portal: employers must advertise there before they may ask for a work pass for somebody from abroad.
+    Nearly every row names its pay."""
+    import jobs
+    found = (await http(f"https://api.mycareersfuture.gov.sg/v2/search?limit={min(limit, 100)}&page={max(1, page) - 1}", timeout=20,
+                        json_body={"search": query, **({"sortBy": ["new_posting_date"]} if sort == "date" else {})})).json()
+    return [jobs._job("mycareersfuture", d.get("title"), _mcf_company(d), _mcf_place(d), d["metadata"]["jobDetailsUrl"], (d["metadata"].get("newPostingDate") or "")[:10],
+                      salary=_mcf_pay(d), skills=[s["skill"] for s in d.get("skills") or []]) for d in found.get("results", [])]
+
+
+def _mcf_company(d: dict) -> str:
+    return ((d.get("hiringCompany") or d.get("postedCompany")) or {}).get("name") or ""
+
+
+def _mcf_place(d: dict) -> str:
+    near = ((d.get("address") or {}).get("districts") or [{}])[0].get("location") or ""
+    return "Singapore" if near in ("", "Islandwide") else f"{near}, Singapore"
+
+
+def _mcf_pay(d: dict) -> str:
+    pay = d.get("salary") or {}
+    if not pay.get("maximum"):
+        return ""
+    return f"SGD {pay.get('minimum') or 0:,}-{pay['maximum']:,} {((pay.get('type') or {}).get('salaryType') or 'Monthly').lower()}"
+
+
+async def mycareersfuture_detail(url: str) -> dict | None:
+    """A job page (/job/<category>/<slug>-<32 hex digits>), from the same API."""
+    number = re.search(r"mycareersfuture\.gov\.sg/job/\S*?([0-9a-f]{32})(?:[?#/]|$)", url)
+    if not number:
+        return None
+    d = (await http(f"https://api.mycareersfuture.gov.sg/v2/jobs/{number[1]}", timeout=20)).json()
+    dates, years = d.get("metadata") or {}, d.get("minimumYearsExperience")
+    return _detail(url, d.get("title"), _mcf_company(d), _mcf_place(d),
+                   [_mcf_pay(d), f"{years}+ years" if years else "", *(kind["employmentType"] for kind in d.get("employmentTypes") or []), f"posted {dates.get('newPostingDate')}",
+                    f"closes {dates.get('expiryDate')}", f"status: {(d.get('status') or {}).get('jobStatus')}"],
+                   [s["skill"] for s in d.get("skills") or []], "\n".join(filter(None, [d.get("description"), d.get("otherRequirements")])))
+
+
+# ---------------------------------------------------------------- naukrigulf.com (the Gulf, the site's own JSON API)
+
+_GULF = {"appid": "205", "systemid": "2323", "Accept": "application/json"}  # what its own pages send
+
+
+async def naukrigulf_jobs(query: str, location: str = "", limit: int = 25, posted_within: int = 0, sort: str = "date",
+                          page: int = 1) -> list:
+    """Naukri's site for the Gulf; no location: the UAE. Its own order is by relevance, so sort "date" orders the page it returns."""
+    import jobs
+    found = (await http("https://www.naukrigulf.com/spapi/jobapi/search?" + urlencode({"Keywords": query, "Location": location or "uae", "Limit": min(limit, 50), "Offset": (max(1, page) - 1) * min(limit, 50),
+                                                                                       "pageNo": max(1, page)}), timeout=25, headers=_GULF)).json()
+    rows = [row["Job"] for row in found.get("Jobs") or [] if row.get("Job")]
+    if sort == "date":
+        rows.sort(key=lambda d: int(d.get("LatestPostedDate") or 0), reverse=True)
+    return [jobs._job("naukrigulf", d.get("Designation"), (d.get("Company") or {}).get("Name") or "", d.get("Location"), d.get("JdURL") or "", _day(d.get("LatestPostedDate")),
+                      exp=_gulf_years(d.get("Experience") or {}), skills=(d.get("keywords") or "").split(",")) for d in rows]
+
+
+def _day(seconds) -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime(int(seconds))) if seconds else ""
+
+
+def _gulf_years(years: dict) -> str:
+    low, high = (years.get(key) or years.get(f"{key}Experience") or "" for key in ("Min", "Max"))
+    return f"{low}-{high} years" if low and high else ""
+
+
+async def naukrigulf_detail(url: str) -> dict | None:
+    """A job page (...-jid-<number>), from the same API."""
+    number = re.search(r"naukrigulf\.com/\S*-jid-(\d+)", url)
+    if not number:
+        return None
+    d = (await http(f"https://www.naukrigulf.com/spapi/jobs/{number[1]}", timeout=25, headers=_GULF)).json().get("Job") or {}
+    pay, want = d.get("Compensation") or {}, d.get("DesiredCandidate") or {}
+    money = f"{pay.get('jobMinCurrency') or ''} {pay['MinCtc']}-{pay.get('MaxCtc')}".strip() if pay.get("MinCtc") and pay.get("IsCtcHidden") != "true" else ""
+    return _detail(url, d.get("Designation"), (d.get("Company") or {}).get("Name"), d.get("Location"),
+                   [money, _gulf_years(want.get("Experience") or {}), d.get("employmentType"), d.get("locationType"), f"posted {_day(pay.get('LatestPostedDate'))}", "closed" if d.get("isExpired") else ""],
+                   ((d.get("Other") or {}).get("Keywords") or "").split(","), "\n".join(filter(None, [d.get("Description"), want.get("Profile")])))
+
+
+# ---------------------------------------------------------------- gulftalent.com (the Gulf, a plain table)
+
+async def gulftalent_jobs(query: str, location: str = "", limit: int = 25, posted_within: int = 0, sort: str = "date",
+                          page: int = 1) -> list:
+    """gulftalent.com's page for a job title: one table with title, company, city and day, the whole Gulf unless a country is named. No pages."""
+    import jobs
+    place = _slug(location).replace("united-arab-emirates", "uae")
+    country = place if place in ("uae", "saudi-arabia", "qatar", "oman", "bahrain", "kuwait") else ""
+    if page > 1:
+        return []
+    text = await _page(f"https://www.gulftalent.com/{country + '/' if country else ''}jobs/title/{_slug(query)}", "gulftalent.com")
+    out = []
+    for row in re.findall(r"<tr\b.*?</tr>", text, re.S):
+        link = re.search(r'href="(/[a-z-]+/jobs/[a-z0-9-]+-\d{5,})"\s*>(.*?)</a>(.*?)</td>', row, re.S)
+        if not link:
+            continue
+        place, day = re.search(r'<span title="([^"]+)"', row), re.search(r">\s*(\d{1,2} [A-Z][a-z]{2})\s*<", row)
+        out.append(jobs._job("gulftalent", link[2], re.sub(r"<[^>]+>", " ", link[3]), place[1] if place else "", "https://www.gulftalent.com" + link[1], _this_year(day[1]) if day else ""))
+    return out[:limit]
+
+
+def _this_year(day: str) -> str:
+    """"26 Dec" as a date: the last one that isn't in the future."""
+    now = time.gmtime()
+    for year in (now.tm_year, now.tm_year - 1):
+        date = time.strptime(f"{day} {year}", "%d %b %Y")
+        if date <= now:
+            return time.strftime("%Y-%m-%d", date)
+    return ""
+
+
+async def gulftalent_detail(url: str) -> dict | None:
+    """A gulftalent.com job page as its schema.org JobPosting."""
+    import jobs_structured
+    if not re.search(r"gulftalent\.com/[a-z-]+/jobs/[a-z0-9-]+-\d{5,}", url):
+        return None
+    return jobs_structured.jobposting(await _page(url, "gulftalent.com"))
+
+
 SOURCES = {"jobup": jobup_jobs, "reed": reed_jobs, "jobstreet": jobstreet_jobs, "seek": seek_jobs,
-           "dice": dice_jobs, "bayt": bayt_jobs, "hellowork": hellowork_jobs}
+           "dice": dice_jobs, "bayt": bayt_jobs, "hellowork": hellowork_jobs,
+           "mycareersfuture": mycareersfuture_jobs, "naukrigulf": naukrigulf_jobs, "gulftalent": gulftalent_jobs}
 
 DETAIL = {"jobup.ch": jobup_detail, "reed.co.uk": reed_detail, "sg.jobstreet.com": jobstreet_detail,
           "seek.com.au": seek_detail, "dice.com": dice_detail, "bayt.com": bayt_detail,
-          "hellowork.com": hellowork_detail}
+          "hellowork.com": hellowork_detail,
+          "mycareersfuture.gov.sg": mycareersfuture_detail, "naukrigulf.com": naukrigulf_detail, "gulftalent.com": gulftalent_detail}
 
-COUNTRY = {"ch": ["jobup"], "uk": ["reed"], "sg": ["jobstreet"], "au": ["seek"], "us": ["dice"],
-           "ae": ["bayt"], "fr": ["hellowork"]}
+COUNTRY = {"ch": ["jobup"], "uk": ["reed"], "sg": ["jobstreet", "mycareersfuture"], "au": ["seek"], "us": ["dice"],
+           "ae": ["bayt", "naukrigulf", "gulftalent"], "fr": ["hellowork"]}
