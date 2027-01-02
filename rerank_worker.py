@@ -7,8 +7,10 @@ import sys
 
 def main() -> None:
     try:
+        import onnxruntime
         import rerank
 
+        onnxruntime.disable_telemetry_events()  # it reports usage to Microsoft, and that code crashed this process twice on exit
         model = rerank.make_model()
     except Exception as e:  # noqa: BLE001 - the parent falls back to BM25
         print(json.dumps({"error": f"{type(e).__name__}: {e}"[:300]}), flush=True)

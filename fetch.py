@@ -264,8 +264,7 @@ def _drops_cards(html: str, markdown: str) -> bool:
 
     from lxml import etree, html as lhtml
     try:
-        with product_facts.LXML:
-            doc = lhtml.fromstring(html)
+        doc = lhtml.fromstring(html)
     except (etree.ParserError, ValueError):
         return False
     groups: dict = defaultdict(list)
@@ -297,7 +296,9 @@ def to_text(url: str, content_type: str, body: bytes) -> str:
         html = body.decode("utf-8", errors="replace")
         listing = _listing_text(html)
         shown = len(_PRICE.findall(listing))
-        if (shown >= 10 and shown >= 10 * len(_PRICE.findall(markdown or ""))) or _drops_cards(html, markdown or ""):
+        with product_facts.LXML:
+            cards_missing = _drops_cards(html, markdown or "")
+        if (shown >= 10 and shown >= 10 * len(_PRICE.findall(markdown or ""))) or cards_missing:
             # a listing (shop, quotes, results): the article extractor drops repeated cards as boilerplate
             front = (markdown or "").split("\n---", 1)[0] + "\n---\n" if (markdown or "").startswith("---") else ""
             return front + listing

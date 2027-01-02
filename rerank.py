@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 from collections import Counter, OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import genuine
@@ -29,6 +30,9 @@ _SCORE_CACHE_SIZE = 5000  # (query, passage) pairs kept
 _scores: OrderedDict[str, float] = OrderedDict()  # LRU
 _score_lock = threading.Lock()
 _load_lock = threading.Lock()  # pages are reranked in parallel threads; load the model once
+_queue = ThreadPoolExecutor(1, thread_name_prefix="rerank")  # every request shares one model, so scoring waits its turn here
+MODEL_WAIT = 6  # seconds a request waits for its scores (normally 1-3); after that it takes BM25's order, so many at once slow nobody down for long
+_late = None  # the scoring job that outlasted MODEL_WAIT: until it ends the model is stuck, so nobody waits for it
 _infer_lock = threading.Lock()  # concurrent ONNX runs each keep their own multi-hundred-MB arena; run one at a time
 
 
@@ -177,6 +181,25 @@ def _run(model, query: str, texts: list[str]) -> list[float]:
     return [scores[k] for k in keys]
 
 
+def _model_scores(query: str, texts: list[str]) -> list[float] | None:
+    """Cross-encoder scores, or None when the model can't load or doesn't get to them within MODEL_WAIT: callers then
+    use BM25. Scoring that has begun is finished anyway and remembered, so the same question again gets it."""
+    global _late
+    if _late is not None and not _late.done():
+        return None
+
+    def score():
+        model = _load_model()
+        return None if model is None else _run(model, query, texts)
+    job = _queue.submit(score)
+    try:
+        return job.result(MODEL_WAIT)
+    except TimeoutError:
+        if not job.cancel():  # it is the one running, not one in the queue
+            _late = job
+        return None
+
+
 def _tokenize(text: str) -> list[str]:
     return re.findall(r"\w+", text.lower())
 
@@ -203,17 +226,21 @@ def _bm25(query: str, passages: list[str], top_k: int) -> list[tuple[float, str]
 
 def rerank(query: str, passages: list[str], top_k: int = 8) -> list[tuple[float, str]]:
     """The top_k passages most relevant to query, each with its score (higher = more
-    relevant), best first. Cross-encoder when it loads; BM25 otherwise."""
+    relevant), best first. Cross-encoder when it answers in time; BM25 otherwise."""
+    return _rerank(query, passages, top_k)[0]
+
+
+def _rerank(query: str, passages: list[str], top_k: int) -> tuple[list[tuple[float, str]], bool]:
+    """rerank(), and whether the scores are the cross-encoder's."""
     if not passages:
-        return []
-    model = _load_model()
-    if model is None:
-        return _bm25(query, passages, top_k)
+        return [], False
     candidates = passages
     if len(candidates) > _CANDIDATE_CAP:  # BM25 shortlist keeps the cross-encoder call fast
         candidates = [p for _, p in _bm25(query, candidates, _CANDIDATE_CAP)]
-    scores = _run(model, query, candidates)
-    return sorted(zip(scores, candidates), key=lambda x: x[0], reverse=True)[:top_k]
+    scores = _model_scores(query, candidates)
+    if scores is None:
+        return _bm25(query, passages, top_k), False
+    return sorted(zip(scores, candidates), key=lambda x: x[0], reverse=True)[:top_k], True
 
 
 async def arerank(query: str, passages: list[str], top_k: int = 8) -> list[tuple[float, str]]:
@@ -260,7 +287,7 @@ def best_passages_scored(text: str, query: str, limit: int = 1500) -> tuple[str,
     if not chunks:
         return "", None
     order = {p: i for i, p in enumerate(chunks)}
-    ranked = rerank(query, chunks, top_k=len(chunks))
+    ranked, by_model = _rerank(query, chunks, top_k=len(chunks))
     picked, total = [], 0
     for _, p in ranked:
         if total + len(p) > limit and picked:
@@ -268,7 +295,7 @@ def best_passages_scored(text: str, query: str, limit: int = 1500) -> tuple[str,
         picked.append(p)
         total += len(p)
     picked.sort(key=lambda p: order[p])
-    return "\n\n".join(picked)[:limit], (ranked[0][0] if _model is not None else None)
+    return "\n\n".join(picked)[:limit], (ranked[0][0] if by_model else None)
 
 
 RESULT_FLOOR = -9.0  # cross-encoder logit of a result's title+snippet: -10.5 to -11.5 for unrelated pages (Bing's junk), +5 or more for a match; -9 kept 9 of 10 hand-labelled on-topic hits and dropped 36% of the junk in the hardest band
@@ -287,11 +314,11 @@ def _above_floor(order: list[int], score_of: dict[int, float]) -> list[int]:
 def on_topic_count(query: str, results: list[dict]) -> int | None:
     """How many search results clear RESULT_FLOOR for query; None when the cross-encoder is unavailable.
     Scores are cached, so rank_results on the same results costs nothing extra."""
-    model = _load_model()
-    if model is None or not query.isascii():
+    if not query.isascii():
         return None
     texts = [f"{r['title']}. {r.get('snippet', '')}"[:800] for r in results]
-    return sum(s >= RESULT_FLOOR for s in _run(model, query, texts)) if texts else 0
+    scores = _model_scores(query, texts)
+    return None if scores is None else sum(s >= RESULT_FLOOR for s in scores)
 
 
 def rank_results(query: str, results: list[dict], top: int = 25, genuine_mode: str = "") -> list[dict]:
@@ -306,10 +333,9 @@ def rank_results(query: str, results: list[dict], top: int = 25, genuine_mode: s
     bm25 = {t: s for s, t in _bm25(query, texts, len(texts))}
     by_bm25 = {i: rank for rank, i in enumerate(sorted(range(len(texts)), key=lambda i: -bm25[texts[i]]))}
     shortlist = sorted(range(len(results)), key=lambda i: -(1 / (60 + i) + 1 / (60 + by_bm25[i])))[:top]
-    model = _load_model()
-    if model is None:
+    scores = _model_scores(query, [texts[i] for i in shortlist])
+    if scores is None:
         return genuine.apply(query, [results[i] for i in shortlist], genuine_mode)
-    scores = _run(model, query, [texts[i] for i in shortlist])
     by_ce = {i: rank for rank, (_, i) in enumerate(sorted(zip(scores, shortlist), key=lambda x: -x[0]))}
     order = sorted(shortlist, key=lambda i: -(1 / (60 + i) + 1 / (60 + by_ce[i])))
     if query.isascii():  # the English cross-encoder scores other scripts as off-topic

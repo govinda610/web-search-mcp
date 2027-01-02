@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlparse
 
 from lxml import html as lxml_html
 
-LXML = threading.Lock()  # held while lxml parses: two threads at once can crash the whole server (lxml GH#594, fixed in 7.0)
+LXML = threading.RLock()  # held while lxml parses a page or its tree is read: two threads at once can crash the whole server (lxml GH#594, fixed in 7.0)
 
 RETAIL_PATH = re.compile(r"/(?:dp|gp/product|product|products|p|item|itm|ip)/|[?&](?:sku|asin|pid)=", re.IGNORECASE)
 
@@ -172,7 +172,8 @@ _ORDER = ("name", "brand", "price", "currency", "availability", "seller", "fulfi
 
 def block(url: str, html: bytes | str) -> str:
     """The facts as a short text block to put ahead of the page text, or "" when there are none."""
-    found = facts(url, html)
+    with LXML:
+        found = facts(url, html)
     if not found:
         return ""
     lines = [f"{k.replace('_', ' ')}: {found[k]}" for k in _ORDER if found.get(k)]

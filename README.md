@@ -1004,6 +1004,7 @@ uv run eval.py frames 20
   in use) run in a separate worker process, `rerank_worker.py`, which exits after 10 idle minutes: memory
   freed inside a long-lived Python process is never returned to the system, an exited process's is.
   A restart waits at most 5 s for open client streams, so an old process never lingers beside the new one.
+  All requests share one reranking model, one at a time; a request that waits over 6 seconds for it is ranked by keywords (BM25) instead.
 - Provider order, monthly limits, merge set: `config.json`
 - Usage ledger: `state/usage-YYYY-MM.json`
 - SearXNG binds to loopback only, JSON API enabled, limiter off

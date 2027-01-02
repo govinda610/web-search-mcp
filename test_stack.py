@@ -708,6 +708,19 @@ async def _check_rerank(ok):
     scored = rerank._bm25("capital of France", passages, 3)
     ok("bm25 fallback: orders the relevant passage first", scored[0][1].startswith("Paris"), str(scored))
 
+    real_run, real_wait = rerank._run, rerank.MODEL_WAIT  # many requests at once share one model: none waits long for it
+    rerank._run, rerank.MODEL_WAIT = lambda model, query, texts: time.sleep(1.5) or [0.0] * len(texts), 0.3
+    try:
+        t = time.monotonic()
+        got = await asyncio.gather(*(asyncio.to_thread(rerank.best_passages_scored, "\n\n".join(passages), "capital of France") for _ in range(8)))
+        first, t = time.monotonic() - t, time.monotonic()
+        again = rerank.rerank("capital of France", passages, 1)
+        ok("rerank: a busy model holds no request up; BM25's order is used", first < 1.2 and time.monotonic() - t < 0.2
+           and all(score is None for _, score in got) and again[0][1].startswith("Paris"), (round(first, 2), again))
+    finally:
+        rerank._run, rerank.MODEL_WAIT = real_run, real_wait
+        rerank._late.result()
+
     empty = rerank.rerank("anything", [], top_k=5)
     ok("rerank: empty passages -> empty result", empty == [])
 
