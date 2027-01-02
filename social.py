@@ -229,6 +229,8 @@ async def linkedin(parts: list[str], url: str, limit: int) -> str:
     signed-in user sees it."""
     if social_linkedin.is_post_list(parts):
         return await social_linkedin.post_list(url, limit)
+    if social_linkedin.is_connections(parts):
+        return await social_linkedin.connections(url, limit)
     out = []
     if parts[0] == "company":
         base = f"https://www.linkedin.com/company/{parts[1]}/"

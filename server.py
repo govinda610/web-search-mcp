@@ -1136,7 +1136,7 @@ async def social_fetch(
         'instagram.com/<user>/saved/<name>/<id> (one collection), instagram.com/<user>/reels, youtube.com/playlist?list=WL '
         '(Watch later), youtube.com/feed/playlists (saved playlists), youtube.com/@channel, x.com/i/bookmarks, '
         'linkedin.com/feed/ (the signed-in feed), linkedin.com/search/results/content/?keywords=<words>&sortBy="date_posted" '
-        '(posts, newest first; add &datePosted="past-24h" or "past-week"; each with author, headline, links, emails). Or a subreddit ("r/valheim"), a Reddit user ("u/spez"), a Reddit '
+        '(posts, newest first; add &datePosted="past-24h" or "past-week"; each with author, headline, links, emails), linkedin.com/mynetwork/invite-connect/connections/ (your connections, newest first). Or a subreddit ("r/valheim"), a Reddit user ("u/spez"), a Reddit '
         'search ("search: tokio runtime", "r/rust search: async runtime"), or a handle: "@karpathy" is X, '
         '"@jay.bsky.team" is Bluesky.'))],
     num_results: Annotated[int, Field(description=(

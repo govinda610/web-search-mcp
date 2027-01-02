@@ -88,6 +88,35 @@ _POSTS_JS = r"""async () => {
   return posts; }"""
 
 
+# The account's own connections, newest first: a card is the largest box around a person's links that holds nobody else.
+_CONNECTIONS_JS = r"""() => {
+  const at = a => a.href.split('?')[0], found = new Map();
+  for (const a of document.querySelectorAll('main a[href*="/in/"]')) {
+    const lines = a.innerText.split('\n').map(s => s.trim()).filter(Boolean), url = at(a);
+    if (!lines.length || found.has(url)) continue;
+    let card = a;
+    while (card.parentElement && [...card.parentElement.querySelectorAll('a[href*="/in/"]')].every(o => at(o) === url)) card = card.parentElement;
+    found.set(url, {id: url, name: lines[0], headline: lines.slice(1).join(' '), on: (card.innerText.match(/Connected on ([A-Z][a-z]+ \d+, \d{4})/) || [])[1] || ''});
+  }
+  return [...found.values()]; }"""
+
+
+def is_connections(parts: list[str]) -> bool:
+    """The signed-in account's own connections (linkedin.com/mynetwork/invite-connect/connections/)."""
+    return parts == ["mynetwork", "invite-connect", "connections"]
+
+
+async def connections(url: str, limit: int) -> str:
+    """Who the account is connected with, the newest first: one line each with the profile, name, headline and the day they connected."""
+    async with chrome.session(url, _HINT, settle=4) as page:
+        if re.search(r"/checkpoint|/authwall|/login", page.url):
+            return "LinkedIn stopped the read: it showed a login or checkpoint page. Complete it by hand in the agent Chrome, then call again."
+        found = await harvest.scroll_collect(page, _CONNECTIONS_JS, "id", limit, pause=_PAUSE)
+    people = found.items[:limit]
+    lines = [f"- {one['id']} · {one['name']} · {' '.join(one['headline'].split()) or '-'} · connected {one['on'] or '-'}" for one in people]
+    return "\n".join([f"LinkedIn connections, newest first: {len(people)}", *lines, found.note(limit)])
+
+
 def is_post_list(parts: list[str]) -> bool:
     """A content search (linkedin.com/search/results/content/) or the signed-in feed (linkedin.com/feed/)."""
     return parts[:3] == ["search", "results", "content"] or parts == ["feed"]
