@@ -280,6 +280,34 @@ def _similar(a: str, b: str) -> float:
     return len(ta & tb) / max(len(ta | tb), 1)
 
 
+_INDIA = {"bengaluru", "pune", "mumbai", "hyderabad", "chennai", "gurugram", "noida", "delhi", "kolkata", "ahmedabad", "kochi", "jaipur", "indore", "coimbatore", "thiruvananthapuram"}
+_SAME_PLACE = {"bangalore": "bengaluru", "gurgaon": "gurugram", "bombay": "mumbai", "ind": "india", "usa": "us", "uk": "kingdom"}
+_NO_CITY = {"india", "us", "united", "states", "kingdom", "karnataka", "maharashtra", "telangana", "tamil", "nadu", "haryana", "uttar", "pradesh", "greater", "area", "region", "metropolitan", "division", "city",
+            "office", "new", "san", "remote", "hybrid", "onsite", "on", "site", "in", "ka", "mh", "ts", "tg", "tn", "hr", "up", "ca", "ny", "wa", "tx", "ma", "apac", "emea"}
+_LEVEL = {"intern": "intern", "internship": "intern", "graduate": "junior", "junior": "junior", "jr": "junior", "associate": "associate", "senior": "senior", "sr": "senior", "staff": "staff", "principal": "principal",
+          "lead": "lead", "manager": "manager", "director": "director", "head": "head", "vp": "vp", "ii": "2", "2": "2", "iii": "3", "3": "3", "iv": "4", "4": "4"}
+
+
+def _place(text: str) -> set:
+    words = {_SAME_PLACE.get(w, w) for w in re.findall(r"[a-z]{2,}", text.lower())}
+    return words | ({"india"} if words & _INDIA else set())
+
+
+def elsewhere(one: str, other: str) -> bool:
+    """Whether two places can't be the same job: another country, or another city of the same one. What isn't clear ("2 Locations", "Remote", nothing) is not elsewhere."""
+    a, b = _place(one), _place(other)
+    if not a or not b or any(re.search(r"\d+ locations|multiple|various|anywhere|worldwide", text, re.I) for text in (one, other)):
+        return False
+    if not a & b:
+        return not ({"remote"} & (a | b))
+    cities = a - _NO_CITY, b - _NO_CITY
+    return bool(cities[0] and cities[1]) and not cities[0] & cities[1]
+
+
+def same_level(one: str, other: str) -> bool:
+    return {_LEVEL[w] for w in re.findall(r"[a-z0-9]+", one.lower()) if w in _LEVEL} == {_LEVEL[w] for w in re.findall(r"[a-z0-9]+", other.lower()) if w in _LEVEL}
+
+
 def link_in_text(desc: str) -> str:
     """An applicant-system link written into the description itself ("Apply at https://...")."""
     for u in _URL.findall(desc or ""):
@@ -290,17 +318,20 @@ def link_in_text(desc: str) -> str:
 
 
 async def match_on_board(title: str, company: str, location: str = "") -> str:
-    """The company's own posting for this title, found on its public board by title and place ("" when none is close)."""
+    """The company's own posting for this title, found on its public board by title and place ("" when none is close: no link is better than another job's)."""
     try:
         rows = await board_jobs(company, title, "", 60)
     except Exception:  # noqa: BLE001 - no public board for this company: nothing to match
         return ""
     best, score = None, 0.0
     for r in rows:
-        sim = _similar(title, r["title"]) + (0.15 if location and _tokens(location) & _tokens(r["location"]) else 0)
+        sim = _similar(title, r["title"])
+        if sim < 0.6 or not same_level(title, r["title"]) or elsewhere(location, r["location"] or ""):
+            continue
+        sim += 0.15 if location and _tokens(location) & _tokens(r["location"] or "") else 0  # of two alike, the one in the same place
         if sim > score:
             best, score = r, sim
-    return best["url"] if best and score >= 0.6 else ""
+    return best["url"] if best else ""
 
 
 async def match_by_search(title: str, company: str) -> str:
@@ -315,7 +346,7 @@ async def match_by_search(title: str, company: str) -> str:
         url = it.get("url", "")
         on_ats = bool(parse_job_url(url))
         own = bool(co) and co in re.sub(r"[^a-z0-9]", "", (urlparse(url).hostname or "").lower())
-        if (on_ats or own) and is_company_host(url) and _similar(title, it.get("title", "")) >= 0.5:
+        if (on_ats or own) and is_company_host(url) and _similar(title, it.get("title", "")) >= 0.5 and same_level(title, it.get("title", "")):
             return url
     return ""
 

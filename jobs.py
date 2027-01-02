@@ -729,6 +729,8 @@ async def _follow_note(url: str, d: dict, max_chars: int) -> str:
     if own is None:
         return (f"\n\n== company's own posting ==\n{target} (found via {how}). Not a system with an open API: read it with "
                 f"fetch_page, or open it with the browser tool (browser action='open') to see the form and apply.")
+    if "the page's" not in how and "description" not in how and jobs_company.elsewhere(d.get("location") or "", own.get("location") or ""):
+        return f"\n\n== company's own posting ==\nnot found: the nearest one on the company's site is for {own['location']}, not {d['location']}."
     own["url"] = target
     own["company"] = d.get("company") or own["company"]  # the aggregator's name for it beats a Workday tenant code
     return f"\n\n== company's own posting (found via {how}) ==\n" + _detail_text(own, max_chars)

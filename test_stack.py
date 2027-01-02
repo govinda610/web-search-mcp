@@ -2104,13 +2104,19 @@ async def jobs_company_tests():
 
         # an aggregator job -> the company's own posting
         async def fake_board(company, query="", location="", limit=20):
-            return [jobs._job("greenhouse", "Machine Learning Engineer", company, "Bengaluru", "https://job-boards.greenhouse.io/acme/jobs/12"),
+            return [jobs._job("greenhouse", "Machine Learning Engineer", company, "Bengaluru", "https://job-boards.greenhouse.io/acme/jobs/11"),
+                    jobs._job("greenhouse", "Senior Machine Learning Engineer", company, "Tel Aviv, Israel", "https://job-boards.greenhouse.io/acme/jobs/10"),
+                    jobs._job("greenhouse", "Sr. Machine Learning Engineer", company, "IN - Bangalore", "https://job-boards.greenhouse.io/acme/jobs/12"),
                     jobs._job("greenhouse", "Sales Manager", company, "Bengaluru", "https://job-boards.greenhouse.io/acme/jobs/99")]
         real_board = jc.board_jobs
         jc.board_jobs = fake_board
         try:
             url, how = await jc.company_posting("Senior Machine Learning Engineer", "Acme", "Bengaluru")
-            ok("jobs company: same title on the company's board -> its URL", url.endswith("/jobs/12") and "board" in how, (url, how))
+            ok("jobs company: same title, level and place on the company's board -> its URL", url.endswith("/jobs/12") and "board" in how, (url, how))
+            ok("jobs company: another city's posting is no match", await jc.match_on_board("Senior Machine Learning Engineer", "Acme", "Pune, India") == "")
+            places = [("Bengaluru, Karnataka, India", "India, Bangalore", 0), ("Pune, India", "IN-KA-Bengaluru", 1), ("Pune", "Jersey City, NJ", 1), ("India", "Hyderabad", 0), ("Singapore", "2 Locations", 0),
+                      ("Zurich, Switzerland", "Amsterdam, Netherlands", 1), ("Remote, India", "India, Remote", 0), ("India", "Remote", 0), ("", "Pune", 0), ("New York, NY", "San Francisco, CA", 1)]
+            ok("jobs company: what counts as another place", [(a, b) for a, b, far in places if jc.elsewhere(a, b) != bool(far)] == [], [(a, b) for a, b, far in places if jc.elsewhere(a, b) != bool(far)])
             import websearch
 
             real_search = websearch._search
