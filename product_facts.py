@@ -8,9 +8,12 @@ Everything returned is a plain "label: value" line; nothing is guessed, and a fi
 """
 import json
 import re
+import threading
 from urllib.parse import parse_qs, urlparse
 
 from lxml import html as lxml_html
+
+LXML = threading.Lock()  # held while lxml parses: two threads at once can crash the whole server (lxml GH#594, fixed in 7.0)
 
 RETAIL_PATH = re.compile(r"/(?:dp|gp/product|product|products|p|item|itm|ip)/|[?&](?:sku|asin|pid)=", re.IGNORECASE)
 
@@ -148,7 +151,8 @@ def facts(url: str, html: bytes | str) -> dict:
     if not (RETAIL_PATH.search(parsed.path + "?" + parsed.query) or seller_page):
         return {}
     try:
-        tree = lxml_html.fromstring(html if isinstance(html, bytes) else html.encode("utf-8", "ignore"))
+        with LXML:
+            tree = lxml_html.fromstring(html if isinstance(html, bytes) else html.encode("utf-8", "ignore"))
     except (ValueError, lxml_html.etree.ParserError):
         return {}
     if seller_page:

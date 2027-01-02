@@ -264,7 +264,8 @@ def _drops_cards(html: str, markdown: str) -> bool:
 
     from lxml import etree, html as lhtml
     try:
-        doc = lhtml.fromstring(html)
+        with product_facts.LXML:
+            doc = lhtml.fromstring(html)
     except (etree.ParserError, ValueError):
         return False
     groups: dict = defaultdict(list)
@@ -290,8 +291,9 @@ def to_text(url: str, content_type: str, body: bytes) -> str:
     if "html" in content_type or body.lstrip()[:1] == b"<":
         import trafilatura  # imported on first use: it costs 18 MB of memory the idle server doesn't need
 
-        markdown = trafilatura.extract(body, url=url, output_format="markdown",
-                                       with_metadata=True, include_comments=False)
+        with product_facts.LXML:
+            markdown = trafilatura.extract(body, url=url, output_format="markdown",
+                                           with_metadata=True, include_comments=False)
         html = body.decode("utf-8", errors="replace")
         listing = _listing_text(html)
         shown = len(_PRICE.findall(listing))

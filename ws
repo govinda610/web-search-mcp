@@ -640,7 +640,7 @@ def request_for(command: str, rest: list[str]) -> tuple[str, dict]:
         tool, args, needed = "prices", {"query": " ".join(words), "history": history, **o}, bool(words)
     elif command == "jobs":  # ws jobs QUERY [--in PLACE] [--sources a,b] [--days N] [--sort relevance] | ws jobs --url JOB_URL [--follow]
         follow = "--follow" in rest
-        words, o = parse([w for w in rest if w != "--follow"], {"--in": "location", "--sources": "sources", "--days": "posted_within",
+        words, o = parse([w for w in rest if w != "--follow"], {"--in": "location", "--location": "location", "--sources": "sources", "--days": "posted_within",
                                                                 "-n": "num_results", "--url": "url", "--company": "company",
                                                                 "--page": "page", "--start": "start", "--sort": "sort"})
         if "--interviews" in rest:
@@ -649,6 +649,8 @@ def request_for(command: str, rest: list[str]) -> tuple[str, dict]:
         if "--salary" in rest:
             words = [w for w in words if w != "--salary"]
             o["salary"] = True
+        if unknown := next((w for w in words if re.fullmatch(r"--?[a-z][a-z-]*", w)), ""):  # or it would be searched for as a word
+            die(f"ws jobs has no {unknown}. It knows --in PLACE, --sources a,b, --days N, -n N, --page N, --sort relevance, --company NAME, --url URL [--follow], --salary, --interviews")
         if isinstance(o.get("sources"), str):
             o["sources"] = [x.strip() for x in o["sources"].split(",") if x.strip()]
         for key in ("posted_within", "page", "start"):

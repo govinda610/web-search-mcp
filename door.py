@@ -17,13 +17,14 @@ import secrets
 import signal
 import threading
 import time
+import zlib
 from base64 import b64decode
 from urllib.parse import parse_qsl, unquote_plus, urlparse
 
 KINDS = ("Document", "XHR", "Fetch", "Ping", "Other")
 READS = {"GET", "HEAD", "OPTIONS"}
 # Proves a browser, measures a visit: never waits. With something of the person's in it, a measuring one is dropped.
-PROVES = re.compile(r"^([\w-]+\.)*(recaptcha\.net|hcaptcha\.com|challenges\.cloudflare\.com|arkoselabs\.com|funcaptcha\.com|captcha-delivery\.com|datadome\.co|friendlycaptcha\.(com|eu)|seondnsresolve\.com)/"
+PROVES = re.compile(r"^([\w-]+\.)*(recaptcha\.net|hcaptcha\.com|challenges\.cloudflare\.com|arkoselabs\.com|funcaptcha\.com|captcha-delivery\.com|datadome\.co|friendlycaptcha\.(com|eu)|seondnsresolve\.com|px-cloud\.net|protechts\.net|perimeterx\.net)/"
                     r"|^(www\.)?(google|gstatic)\.com/recaptcha/|^[^/]+/cdn-cgi/", re.I)
 MEASURES = re.compile(r"(^|\.)(google-analytics\.com|analytics\.google\.com|doubleclick\.net|googlesyndication\.com|googleadservices\.com|googletagmanager\.com|facebook\.net|"
                       r"px\.ads\.linkedin\.com|alb\.reddit\.com|hotjar\.(com|io)|mixpanel\.com|segment\.(io|com)|fullstory\.com|clarity\.ms|sentry\.io|nr-data\.net|datadoghq(-browser-agent)?\.com|"
@@ -33,6 +34,7 @@ SECRET_KEY = re.compile(r"passw|passcode|secret|otp\b|csrf|xsrf|verificationcode
 ASK_WAIT = float(os.environ.get("BROWSER_DOOR_WAIT", "45"))  # seconds a page may wait for the answer
 NOBODY = 15  # seconds since the last look at the questions: nobody is there to answer
 BODY = 60_000  # characters of a request that are shown
+UNPACKED = 4_000_000  # bytes of a packed request that are looked at
 TREE_FOR = 20  # seconds a frame's tab is remembered
 HAND = 45  # seconds after the person's own click or key that what their page sends counts as sent by them (captcha and checks included)
 AFTER_US = 5  # ...when their click came this long after the agent's last step: a click to stop it is no yes to what the agent did
@@ -84,10 +86,18 @@ def same_site(one: str, other: str) -> bool:
 
 
 def body_of(request: dict) -> str:
-    if request.get("postData"):
-        return request["postData"]
     parts = b"".join(b64decode(part["bytes"]) for part in request.get("postDataEntries", []) if part.get("bytes"))
-    return parts.decode("utf-8", "replace")
+    if parts[:2] == b"\x1f\x8b":  # packed by the page itself (LinkedIn does): what leaves is what is inside
+        with contextlib.suppress(zlib.error):
+            return zlib.decompressobj(31).decompress(parts, UNPACKED).decode("utf-8", "replace")
+    return request.get("postData") or parts.decode("utf-8", "replace")
+
+
+def is_event_log(host: str, path: str, body: str) -> bool:
+    """LinkedIn's log of what was looked at and how long it took: {"clientContext", "requests": [{"payload": {"name": "PageViewEvent", "payload": "..."}}]}, sent every few
+    seconds to an address of random letters. Nothing it does (a message, an invitation, an application) goes that way."""
+    names = re.findall(r'"payload": ?\{"name": ?"(\w+)"', body)
+    return host.endswith("linkedin.com") and path.count("/") == 1 and body.startswith('{"clientContext"') and bool(names) and all(name.endswith("Event") for name in names)
 
 
 def without_secrets(body: str, secret_values: list[str]) -> str:
@@ -414,7 +424,7 @@ class Door:
         self.waiting[tab] = self.waiting.get(tab, 0) + 1
         try:
             page = await self._page(event, tab)
-            if MEASURES.search(place.hostname or "") or MEASURES.search(f"{place.hostname}{place.path}"):
+            if MEASURES.search(place.hostname or "") or MEASURES.search(f"{place.hostname}{place.path}") or is_event_log(place.hostname or "", place.path, body_of(request)):
                 if page["carries"][0]:
                     return await self.call("Fetch.failRequest", requestId=number, errorReason="BlockedByClient")
                 return await self.call("Fetch.continueRequest", requestId=number)

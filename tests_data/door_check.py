@@ -127,6 +127,13 @@ async def main():
         ok("a captcha goes through unasked", GOT == ["POST /cdn-cgi/x"] and not seen, GOT)
         await step("fetch('/applications/recaptcha/submit',{method:'POST',body:'x'}).catch(()=>0)&&1")
         ok("an address that only has such a word in it doesn't", not GOT and len(seen) == 1, GOT)
+        packed = """new Response(new Blob([JSON.stringify({clientContext:{}, requests:[{payload:{name:'%s', payload:'e30='}}]})]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer().then((body) => fetch('/to11yX', {method:'POST', body})).catch(()=>0)&&1"""
+        await step(packed % "PageViewEvent")
+        ok("a packed request is shown unpacked", not GOT and '"PageViewEvent"' in seen[0]["body"], (GOT, seen and seen[0]["body"][:80]))
+        log = json.dumps({"clientContext": {}, "requests": [{"payload": {"name": "PageViewEvent", "payload": "e30="}}]})
+        ok("LinkedIn's log of what was looked at is known", door.is_event_log("www.linkedin.com", "/to11yX", log))
+        ok("...and nothing else is taken for it", not any((door.is_event_log("www.linkedin.com", "/to11yX", log.replace("PageViewEvent", "SendMessage")), door.is_event_log("www.linkedin.com", "/voyager/api/messages", log),
+                                                             door.is_event_log("evil.example", "/to11yX", log), door.is_event_log("www.linkedin.com", "/to11yX", '{"message": "Hi"}'))))
         await page.evaluate("document.body.insertAdjacentHTML('beforeend', '<fieldset><legend>Do you need a visa?</legend><label><input type=radio name=v value=1>Yes</label><label><input type=radio name=v value=0 checked>No</label></fieldset><label><input type=checkbox checked>I agree</label>')")
         await step("fetch('/v',{method:'POST',body:'x'}).catch(()=>0)&&1")
         ok("a chosen option is told with its question", ["Do you need a visa?", "No"] in seen[0]["values"] and ["I agree", "ticked"] in seen[0]["values"], seen[0]["values"])
