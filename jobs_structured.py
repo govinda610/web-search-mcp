@@ -30,6 +30,12 @@ def _name(v) -> str:
     return str(v.get("name", "")) if isinstance(v, dict) else str(v or "")
 
 
+def _open_to(req) -> str:
+    """Every place a remote job can be done from: "Canada, India, United States"."""
+    places = [_place(one) or _name(one) for one in (req if isinstance(req, list) else [req]) if one]
+    return ", ".join(dict.fromkeys(place for place in places if place))
+
+
 def _place(loc) -> str:
     """A JobPosting's jobLocation (one or several Places) as 'City, Region, Country'."""
     out = []
@@ -91,7 +97,7 @@ def jobposting(html: str) -> dict | None:
             facts = [_salary(node.get("baseSalary") or node.get("estimatedSalary")),
                      ", ".join(emp) if isinstance(emp, list) else str(emp or ""),
                      "remote" if remote else "",
-                     f"open to: {_place(req) or _name(req)}" if req else "",
+                     f"open to: {_open_to(req)}" if _open_to(req) else "",
                      f"posted {str(node.get('datePosted', ''))[:10]}" if node.get("datePosted") else "",
                      f"apply by {str(node.get('validThrough', ''))[:10]}" if node.get("validThrough") else "",
                      _experience(node.get("experienceRequirements"))]
