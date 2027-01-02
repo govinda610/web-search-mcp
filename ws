@@ -168,6 +168,14 @@ def send_file(path: str) -> str:
     return reply["saved"]
 
 
+def send_uploads(args: dict) -> None:
+    """The server can't read this account's files: what an upload names here is sent first, also inside a batch."""
+    for step in [args, *(args.get("steps") or [])]:
+        path = str(step.get("path") or "")
+        if step.get("action") == "upload" and path and Path(path).expanduser().is_file():
+            step["path"] = send_file(path)
+
+
 def picture(where: str) -> str:
     """A picture on this computer as a data: link, so the server needs no access to this disk; a web link stays as it is."""
     local = Path(where).expanduser()
@@ -745,9 +753,9 @@ def main():
     if argv[0] == "history":
         history(argv[1:])
         return
-    if argv[:2] == ["browse", "upload"] and len(argv) >= 4 and _remote() and Path(argv[3]).expanduser().is_file():
-        argv = [*argv[:3], send_file(argv[3])]  # the server can't read this computer's disk: send the file first
     tool, args = request_for(argv[0], argv[1:])
+    if tool == "browser" and (_remote() or TOKEN):  # another computer, or another account on this one (a token's own profile)
+        send_uploads(args)
     text, is_error = call_tool(tool, args)
     print_capped(text)
     sys.exit(1 if is_error else 0)
