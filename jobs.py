@@ -26,7 +26,6 @@ import jobs_company
 import jobs_country
 import jobs_freehire
 import jobs_freelance
-import solver
 import jobs_global
 import jobs_india
 import jobs_india2
@@ -36,8 +35,9 @@ import jobs_interviews
 import jobs_nontech
 import jobs_remote
 import jobs_stable
-import jobs_work
 import jobs_structured
+import jobs_work
+import solver
 import store
 from net import http
 

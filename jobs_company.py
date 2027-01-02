@@ -16,9 +16,9 @@ import html as htmllib
 import re
 from urllib.parse import quote, unquote, urlparse
 
-import jobs_bigtech
 from curl_cffi.requests import AsyncSession
 
+import jobs_bigtech
 from net import http
 
 _NOISE_WORDS = {"ai", "inc", "labs", "lab", "technologies", "technology", "private", "pvt", "limited", "ltd", "llc", "corp",
