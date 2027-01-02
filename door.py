@@ -44,16 +44,27 @@ PAGE = r"""(() => {
   const docs = [document]; for (const f of document.querySelectorAll('iframe')) { try { if (f.contentDocument) docs.push(f.contentDocument); } catch (e) {} }
   const all = (s) => docs.flatMap((d) => [...d.querySelectorAll(s)]).filter((e) => e.getClientRects().length), clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
   const words = (s, n, long) => [...new Set(all(s).map((e) => clean(e.innerText || e.value || e.getAttribute('aria-label')).slice(0, long)).filter(Boolean))].slice(0, n);
-  const label = (e) => clean(e.labels?.[0]?.innerText || e.getAttribute('aria-label') || e.placeholder || e.name || e.id).slice(0, 200);
+  const FIELD = 'input:not([type=hidden]),textarea,select', before = (a, b) => a.compareDocumentPosition(b) & 4, ids = (e) => (e.getAttribute('aria-labelledby') || '').split(' ').map((i) => i && e.ownerDocument.getElementById(i)?.innerText || '').join(' ').trim();
+  /* the words that stand before a field and belong to no other one */
+  const near = (e) => { for (let n = e.parentElement, i = 0; n && i < 5; n = n.parentElement, i++) {
+    if ([...n.querySelectorAll(FIELD)].some((f) => f !== e && !e.contains(f) && f.getClientRects().length)) return '';
+    const found = [...n.querySelectorAll('label,legend,[class*=label i],[class*=question i],h3,h4')].filter((l) => !l.contains(e) && before(l, e) && clean(l.innerText) && !(l.control && l.control !== e && !e.contains(l.control)));
+    if (found.length) return clean(found[found.length - 1].innerText); } return ''; };
+  const label = (e) => clean(e.labels?.[0]?.innerText || ids(e) || e.getAttribute('aria-label') || near(e) || e.placeholder || e.name || e.id).slice(0, 200);
+  const inside = (g) => { const first = g.querySelector(FIELD + ',button'); return first && [...g.querySelectorAll('label,[class*=label i],[class*=question i],h3,h4')].find((l) => before(l, first) && !l.contains(first) && !l.control && clean(l.innerText))?.innerText; };
   /* a chosen option: the question it answers, and its own words */
   const question = (e) => { const g = e.closest('fieldset,[role=radiogroup],[role=group]');
-    return clean(g && (g.querySelector('legend')?.innerText || g.getAttribute('aria-label') || (g.getAttribute('aria-labelledby') || '').split(' ').map((i) => e.ownerDocument.getElementById(i)?.innerText || '').join(' ')) || e.name).slice(0, 200); };
+    return clean(g && (g.querySelector('legend')?.innerText || g.getAttribute('aria-label') || ids(g) || inside(g) || near(g)) || e.name).slice(0, 200); };
   const boxes = all('input,textarea,select,[contenteditable=true]').filter((e) => !['hidden', 'password', 'submit', 'button', 'file', 'image'].includes(e.type)), on = (e) => !['radio', 'checkbox'].includes(e.type) || e.checked;
   const said = boxes.map((e) => e.type === 'radio' ? [question(e), label(e) || e.value] : e.type === 'checkbox' ? [[question(e), label(e)].filter(Boolean).join(': ').slice(0, 300), 'ticked']
       : [label(e), clean(e.tagName === 'SELECT' ? e.selectedOptions[0]?.text : e.value ?? e.innerText).slice(0, 4000)]);
   const values = said.filter(([, v], i) => v && on(boxes[i])).slice(0, 120);
   for (const e of docs.flatMap((d) => [...d.querySelectorAll('[role=radio][aria-checked=true],[role=combobox]:not(input)')]).filter((e) => e.getClientRects().length).slice(0, 60))
     { const v = clean(e.innerText || e.getAttribute('aria-label')).slice(0, 200); if (v) values.push([e.getAttribute('role') === 'radio' ? question(e) : label(e) || question(e), v]); }
+  for (const e of all('[aria-pressed=true]')) { const g = e.closest('[role=group],[role=radiogroup],fieldset') || e.parentElement; /* Yes | No as two buttons */
+    if (g.querySelectorAll('[aria-pressed]').length > 1 && question(e)) values.push([question(e), clean(e.innerText || e.getAttribute('aria-label')).slice(0, 200)]); }
+  for (const e of all('button[aria-haspopup=listbox]')) { const v = clean(e.innerText).slice(0, 200), q = clean(e.labels?.[0]?.innerText || ids(e) || near(e)).slice(0, 200); /* a list that opens from a button (Workday) */
+    if (v && q && !/^select( one)?$/i.test(v)) values.push([q, v]); }
   const empty = [...new Set(said.filter(([q, v], i) => !(v && on(boxes[i])) && !values.some(([asked]) => asked === q)).map(([q]) => q))].slice(0, 120); // what was there on an earlier look may have been taken out since
   const talk = docs.flatMap((d) => [...d.querySelectorAll('.msg-overlay-conversation-bubble--is-active, .msg-convo-wrapper, .msg-thread, .artdeco-modal')]).filter((e) => e.getClientRects().length);
   const people = [...new Set(talk.flatMap((e) => [...e.querySelectorAll('a[href*="/in/"]')].map((a) => a.href.split(/[?#]/)[0])))].slice(0, 6);

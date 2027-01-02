@@ -29,7 +29,7 @@ OBJECTS = "wsm-browser"  # Chrome keeps every node we resolve until this group i
 ROLES = {"link", "button", "textbox", "searchbox", "combobox", "checkbox", "radio", "menuitem", "menuitemcheckbox",
          "menuitemradio", "option", "tab", "switch", "slider", "spinbutton", "treeitem"}
 CONTROLS = {"textbox", "searchbox", "combobox", "checkbox", "radio", "switch", "slider", "spinbutton"}
-FLAGS = ("checked", "expanded", "selected", "disabled")
+FLAGS = ("checked", "pressed", "expanded", "selected", "required", "disabled")
 CONSEQUENTIAL = re.compile(r"\b(submit|buy|purchase|pay|order|checkout|check out|place|post|publish|send|delete|"
                            r"remove|unsubscribe|confirm|transfer|book|reserve|apply)(s|es|ed|ing|ment|ments)?\b"
                            r"|\b((?:ab)?senden|bewerb(?:en|ung)|kaufen|bestellen|envoyer|postuler|soumettre|acheter|enviar|postular|solicitar|"
@@ -661,14 +661,14 @@ def _prop(node: dict, name: str):
 
 def _parse(nodes: list, fidx: int) -> list[dict]:
     """The AX nodes of one frame as element dicts, in document order, interactive roles and headings only,
-    plus a short text label right before a form control that doesn't already carry it in its name."""
+    plus the question of a form control (or of a pair of Yes/No buttons, or a group of choices) that its own name doesn't carry."""
     by_id = {n["nodeId"]: n for n in nodes}
     ordered, stack = [], [n for n in reversed(nodes) if "parentId" not in n]  # the AX list isn't in document order
     while stack:
         n = stack.pop()
         ordered.append(n)
         stack += [by_id[c] for c in reversed(n.get("childIds", [])) if c in by_id]
-    out, label = [], None
+    out, label, question = [], None, ""
     for n in ordered:
         role = (n.get("role") or {}).get("value", "")
         name = ((n.get("name") or {}).get("value") or "").strip()
@@ -677,18 +677,26 @@ def _parse(nodes: list, fidx: int) -> list[dict]:
         if role == "StaticText":
             parent = (by_id.get(n.get("parentId")) or {}).get("role", {}).get("value", "")
             label = name if 0 < len(name) <= 40 and parent not in ROLES | {"heading", "link"} else None
+            if parent in ("LabelText", "Legend"):
+                question = question + name if name == "*" else name
             continue
+        if role in ("group", "radiogroup") and name:
+            question = name
         bid = n.get("backendDOMNodeId")
         if not bid or (role not in ROLES and role != "heading"):
             label = None
             continue
-        if label and role in CONTROLS and label.lower() not in name.lower():
-            out.append({"ref": "", "key": f"{fidx}:label:{label}", "line": f'   text "{_clean(label, 40)}"'})
+        either = role == "button" and _prop(n, "pressed") is not None  # one of several buttons that answer a question
+        if (role in ("textbox", "combobox", "radio") or either) and question:
+            label = question if len(question) > len(label or "") or either else label
+            question = ""
+        if label and (role in CONTROLS or either) and label.lower() not in name.lower() and not (role == "radio" and out and out[-1].get("role") == "radio"):
+            out.append({"ref": "", "key": f"{fidx}:label:{label}", "line": f'   text "{_clean(label, 200)}"'})
         label = None
         if not name and role in ("link", "heading", "option", "treeitem"):
             continue  # nothing to tell an agent about it
         ref = str(bid) if fidx == 0 else f"f{fidx}e{bid}"
-        line = f'[{ref}] {role} "{_clean(name)}"'
+        line = f'[{ref}] {role} "{_clean(name, 200 if role in CONTROLS else 80)}"'
         value = _clean((n.get("value") or {}).get("value", ""), 40)
         if value and role in CONTROLS:
             line += f' value="{value}"'
