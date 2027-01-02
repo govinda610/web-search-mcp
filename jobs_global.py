@@ -557,5 +557,5 @@ async def ycombinator_detail(url: str) -> dict | None:
 SOURCES = {"workatastartup": workatastartup_jobs, "ycombinator": ycombinator_jobs,
            "remoterocketship": remoterocketship_jobs, "fourdayweek": fourdayweek_jobs, "builtin": builtin_jobs,
            "wellfound": wellfound_jobs}
-DETAIL = {"workatastartup": workatastartup_detail, "ycombinator": ycombinator_detail,
-          "remoterocketship": remoterocketship_detail}
+DETAIL = {"workatastartup.com": workatastartup_detail, "ycombinator.com": ycombinator_detail,
+          "remoterocketship.com": remoterocketship_detail}
