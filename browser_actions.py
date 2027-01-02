@@ -1147,8 +1147,8 @@ def _new_login(host: str, username: str | None, safe: bool, d: dict) -> str:
     import credentials
 
     site = credentials._norm(host)
-    if not username:
-        raise BrowserError("say whose account it is: {{new_password:EMAIL}}")
+    if not username or username in ("EMAIL", "USERNAME", "NAME"):  # the word from the help text, not theirs
+        raise BrowserError("say whose account it is, with their real address: {{new_password:nora@example.com}}")
     if not safe or d["type"] != "password":
         raise BrowserError("refused: {{new_password}} only goes into a password field on an HTTPS page")
     known = credentials.sites().get(site)
