@@ -174,12 +174,24 @@ _READERS = {"oracle": _oracle, "greenhouse": _greenhouse, "lever": _lever, "ashb
             "workable": _workable, "recruitee": _recruitee, "workday": _workday}
 
 
+async def _greenhouse_behind(url: str) -> dict | None:
+    """A Greenhouse posting shown on the company's own site (mongodb.com/careers/job?gh_jid=8432658): its board is nearly always
+    named like the site. None when it isn't there: the page itself is read then."""
+    number, site = re.search(r"[?&]gh_jid=(\d+)", url), re.search(r"https?://(?:[\w-]+\.)*([\w-]+)\.\w+", url)
+    if not (number and site):
+        return None
+    try:
+        return await _greenhouse({"slug": site[1].lower().removesuffix("careers"), "id": number[1]})
+    except Exception:  # noqa: BLE001 - another board name, or a posting that is gone: the page says which
+        return None
+
+
 async def ats_detail(url: str) -> dict | None:
     """One posting in full from its ATS's public API, or None when the URL isn't a posting on a known ATS.
     Raises with a plain reason when the posting has been closed."""
     p = parse_job_url(url)
     if not p:
-        return None
+        return await _greenhouse_behind(url)
     try:
         return await _READERS[p["ats"]](p)
     except LookupError:

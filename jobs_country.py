@@ -545,7 +545,7 @@ async def naukrigulf_detail(url: str) -> dict | None:
     pay, want = d.get("Compensation") or {}, d.get("DesiredCandidate") or {}
     money = f"{pay.get('jobMinCurrency') or ''} {pay['MinCtc']}-{pay.get('MaxCtc')}".strip() if pay.get("MinCtc") and pay.get("IsCtcHidden") != "true" else ""
     return _detail(url, d.get("Designation"), (d.get("Company") or {}).get("Name"), d.get("Location"),
-                   [money, _gulf_years(want.get("Experience") or {}), d.get("employmentType"), d.get("locationType"), f"posted {_day(pay.get('LatestPostedDate'))}", "closed" if d.get("isExpired") else ""],
+                   [money, _gulf_years(want.get("Experience") or {}), d.get("employmentType"), d.get("locationType"), f"posted {_day(pay.get('LatestPostedDate'))}", "status: closed" if d.get("isExpired") else ""],
                    ((d.get("Other") or {}).get("Keywords") or "").split(","), "\n".join(filter(None, [d.get("Description"), want.get("Profile")])))
 
 
