@@ -656,6 +656,9 @@ async def job_detail(url: str, max_chars: int = 6000, start: int = 0, follow: bo
         board, query, location = listing
         return f"(a {board} results page: its jobs, newest first; open one with jobs_search(url=<its link>))\n" + \
             await search(query, location, [board], 15)
+    asked, url = url, await jobs_freehire.posting_behind(url)
+    if url != asked:
+        host = (re.match(r"https?://([^/]+)", url) or [None, ""])[1].lower().removeprefix("www.")
     if (d := await jobs_company.ats_detail(url)) is not None:
         d["url"] = url
         return _detail_text(d, max_chars, start)
@@ -709,7 +712,8 @@ async def job_detail(url: str, max_chars: int = 6000, start: int = 0, follow: bo
     return text + await _follow_note(url, d, max_chars) if follow and not start else text
 
 
-_DETAIL_HOSTS: dict = {**jobs_india.DETAIL, **jobs_india2.DETAIL, **jobs_india3.DETAIL, **jobs_global.DETAIL, **jobs_country.DETAIL, **jobs_freelance.DETAIL, "weworkremotely.com": jobs_remote.weworkremotely_detail, "google.com": jobs_bigtech.google_detail}  # host suffix -> reader(url) -> dict|None
+_DETAIL_HOSTS: dict = {**jobs_india.DETAIL, **jobs_india2.DETAIL, **jobs_india3.DETAIL, **jobs_global.DETAIL, **jobs_country.DETAIL, **jobs_freelance.DETAIL, "weworkremotely.com": jobs_remote.weworkremotely_detail, "google.com": jobs_bigtech.google_detail,
+                       "atlassian.com": jobs_bigtech.atlassian_detail, "keka.com": jobs_company.keka_detail}  # host suffix -> reader(url) -> dict|None
 
 
 async def _follow_note(url: str, d: dict, max_chars: int) -> str:

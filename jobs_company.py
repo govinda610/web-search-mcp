@@ -17,6 +17,8 @@ import re
 from urllib.parse import quote, unquote, urlparse
 
 import jobs_bigtech
+from curl_cffi.requests import AsyncSession
+
 from net import http
 
 _NOISE_WORDS = {"ai", "inc", "labs", "lab", "technologies", "technology", "private", "pvt", "limited", "ltd", "llc", "corp",
@@ -174,6 +176,21 @@ _READERS = {"oracle": _oracle, "greenhouse": _greenhouse, "lever": _lever, "ashb
             "workable": _workable, "recruitee": _recruitee, "workday": _workday}
 
 
+async def keka_detail(url: str) -> dict | None:
+    """One posting on a Keka career site (COMPANY.keka.com/careers/jobdetails/ID), an applicant system many Indian companies use.
+    Keka answers 200 for a posting that is gone, with a page that has no title: closed."""
+    slug = re.search(r"https?://([\w-]+)\.keka\.com/careers/jobdetails/", url)
+    if not slug:
+        return None
+    page = (await http(url, timeout=25)).text
+    title, body = re.search(r'<h1[^>]*\btitle="([^"]+)"', page), page.find('class="job-description-container')
+    if not title or body < 0:
+        raise LookupError("this posting is no longer on the company's board (closed or filled)")
+    facts = {name: html_text(said) for name, said in re.findall(r'ki-(location|briefcase)[^>]*></span>\s*<span[^>]*>(.*?)</span>', page, re.S)}
+    desc = re.split(r'<div class="social-links|<form\b', page[page.index(">", body) + 1:])[0]
+    return _result(htmllib.unescape(title[1]), slug[1], facts.get("location", ""), [facts.get("briefcase", "")], desc=html_text(desc), apply_url=url)
+
+
 async def _greenhouse_behind(url: str) -> dict | None:
     """A Greenhouse posting shown on the company's own site (mongodb.com/careers/job?gh_jid=8432658): its board is nearly always
     named like the site. None when it isn't there: the page itself is read then."""
@@ -199,7 +216,20 @@ async def ats_detail(url: str) -> dict | None:
     except Exception as e:  # noqa: BLE001 - an API 404 means the posting is gone; anything else is shown as is
         if "404" in str(e):
             raise LookupError("this posting is no longer on the company's board (closed or filled)") from e
+        if "403" in str(e) and p["ats"] == "workday" and await _taken_down(p):
+            raise LookupError("this posting is no longer on the company's board (closed or filled)") from e
         raise
+
+
+async def _taken_down(p: dict) -> bool:
+    """Workday refuses a posting that was taken down with its own error S22; a bot wall's 403 carries no such answer."""
+    tenant, wd, site = p["slug"].split("/")
+    try:
+        async with AsyncSession(impersonate="chrome", timeout=20) as session:
+            answer = await session.get(f"https://{tenant}.{wd}.myworkdayjobs.com/wday/cxs/{tenant}/{site}{p['id']}")
+        return answer.json().get("errorCode") == "S22"
+    except Exception:  # noqa: BLE001 - no clear answer: not taken down
+        return False
 
 
 # ---------------------------------------------------------------- a company's whole board

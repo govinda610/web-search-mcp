@@ -144,6 +144,24 @@ async def atlassian_jobs(query: str, location: str = "", limit: int = 25) -> lis
     return rows[:limit]
 
 
+async def atlassian_detail(url: str) -> dict | None:
+    """One Atlassian posting: its page carries no structured data, so the text between its two "Apply for this job" links.
+    An id that isn't in the list of open jobs is closed."""
+    import jobs_company
+    number = re.search(r"/careers/details/(\d+)", url)
+    if not number:
+        return None
+    job = next((row for row in await atlassian_jobs("", limit=5000) if row["url"].endswith(f"/{number[1]}")), None)
+    if not job:
+        raise LookupError("this posting is no longer on the company's board (closed or filled)")
+    text = jobs_company.html_text((await http(url, timeout=25)).text)
+    parts = text.split("Apply for this job")
+    if len(parts) < 3:
+        return None
+    return {"title": job["title"], "company": "Atlassian", "location": job["location"], "facts": [], "skills": [],
+            "desc": parts[1].strip(), "apply_url": url}
+
+
 def _uber_place(locations: str) -> str:
     """Uber sends its locations as the text of a Python list of dicts: pull each City and Country out of it."""
     cities, countries = re.findall(r"'City': '([^']*)'", locations), re.findall(r"'Country': '([^']*)'", locations)
